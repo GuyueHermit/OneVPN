@@ -22,9 +22,13 @@ def ovpn_due(identity, openssl="openssl"):
 
 def acme_args(settings, binary, folder):
     host = settings["host"]
-    cmd = [str(binary), "run", "--accept-tos", "--server", "letsencrypt", "--email", settings["email"],
+    cmd = [str(binary), "--log.level", "error", "run", "--accept-tos", "--server", "letsencrypt",
            "--domains", host, "--cert.name", host, "--key-type", "EC256", "--http",
            "--path", str(folder), "--no-random-sleep"]
+    if settings.get("email"):
+        cmd.extend(["--email", settings["email"]])
+    else:
+        cmd.extend(["--account-id", "onevpn"])
     if is_ip(host):
         cmd.extend(["--profile", "shortlived"])
     return cmd
@@ -37,7 +41,11 @@ def obtain(settings, binary, folder):
     else:
         # Do not inherit ACME hook variables from the invoking shell.
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("LEGO_")}
-        subprocess.run(acme_args(settings, binary, folder), env=env, check=True, timeout=450)
+        try:
+            subprocess.run(acme_args(settings, binary, folder), env=env, check=True, timeout=450)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("证书申请失败。请确认地址指向本机、云安全组允许 TCP 80 入站、"
+                               "服务器能访问 Let's Encrypt，再重新运行。") from exc
         base = folder / "certificates"
         crt, key = (base / (settings["host"] + ext) for ext in (".crt", ".key"))
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(crt), str(key), password="")

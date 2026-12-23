@@ -1,60 +1,48 @@
 # OneVPN
 
-在一台 Linux 服务器上部署 12 个个人节点，生成可直接导入 **Mihomo / Clash Meta** 的 HTTPS 订阅。Hysteria 2 和 VLESS REALITY Vision 默认启用。WireGuard、OpenVPN 另有原生客户端配置。
+用一条 Linux 命令安装 12 个节点。导入一条订阅，Mihomo 自动选择延迟较低的可用线路。证书由服务器自动续期。
 
-## 一条命令安装
+## 安装
 
-在服务器的 SSH 终端执行。命令会下载 [v1.0.0 安装脚本](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.0.0)，核对 SHA-256 后再启动安装。请选用自己控制的目录，已有的同名文件会被替换。已使用 root 登录时，可去掉 `sudo`。
+在 Debian 12 或 Ubuntu 22.04 以上版本的 SSH 终端粘贴这一行。需要使用 systemd 的 x86_64 或 arm64 服务器，支持 root 和 sudo 用户。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.0/OneVPN.sh -o OneVPN.sh && echo 'acd1f99a84a69d1a274444262f8e13d7b8df257e7e96d93060297e756696eacd  OneVPN.sh' | sha256sum -c - && sudo bash OneVPN.sh
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
 ```
 
-按提示输入域名或固定公网 IPv4、证书账户邮箱，阅读并确认签发条款。**无须 GitHub 账号或令牌**。私钥、密码、订阅令牌都在服务器本地生成。先确认下方端口已放行。
+1. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
+2. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。首次安装默认启用全部协议，不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
+3. **导入订阅。** 把安装结束时显示的唯一一条私密链接粘贴到 Clash Verge Rev 等 Mihomo 客户端，启用该配置，按需开启系统代理或 TUN。默认已经选中「自动优选」。建议打开客户端的订阅自动更新。
 
-已安装旧版的服务器也可用同一命令更新，默认沿用原设置和订阅地址。只要证书自动签发与验证正常，就不需要每周重新安装或导入订阅。
+入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.0.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。升级时重新运行同一条命令，会保留原有节点选择、端口、凭据和订阅链接。
 
-## 快速开始
+## 需要开放的端口
 
-**1. 准备一台服务器。** 推荐 Debian 12，目标环境为使用 systemd 的 Debian 12+、Ubuntu 22.04+，CPU 支持 x86_64 和 arm64。准备一个直接指向服务器的域名，或使用固定公网 IPv4。域名请关闭 CDN 代理，A 记录及存在的 AAAA 记录都必须能到达这台服务器。需要 root 或 sudo 权限、准确的系统时间和到软件源、GitHub Releases、Let's Encrypt 的出站网络。
-
-**2. 放行端口。** 在云安全组和服务器防火墙放行下列入站端口，保留原有 SSH 管理端口。已有网站占用 80 或 443 时请先看下方的自备证书示例。
+若云厂商启用了安全组，请允许下列端口入站，保留原来的 SSH 管理端口。脚本无法修改云厂商控制台里的安全组。域名请直接指向这台机器，关闭 CDN 代理。如有 AAAA 记录，IPv6 也要可达。申请和续期时请保证 TCP 80 没有其他程序占用。已有网站占用 80 或 443 时，请看下方的自备证书示例。
 
 | 传输 | 默认入站端口 |
 | --- | --- |
 | TCP | `80,443,8388,8443,9443,10443,11443,12443,13443,14443` |
 | UDP | `443,1194,8388,8443,51820` |
 
-**3. 安装。** 执行文首命令即可。也可以手动将 `OneVPN.sh` 上传至服务器，在文件所在目录执行下面一行。
+## 自动优选与续期
 
-```bash
-sudo bash OneVPN.sh
-```
+- **自动选线。** 完整和兼容订阅默认启用 [Mihomo url-test](https://wiki.metacubex.one/config/proxy-groups/url-test/)。客户端每 60 秒主动探测，单次超时 4 秒，延迟差在 15 毫秒以内时优先保持当前线路，减少反复切换。测速反映连接延迟，无法直接衡量下载带宽。
+- **故障切换。** 探测到异常后，新的连接可以改走其他可用节点。自动组优先使用同时支持 TCP 和 UDP 的线路，默认 11 个。仅支持 TCP 的 HTTPS CONNECT 仍可手动选用。自动组不包含 DIRECT，避免所有节点故障时自动直连。现有连接可能需要重连。同一台服务器的所有协议共用一条上游网络，整机宕机或本地断网时仍可能中断。
+- **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持 [TCP 80 验证端口](https://letsencrypt.org/docs/challenge-types/) 畅通。自备证书仍由你原先的签发工具负责续期。
+- **手动选择。** 可在客户端的 `OneVPN` 组直接选择某个节点，切回「自动优选」即可恢复自动选线。
 
-如果使用 Windows，可以从存放脚本的目录通过 PowerShell 上传。将 `user` 和 `server.example.com` 换为自己的 SSH 用户名和地址。
+## 其他订阅
 
-```powershell
-scp .\OneVPN.sh user@server.example.com:./
-ssh user@server.example.com
-```
+运行 `sudo onevpn url` 可以查看以下三个地址。
 
-也可以在服务器上用一条非交互命令完成安装。替换域名和邮箱，使用 `--accept-tos` 表示同意 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)。
-
-```bash
-sudo bash OneVPN.sh --host vpn.example.com --email admin@example.com --accept-tos
-```
-
-没有域名时，把 `vpn.example.com` 换成服务器的真实公网 IPv4 即可。IP 证书使用 [Let's Encrypt 短期证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)，每张有效期 160 小时。请保持 [HTTP-01 验证所需的 TCP 80](https://letsencrypt.org/docs/challenge-types/) 对公网可达并且没有其他程序占用，验证期间会临时监听该端口。
-
-**4. 导入订阅。** 等待终端出现“本机检查通过”，复制“**Mihomo 完整订阅**”下方的整条 HTTPS 链接。在 Clash Verge Rev 等客户端的“订阅”或“配置”页面粘贴，导入并启用。可开启系统代理，或按需使用客户端 TUN 模式。在 `OneVPN` 组选择 `Auto` 或手动指定节点。
-
-| 安装后显示的链接 | 用途 |
+| 链接结尾 | 用途 |
 | --- | --- |
 | `clash.yaml` | 新版 Mihomo 的完整配置，含节点、自动测速、手动选择及规则 |
 | `compat.yaml` | 兼容配置，默认含 8 个节点。排除 AnyTLS、Snell v6、WireGuard 和 OpenVPN。所选协议均被排除时不生成此链接 |
 | `proxies.yaml` | 仅节点，适合已有配置的 `proxy-providers` 使用 |
 
-安装后可随时执行 `sudo onevpn url` 再次查看链接。链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
+链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
 
 ## 协议和端口
 
@@ -78,7 +66,16 @@ sudo bash OneVPN.sh --host vpn.example.com --email admin@example.com --accept-to
 
 这是面向 Mihomo 的个人节点组合。VLESS 提供两种传输配置。WireGuard 和 OpenVPN 使用用户态协议栈，适合一般 TCP/UDP 上网，未配置站点互联、内网访问或完整的三层路由。项目不安装 IPsec/IKEv2、L2TP、PPTP 等服务，也不管理多个独立用户。
 
-## 常用场景
+## 可选的高级用法
+
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+
+```bash
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.0/OneVPN.sh -o OneVPN.sh
+echo '2af1aa9ce0a1dc999775bb607e60fbebecefa4b03d307dc0d8d5da4cc80f5253  OneVPN.sh' | sha256sum -c -
+```
+
+在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
 
 ### 只使用 Hysteria 2 和 VLESS REALITY
 
@@ -86,7 +83,7 @@ sudo bash OneVPN.sh --host vpn.example.com --email admin@example.com --accept-to
 
 ```bash
 bash OneVPN.sh --plan --only hy2,reality
-sudo bash OneVPN.sh --host vpn.example.com --email admin@example.com --accept-tos --only hy2,reality
+sudo bash OneVPN.sh --host vpn.example.com --accept-tos --only hy2,reality
 ```
 
 ### 已有网站或已有证书
@@ -100,11 +97,11 @@ sudo bash OneVPN.sh --host vpn.example.com \
   --port web=7443 --port hy2=7443
 ```
 
-可重复传入 `--port 名称=数字`。安装器检查端口冲突，不会停止已有网站或修改 SSH。添加 `--ufw` 会为**已经启用**的 UFW 添加本次需要的规则。默认不改防火墙，云安全组始终需在云平台设置。切换配置或卸载时请检查并清理多余规则。
+可重复传入 `--port 名称=数字`。安装器检查端口冲突，不会停止已有网站或修改 SSH。添加 `--ufw` 会为**已经启用**的 UFW 添加本次需要的规则。首次交互安装检测到已启用的 UFW 时会征求同意，云安全组始终需在云平台设置。切换配置或卸载时请检查并清理多余规则。
 
 ### 重新部署或换端口
 
-重复运行安装脚本会沿用上次的主机、证书模式、节点、端口和凭据。指定 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --email 你的邮箱 --accept-tos`。
+重复运行安装脚本会沿用上次的主机、证书模式、节点、端口和凭据。指定 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
 
 ```bash
 sudo bash OneVPN.sh --only all --port reality=9444

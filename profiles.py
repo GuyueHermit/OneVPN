@@ -235,9 +235,13 @@ def yaml_text(value):
 
 def profile(nodes):
     names = [p["name"] for p in nodes]
-    groups = [{"name": "OneVPN", "type": "select", "proxies": ["Auto", *names, "DIRECT"]},
-              {"name": "Auto", "type": "url-test", "proxies": names, "interval": 600, "tolerance": 60,
-               "url": "https://www.gstatic.com/generate_204", "lazy": True}]
+    # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
+    candidates = [p["name"] for p in nodes if p.get("udp")] or names
+    groups = [{"name": "OneVPN", "type": "select", "proxies": ["自动优选", *names, "DIRECT"]},
+              {"name": "自动优选", "type": "url-test", "proxies": candidates,
+               "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
+               "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
+               "max-failed-times": 2}]
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
             "proxies": nodes, "proxy-groups": groups, "rules": [
                 "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",

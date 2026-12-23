@@ -48,7 +48,7 @@ def test(folder):
             if proc.poll() is not None:
                 raise RuntimeError("Pebble exited")
             for host in ("127.0.0.1", "localhost"):
-                cmd = acme_args({"host": host, "email": "owner@example.org"}, lego, folder / "acme")
+                cmd = acme_args({"host": host}, lego, folder / "acme")
                 cmd[cmd.index("letsencrypt")] = f"https://127.0.0.1:{api}/dir"
                 addr = "[::1]" if host == "localhost" and socket.getaddrinfo(host, 80)[0][0] == socket.AF_INET6 else "127.0.0.1"
                 cmd.extend(["--http.address", f"{addr}:{http_port}"])

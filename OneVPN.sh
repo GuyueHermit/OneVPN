@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # OneVPN · Debian 12+ / Ubuntu 22.04+ · x86_64 / arm64
+# The standalone installer is built from this local bootstrap and the Python modules.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
@@ -270,9 +271,13 @@ def yaml_text(value):
 
 def profile(nodes):
     names = [p["name"] for p in nodes]
-    groups = [{"name": "OneVPN", "type": "select", "proxies": ["Auto", *names, "DIRECT"]},
-              {"name": "Auto", "type": "url-test", "proxies": names, "interval": 600, "tolerance": 60,
-               "url": "https://www.gstatic.com/generate_204", "lazy": True}]
+    # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
+    candidates = [p["name"] for p in nodes if p.get("udp")] or names
+    groups = [{"name": "OneVPN", "type": "select", "proxies": ["自动优选", *names, "DIRECT"]},
+              {"name": "自动优选", "type": "url-test", "proxies": candidates,
+               "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
+               "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
+               "max-failed-times": 2}]
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
             "proxies": nodes, "proxy-groups": groups, "rules": [
                 "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
@@ -660,9 +665,13 @@ def ovpn_due(identity, openssl="openssl"):
 
 def acme_args(settings, binary, folder):
     host = settings["host"]
-    cmd = [str(binary), "run", "--accept-tos", "--server", "letsencrypt", "--email", settings["email"],
+    cmd = [str(binary), "--log.level", "error", "run", "--accept-tos", "--server", "letsencrypt",
            "--domains", host, "--cert.name", host, "--key-type", "EC256", "--http",
            "--path", str(folder), "--no-random-sleep"]
+    if settings.get("email"):
+        cmd.extend(["--email", settings["email"]])
+    else:
+        cmd.extend(["--account-id", "onevpn"])
     if is_ip(host):
         cmd.extend(["--profile", "shortlived"])
     return cmd
@@ -675,7 +684,11 @@ def obtain(settings, binary, folder):
     else:
         # Do not inherit ACME hook variables from the invoking shell.
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("LEGO_")}
-        subprocess.run(acme_args(settings, binary, folder), env=env, check=True, timeout=450)
+        try:
+            subprocess.run(acme_args(settings, binary, folder), env=env, check=True, timeout=450)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("证书申请失败。请确认地址指向本机、云安全组允许 TCP 80 入站、"
+                               "服务器能访问 Let's Encrypt，再重新运行。") from exc
         base = folder / "certificates"
         crt, key = (base / (settings["host"] + ext) for ext in (".crt", ".key"))
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(crt), str(key), password="")
@@ -712,7 +725,7 @@ def parser():
     cmds = cli.add_subparsers(dest="action")
     deploy = cmds.add_parser("install", help="初次安装或更新，默认复用现有密钥及设置", prog="bash OneVPN.sh")
     deploy.add_argument("--host", help="已解析的域名或公网 IPv4")
-    deploy.add_argument("--email", help="Let's Encrypt 账户邮箱")
+    deploy.add_argument("--email", help="可选的 Let's Encrypt 账户邮箱")
     deploy.add_argument("--accept-tos", action="store_true", help="同意 Let's Encrypt 服务条款")
     deploy.add_argument("--cert", help="自备 PEM 证书完整链的绝对路径，需同时传入 --key")
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
@@ -730,6 +743,33 @@ def parser():
                       ("uninstall", "移除服务和命令，保留私有数据及证书")):
         cmds.add_parser(cmd, help=hint)
     return cli
+
+
+def default_address():
+    """Ask the OS for the outbound IPv4 address. No packet or IP lookup service is needed."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            return p.clean_host(sock.getsockname()[0])
+    except (OSError, ValueError):
+        return ""
+
+
+def ask_address():
+    default = default_address()
+    if not sys.stdin.isatty():
+        if default:
+            return default
+        raise ValueError("未检测到公网地址。请登录服务器终端重试，或使用 --host 指定域名或公网 IPv4。")
+    if default:
+        print(f"检测到公网 IP  {default}")
+    while True:
+        question = ("按回车使用此 IP，或输入域名、其他公网 IPv4 > " if default
+                    else "请输入服务器公网 IPv4 或域名 > ")
+        try:
+            return p.clean_host(input(question).strip() or default)
+        except ValueError as exc:
+            print(exc)
 
 
 def check_params(args, old):
@@ -752,13 +792,14 @@ def check_params(args, old):
         cfg.pop("key", None)
     p.bindings(cfg)
     if not args.plan or args.host:
-        cfg["host"] = p.clean_host(args.host or cfg.get("host") or input("请输入域名或公网 IPv4 > "))
+        cfg["host"] = p.clean_host(args.host or cfg.get("host") or ask_address())
     if not args.plan and not cfg.get("cert"):
-        email = args.email or cfg.get("email") or input("请输入证书账户邮箱 > ").strip()
-        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or email.startswith("-"):
+        email = args.email or cfg.get("email", "")
+        if email and (not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or email.startswith("-")):
             raise ValueError("证书账户邮箱格式错误。")
-        if not args.accept_tos and (not old or old.get("cert") or old.get("email") != email):
-            if not sys.stdin.isatty() or input("同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/ 吗？[y/N] ").lower() not in ("y", "yes"):
+        if not args.accept_tos and (not old or old.get("cert") or old.get("email", "") != email):
+            print("证书将自动申请并续期。Let's Encrypt 条款见 https://letsencrypt.org/repository/")
+            if not sys.stdin.isatty() or input("同意条款并开始安装？[y/N] ").strip().lower() not in ("y", "yes", "是", "同意"):
                 raise ValueError("自动签发需同意条款，或提供已有的 --cert 和 --key。")
         cfg["email"] = email
     return cfg
@@ -773,9 +814,14 @@ def show_ports(cfg):
     print("请同时检查云安全组与主机防火墙。")
 
 
-def urls(cfg, cred):
+def urls(cfg, cred, brief=False):
     suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
     base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
+    if brief:
+        print("\n请把下面这条私密链接导入 Mihomo / Clash Meta，默认使用「自动优选」。")
+        print(base + "clash.yaml")
+        print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
+        return
     print("\n订阅链接包含全部连接凭据，请勿分享。")
     for name, label in (("clash.yaml", "Mihomo 完整订阅"), ("compat.yaml", "Mihomo 兼容订阅"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
@@ -918,15 +964,22 @@ def execute(args):
         uninstall()
         return
     if op == "install":
+        if not previous and not args.only:
+            print(f"OneVPN  ·  默认安装全部 {len(p.NODES)} 个节点，自动优选线路。")
         cfg = check_params(args, previous)
-        show_ports(cfg)
+        print("请在云安全组放行  " + svc.port_summary(cfg))
         if args.plan:
             return
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
         svc.preflight(cfg, bool(previous))
         release.install_bins(BIN, args.cache)
-        if args.ufw:
+        use_ufw = args.ufw
+        if not use_ufw and not previous and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
+            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
+            if "Status: active" in status:
+                use_ufw = input("检测到 UFW 防火墙，允许自动放行上面的端口？[y/N] ").strip().lower() in ("y", "yes", "是")
+        if use_ufw:
             firewall(cfg)
     elif not previous:
         raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
@@ -979,8 +1032,7 @@ def execute(args):
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link")
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op != "renew":
-            urls(cfg, cred)
-            print("\n管理命令  sudo onevpn --help")
+            urls(cfg, cred, brief=op == "install")
 
 
 def main():

@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -80,11 +81,53 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(yaml.safe_load(self.files["compat.yaml"])["proxies"]), 8)
         self.assertFalse(cfg["allow-lan"])
         names = {node["name"] for node in cfg["proxies"]}
-        self.assertEqual(names, set(cfg["proxy-groups"][1]["proxies"]))
+        self.assertTrue(names <= set(cfg["proxy-groups"][0]["proxies"]))
         self.assertEqual(cfg["rules"][-1], "MATCH,OneVPN")
         self.assertFalse(any(n.get("skip-cert-verify") for n in cfg["proxies"]))
         self.assertEqual(sum(n["udp"] for n in cfg["proxies"]), 11)
         self.assertEqual(self.files, profiles.render(self.cfg, self.cred, "test-crt", "test-host-key"))
+
+    def test_default_auto_selection_and_tcp_only(self):
+        for name in ("clash.yaml", "compat.yaml"):
+            cfg = yaml.safe_load(self.files[name])
+            manual, auto = cfg["proxy-groups"]
+            self.assertEqual(auto["name"], manual["proxies"][0])
+            self.assertEqual(auto["type"], "url-test")
+            self.assertEqual(set(auto["proxies"]), {n["name"] for n in cfg["proxies"] if n["udp"]})
+            self.assertNotIn("DIRECT", auto["proxies"])
+            self.assertFalse(auto["lazy"])
+            self.assertEqual(auto["interval"], 60)
+            self.assertEqual(auto["max-failed-times"], 2)
+        only = profiles.render(config("--only", "https"), self.cred, "crt", "key")
+        self.assertEqual(yaml.safe_load(only["clash.yaml"])["proxy-groups"][1]["proxies"], ["HTTPS CONNECT"])
+
+    def test_first_install_public_ip_and_no_email(self):
+        args = onevpn.parser().parse_args(["install"])
+        with patch.object(onevpn, "default_address", return_value="1.1.1.1"), \
+             patch.object(sys.stdin, "isatty", return_value=True), \
+             patch("builtins.input", side_effect=["", "y"]) as ask, contextlib.redirect_stdout(io.StringIO()):
+            settings = onevpn.check_params(args, None)
+        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(settings["host"], "1.1.1.1")
+        self.assertEqual(settings["nodes"], list(profiles.NODES))
+        self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
+        self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))
+        self.assertEqual(settings, onevpn.check_params(args, settings))
+
+    def test_no_ip_detection_can_use_domain(self):
+        args = onevpn.parser().parse_args(["install"])
+        with patch.object(onevpn, "default_address", return_value=""), \
+             patch.object(sys.stdin, "isatty", return_value=True), \
+             patch("builtins.input", side_effect=["vpn.example.org", "y"]), contextlib.redirect_stdout(io.StringIO()):
+            settings = onevpn.check_params(args, None)
+        self.assertEqual(settings["host"], "vpn.example.org")
+        self.assertNotIn("--profile", certs.acme_args(settings, "lego", "tmp"))
+
+    def test_download_checksum(self):
+        code = build.bundle().encode()
+        launcher = (onevpn.SOURCE / "install.sh").read_text(encoding="utf-8")
+        self.assertIn(hashlib.sha256(code).hexdigest(), launcher)
+        self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
 
     def test_secrets_separation(self):
         for name, body in self.files.items():
