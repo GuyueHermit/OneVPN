@@ -1,0 +1,248 @@
+"""Exercise the subscription's routing and daily MRS updates with a real Mihomo.
+Only the initial public GeoSite/GeoIP snapshot download needs internet access.
+"""
+import base64
+import contextlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+from smoke import IP, M, OPENSSL, SB, pick, wait_ready
+import profiles as p
+
+
+def dns_response(data, label, queries):
+    pos, labels = 12, []
+    while data[pos]:
+        length = data[pos]
+        labels.append(data[pos + 1:pos + 1 + length].decode().lower())
+        pos += length + 1
+    name = ".".join(labels)
+    queries.add((name, label))
+    qtype = int.from_bytes(data[pos + 1:pos + 3], "big")
+    # A previously unknown domain resolving to a mainland IP must still match GeoIP.
+    address = "223.5.5.5" if name == "unlisted.example" else IP if label == "DIRECT" else "192.0.2.2"
+    answer = b""
+    if qtype == 1:
+        answer = struct.pack("!HHHIH", 0xc00c, 1, 1, 30, 4) + socket.inet_aton(address)
+    return (data[:2] + struct.pack("!HHHHH", 0x8180, 1, int(bool(answer)), 0, 0)
+            + data[12:pos + 5] + answer)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """The test proxy answers CONNECT locally. It can never forward to an external host."""
+    def log_message(self, *args):
+        pass
+
+    def do_CONNECT(self):
+        self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        if self.path == self.server.https:
+            with self.server.context.wrap_socket(self.connection, server_side=True) as tls:
+                Handler(tls, self.client_address, self.server)
+            self.close_connection = True
+            return
+        self.close_connection = False
+
+    def do_GET(self):
+        state, label = self.server.state, self.server.label
+        url = urllib.parse.urlsplit(self.path)
+        status, mime = 200, "text/plain"
+        if url.path in state["snapshots"]:
+            status = 503 if state["offline"] else 200
+            body = b"unavailable" if state["offline"] else state["snapshots"][url.path]
+            state["requests"].append((url.path, label, status))
+        elif label == "cloudflare" and state.get("primary_down"):
+            status, body = 503, b"unavailable"
+        elif url.path.endswith("/dns-query"):
+            if self.command == "POST":
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+            else:
+                data = base64.urlsafe_b64decode(urllib.parse.parse_qs(url.query)["dns"][0] + "===")
+            body = dns_response(data, label, state["queries"])
+            mime = "application/dns-message"
+        elif url.path == "/generate_204":
+            status, body = 204, b""
+        else:
+            body = label.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+
+def wait_for(check, message):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(.1)
+    raise AssertionError(message)
+
+
+def test_server(root, listen, cert, origin, state):
+    cfg, _ = p.server_and_clients({"host": IP, "ports": p.PORTS, "nodes": ["ss"]},
+                                  {"ss": p.random_key(), "pw": {}, "uuid": {}}, "", "")
+    for resolver in cfg["dns"]["servers"]:
+        resolver.update(server=IP, server_port=listen(resolver["tag"], True),
+                        tls={"enabled": True, "certificate_path": str(cert)})
+    port = pick(set())
+    cfg["inbounds"] = [{"type": "http", "listen": IP, "listen_port": port}]
+    cfg["route"]["rules"].insert(1, {"ip_cidr": ["192.0.2.2/32"], "action": "route",
+                                      "outbound": "direct", "override_address": IP})
+    cfg["route"]["rules"].append({"action": "reject"})
+    config = root / "server.json"
+    config.write_text(json.dumps(cfg), encoding="utf-8")
+    log = root / "server.log"
+    with log.open("wb") as out:
+        proc = subprocess.Popen([SB, "run", "-c", str(config)], cwd=root, stdout=out, stderr=out)
+        try:
+            wait_ready(port, [proc])
+            for label in ("cloudflare", "google"):
+                host = label + ".example"
+                state["primary_down"] = label == "google"
+                conn = http.client.HTTPConnection(IP, port, timeout=8)
+                try:
+                    conn.request("GET", f"http://{host}:{origin}/probe")
+                    assert conn.getresponse().read() == b"DIRECT"
+                    assert (host, label) in state["queries"]
+                finally:
+                    conn.close()
+            print("Server DoH and secondary resolver after primary outage OK.", flush=True)
+        except Exception:
+            print(log.read_text(encoding="utf-8", errors="replace")[-1800:], state["queries"])
+            raise
+        finally:
+            proc.terminate()
+            proc.wait(timeout=6)
+
+
+def main(root, stack):
+    state = {"queries": set(), "requests": [], "snapshots": {}, "offline": True}
+    cert, key = root / "cert.pem", root / "key.pem"
+    subprocess.run([OPENSSL, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=" + IP,
+                    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "subjectAltName=IP:" + IP,
+                    "-keyout", str(key), "-out", str(cert)], check=True, stderr=subprocess.PIPE)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+
+    def listen(label, tls=False):
+        server = http.server.ThreadingHTTPServer((IP, 0), Handler)
+        server.state, server.label, server.context = state, label, context
+        if tls:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        else:
+            server.https = https
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.server_close)
+        stack.callback(server.shutdown)
+        return server.server_port
+
+    https = IP + ":" + str(listen("DIRECT", True))
+    origin = listen("DIRECT")
+    foreign = {"name": "overseas", "type": "http", "server": "tunnel.example", "port": listen("proxy")}
+    cfg = p.profile([foreign])
+    cfg["proxies"].append({"name": "test-cn-ip", "type": "http", "server": IP, "port": listen("cn-ip")})
+    # Intercept literal mainland destinations instead of sending a probe to a real IP.
+    ip_rule = "RULE-SET," + p.CN_IP + ",DIRECT"
+    cfg["rules"][cfg["rules"].index(ip_rule)] = ip_rule.replace("DIRECT", "test-cn-ip")
+    mixed = cfg["mixed-port"] = pick(set())
+    cfg["tls"] = {"custom-certifactes": [cert.read_text()]}
+    cfg["log-level"] = "info"
+    cfg["proxy-groups"][1]["url"] = f"http://{IP}:{origin}/generate_204"
+    cache = {}
+    for name, spec in cfg["rule-providers"].items():
+        kind = spec["url"].split("/")[-2]
+        path = "/" + kind + ".mrs"
+        if os.getenv("MRS_DIR"):
+            snapshot = (Path(os.environ["MRS_DIR"]) / (kind + ".mrs")).read_bytes()
+        else:
+            with urllib.request.urlopen(spec["url"], timeout=30) as response:
+                snapshot = response.read()
+        state["snapshots"][path] = snapshot
+        cache[path] = root / spec["path"]
+        spec.update(url="https://" + https + path, interval=2)
+
+    # Keep the real #DIRECT and #OneVPN selectors, replacing just the DoH endpoints.
+    yaml = p.yaml_text(cfg)
+    for endpoint in p.CN_DOH + cfg["dns"]["nameserver"]:
+        selector = endpoint.split("#")[1]
+        yaml = yaml.replace(endpoint, f"https://{https}/{selector}/dns-query#{selector}")
+    config = root / "routing.yaml"
+    config.write_text(yaml, encoding="utf-8")
+
+    def probe(host, expected):
+        conn = http.client.HTTPConnection(IP, mixed, timeout=6)
+        try:
+            conn.request("GET", f"http://{host}:{origin}/probe")
+            res = conn.getresponse()
+            actual = res.read().decode()
+            assert res.status == 200 and actual == expected, (host, expected, res.status, actual[:100])
+        finally:
+            conn.close()
+
+    log = root / "mihomo.log"
+    with log.open("wb") as out:
+        proc = subprocess.Popen([M, "-d", str(root), "-f", str(config)], cwd=root, stdout=out, stderr=out)
+        try:
+            wait_ready(mixed, [proc])
+            def loaded():
+                return all(path.is_file() and path.read_bytes() == state["snapshots"][key]
+                           for key, path in cache.items())
+            wait_for(lambda: all((path, "proxy", 503) in state["requests"] for path in cache),
+                     "Missing initial rule download attempts")
+            probe("test.example.cn", "DIRECT")
+            probe("1.1.1.1", "proxy")
+            print("Cold start with unreachable providers: .cn and proxy fallback OK.", flush=True)
+            state["offline"] = False
+            wait_for(loaded, "MRS cache was not initialized after recovery")
+            assert all((path, "proxy", 200) in state["requests"] for path in cache), state["requests"]
+            print("GeoSite and GeoIP fetched through OneVPN; cache contents verified.", flush=True)
+            probe("127.0.0.1", "DIRECT")
+            probe("www.baidu.com", "DIRECT")
+            probe("test.example.cn", "DIRECT")
+            probe("223.5.5.5", "cn-ip")
+            probe("[2400:3200::1]", "cn-ip")
+            probe("1.1.1.1", "proxy")
+            probe("[2606:4700:4700::1111]", "proxy")
+            probe("www.google.com", "proxy")
+            probe("unlisted.example", "cn-ip")
+            expected = {("tunnel.example", "DIRECT"), ("www.baidu.com", "DIRECT"), ("test.example.cn", "DIRECT"),
+                        ("www.google.com", "proxy"), ("unlisted.example", "proxy")}
+            assert state["queries"] == expected, state["queries"]
+            print("Domestic / foreign DoH, LAN, GeoSite, IPv4, IPv6 and DNS-to-GeoIP rules OK.", flush=True)
+            state["requests"].clear()
+            state["offline"] = True
+            wait_for(lambda: all((path, "proxy", 503) in state["requests"] for path in cache),
+                     "Mihomo did not refresh the providers")
+            probe("www.bilibili.com", "DIRECT")
+            probe("114.114.114.114", "cn-ip")
+            assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded()
+            print("Both scheduled refreshes returned 503; active rules and files retained.", flush=True)
+        except Exception:
+            print(log.read_text(encoding="utf-8", errors="replace")[-2600:])
+            print("Providers:", state["requests"][-6:], "DNS:", state["queries"])
+            raise
+        finally:
+            proc.terminate()
+            proc.wait(timeout=6)
+    test_server(root, listen, cert, origin, state)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+        main(Path(folder).resolve(), stack)

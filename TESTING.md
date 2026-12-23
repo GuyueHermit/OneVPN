@@ -4,7 +4,9 @@
 
 | 层次 | 环境 | 结果 |
 | --- | --- | --- |
-| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 22 项测试通过，覆盖端口冲突、凭据隔离、节点裁剪、重复部署、安装包校验、定时重试设置、续期后客户端凭据稳定性及独立证书更新等 |
+| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 26 项测试通过，覆盖分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
+| 分流与规则更新 | Mihomo 1.19.35、sing-box 1.14.10、MetaCubeX 中国规则集与本地 DoH 服务 | 验证节点域名解析、国内外 DNS 出口、局域网、GeoSite、IPv4 和 IPv6、未知域名解析到大陆地址、规则初次下载失败后恢复、更新失败沿用缓存、服务端主 DNS 返回 503 后切换到备用 DNS |
+| 公网规则和 DNS | 本机临时 Shadowsocks 2022 节点、真实 HTTPS 端点 | 另行用全新缓存验证两个规则文件通过 OneVPN 下载。百度和 Google 的域名均返回 DNS 结果，日志显示国内 DNS 直连，1.1.1.1 和 8.8.8.8 通过代理连接 |
 | 自动优选 | Mihomo 1.19.35、两个本地 HTTP 测试节点 | 首先选择低延迟节点 B，B 下线后切到 A，B 恢复后重新切回。每一步都发起新连接并核对实际响应来自哪个节点 |
 | 配置加载 | sing-box 1.14.10、Caddy 2.11.9、Mihomo 1.19.35 | 服务端检查通过，完整和兼容订阅均通过 Mihomo 配置测试 |
 | 端到端回环 | Windows x86_64，临时证书及随机端口 | 在 localhost 和 127.0.0.1 两种模式下，12 个节点都成功转发 HTTPS，11 个支持 UDP 的节点均通过 UDP 回显测试 |
@@ -31,9 +33,12 @@ bash OneVPN.sh --plan
 python3 tests/smoke.py
 python3 tests/smoke.py --ip
 python3 tests/selection.py
+python3 tests/routing.py
 ```
 
 自动优选测试在本地使用 1 秒探测间隔代替正式配置的 60 秒，测试新连接的实际路径。
+
+分流测试先下载 GeoSite 和 GeoIP 的中国规则快照。离线测试时，可设置 `MRS_DIR` 指向包含 `geosite.mrs` 和 `geoip.mrs` 的目录。后续仅使用回环端口、临时证书和本地测试节点。测试保留 DNS 的出口选择，使用本地 DoH 服务器记录查询。GeoIP 命中后交给本地测试节点，以免向真实目标 IP 发起连接。规则更新间隔从正式配置的 86400 秒缩短到 2 秒，模拟首次下载和已有缓存时的 HTTP 503。单元测试另外验证正式配置的 24 小时间隔。
 
 互通测试在临时目录生成专用凭据，先检查未修改的生产配置，再启动临时服务。Mihomo 使用测试证书或指纹来验证本地服务。测试路由仅将指定 TEST-NET 目的地址与端口映射到本地 HTTPS 和 UDP 回显服务。客户端的每个本地监听端口分别绑定一个节点，未匹配的连接拒绝转发。WireGuard 端点可能在所有接口短暂监听随机 UDP 端口。测试不会更改系统代理或系统证书库。
 
@@ -49,3 +54,4 @@ python3 tests/acme.py
 2. 从另一台设备通过 `sudo onevpn url` 显示的完整 URL 导入。确认节点数量与安装选项一致。先手动选择 VLESS REALITY，打开一个常用 HTTPS 页面，再换 Hysteria 2 重试。
 3. 若 TCP 可用而 QUIC 不通，先检查 UDP 443 和 8443 的云安全组、主机防火墙、NAT 转发和客户端所在网络。
 4. 检查 `sudo onevpn status` 和 `sudo systemctl list-timers onevpn-renew.timer`。使用公网 IP 短期证书时，建议同时配置证书到期告警。
+5. 客户端刷新完整或兼容订阅，选择「规则」和「自动优选」，确认 `onevpn-geosite-cn`、`onevpn-geoip-cn` 两个规则集均有内容。在连接记录中检查百度走 DIRECT，Google 走 OneVPN。

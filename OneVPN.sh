@@ -66,6 +66,13 @@ SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
 DNS = ["1.1.1.1", "9.9.9.9"]
+PROXY_DNS = ["1.1.1.1", "8.8.8.8"]
+CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
+LAN_SUFFIXES = ("localhost", "lan", "local", "home.arpa")
+LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+             "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
+GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
 
 
 def is_ip(host):
@@ -225,7 +232,7 @@ def server_and_clients(settings, cred, cert, key):
             client.update(type="wireguard", ip=WG_V4, ipv6=WG_V6, mtu=1380,
                           **{"private-key": cred["wg_client"]["private"],
                              "public-key": cred["wg_server"]["public"], "pre-shared-key": cred["wg_psk"],
-                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": DNS})
+                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": PROXY_DNS})
         elif name == "ovpn":
             vpn = cred["ovpn"]
             server.update(type="openvpn-server", network="udp", system=False,
@@ -238,7 +245,7 @@ def server_and_clients(settings, cred, cert, key):
                           push={"ping_interval": "10s", "ping_restart": "60s"})
             client.update(type="openvpn", proto="udp", ca=vpn["ca.crt"], cert=vpn["client.crt"],
                           key=vpn["client.key"], auth="SHA256", **{"tls-crypt": vpn["wrap"],
-                          "remote-dns-resolve": True, "dns": DNS})
+                          "remote-dns-resolve": True, "dns": PROXY_DNS})
         else:
             raise ValueError("未知协议 " + name)
         (endpoints if name in ("wg", "ovpn") else incoming).append(server)
@@ -251,11 +258,16 @@ def server_and_clients(settings, cred, cert, key):
                           "240.0.0.0/4", "::/128", "::1/128", "fe80::/10", "ff00::/8",
                           "fc00::/7", "168.63.129.16/32"], "action": "reject"},
              {"port": [25], "action": "reject"}]
-    config = {"log": {"level": "warn", "timestamp": True},
-              "dns": {"servers": [{"type": "local", "tag": "local"}]},
+    # Some transports pass the destination hostname on to the server.
+    dns = {"servers": [{"type": "https", "tag": tag, "server": ip}
+                       for tag, ip in zip(("cloudflare", "google"), PROXY_DNS)],
+           "rules": [{"action": "evaluate", "server": "cloudflare", "timeout": "2s"},
+                     {"match_response": True, "response_rcode": "NOERROR", "action": "respond"}],
+           "final": "google"}
+    config = {"log": {"level": "warn", "timestamp": True}, "dns": dns,
               "inbounds": incoming, "endpoints": endpoints,
               "outbounds": [{"type": "direct", "tag": "direct"}],
-              "route": {"default_domain_resolver": "local", "rules": rules, "final": "direct"}}
+              "route": {"default_domain_resolver": "cloudflare", "rules": rules, "final": "direct"}}
     return config, proxies
 
 
@@ -269,6 +281,34 @@ def yaml_text(value):
     return yaml.dump(value, Dumper=ProfileDumper, sort_keys=False, width=120, allow_unicode=True)
 
 
+def cn_ruleset(name, source, behavior):
+    return {"type": "http", "format": "mrs", "behavior": behavior,
+            "url": f"{GEO_BASE}/{source}/cn.mrs", "path": f"./ruleset/{name}.mrs",
+            "interval": 86400, "proxy": "OneVPN"}
+
+
+def split_dns():
+    local = ["+." + domain for domain in LAN_SUFFIXES]
+    # Resolve node hostnames independently so the first proxied DNS request can connect.
+    return {"enable": True, "ipv6": True, "enhanced-mode": "fake-ip",
+            "fake-ip-filter": local,
+            "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
+            "proxy-server-nameserver": CN_DOH,
+            "nameserver-policy": {**{pattern: ["system"] for pattern in local},
+                                  "+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH},
+            "nameserver": [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]}
+
+
+def split_rules():
+    rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
+    for cidr in LAN_CIDRS:
+        family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
+        rules.append(f"{family},{cidr},DIRECT,no-resolve")
+    # Let the IP set resolve unclassified domains with the default overseas DoH.
+    return [*rules, "DOMAIN-SUFFIX,cn,DIRECT", f"RULE-SET,{CN_SITE},DIRECT",
+            f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
+
+
 def profile(nodes):
     names = [p["name"] for p in nodes]
     # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
@@ -279,11 +319,10 @@ def profile(nodes):
                "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
                "max-failed-times": 2}]
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "rules": [
-                "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-                "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve", "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
-                "IP-CIDR6,::1/128,DIRECT,no-resolve", "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
-                "MATCH,OneVPN"]}
+            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(),
+            "rule-providers": {CN_SITE: cn_ruleset(CN_SITE, "geosite", "domain"),
+                               CN_IP: cn_ruleset(CN_IP, "geoip", "ipcidr")},
+            "rules": split_rules()}
 
 
 def subscriptions(proxies):
@@ -840,7 +879,8 @@ def urls(cfg, cred, brief=False):
     suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
     base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
     if brief:
-        print("\n请把下面这条私密链接导入 Mihomo / Clash Meta，默认使用「自动优选」。")
+        print("\n请在 Mihomo / Clash Meta 导入或刷新这条私密订阅，使用「规则」模式和「自动优选」。")
+        print("中国大陆直连，其他公网流量默认走代理。客户端每天自动更新 GeoSite 和 GeoIP 规则。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return

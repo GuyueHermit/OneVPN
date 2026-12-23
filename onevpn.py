@@ -121,7 +121,8 @@ def urls(cfg, cred, brief=False):
     suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
     base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
     if brief:
-        print("\n请把下面这条私密链接导入 Mihomo / Clash Meta，默认使用「自动优选」。")
+        print("\n请在 Mihomo / Clash Meta 导入或刷新这条私密订阅，使用「规则」模式和「自动优选」。")
+        print("中国大陆直连，其他公网流量默认走代理。客户端每天自动更新 GeoSite 和 GeoIP 规则。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return

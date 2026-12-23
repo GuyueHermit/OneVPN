@@ -61,6 +61,9 @@ def main(folder):
             servers.append(server)
 
         cfg = profiles.profile(nodes)
+        # Keep the selection test offline. Routing and provider updates have their own test.
+        del cfg["rule-providers"], cfg["dns"]
+        cfg["rules"] = ["MATCH,OneVPN"]
         manual, auto = cfg["proxy-groups"]
         auto.update(interval=1, url="http://192.0.2.1/generate_204")
         api, mixed = free_port(), free_port()

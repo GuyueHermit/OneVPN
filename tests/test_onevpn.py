@@ -101,6 +101,72 @@ class Tests(unittest.TestCase):
         only = profiles.render(config("--only", "https"), self.cred, "crt", "key")
         self.assertEqual(yaml.safe_load(only["clash.yaml"])["proxy-groups"][1]["proxies"], ["HTTPS CONNECT"])
 
+    def test_daily_geo_rules_in_both_subscriptions(self):
+        for name in ("clash.yaml", "compat.yaml"):
+            cfg = yaml.safe_load(self.files[name])
+            self.assertEqual(cfg["mode"], "rule")
+            self.assertEqual(cfg["rules"][-4:], [
+                "DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
+                "RULE-SET,onevpn-geoip-cn,DIRECT", "MATCH,OneVPN"])
+            for kind, behavior in (("geosite", "domain"), ("geoip", "ipcidr")):
+                key = "onevpn-" + kind + "-cn"
+                rule = cfg["rule-providers"][key]
+                self.assertEqual(rule["url"], "https://raw.githubusercontent.com/MetaCubeX/"
+                                 f"meta-rules-dat/meta/geo/{kind}/cn.mrs")
+                self.assertEqual(rule["path"], f"./ruleset/{key}.mrs")
+                self.assertEqual((rule["type"], rule["format"], rule["behavior"]), ("http", "mrs", behavior))
+                self.assertEqual((rule["proxy"], rule["interval"]), ("OneVPN", 86400))
+
+    def test_dns_policy_and_bootstrap(self):
+        for name in ("clash.yaml", "compat.yaml"):
+            cfg = yaml.safe_load(self.files[name])
+            dns = cfg["dns"]
+            self.assertTrue(dns["enable"])
+            self.assertNotIn("listen", dns)
+            self.assertNotIn("fallback", dns)
+            self.assertEqual(dns["nameserver"], ["https://1.1.1.1/dns-query#OneVPN",
+                                                  "https://8.8.8.8/dns-query#OneVPN"])
+            cn = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
+            self.assertEqual(dns["proxy-server-nameserver"], cn)
+            policy = dns["nameserver-policy"]
+            for match in ("+.cn", "rule-set:onevpn-geosite-cn"):
+                self.assertEqual(policy[match], cn)
+            for suffix in ("localhost", "lan", "local", "home.arpa"):
+                self.assertEqual(policy["+." + suffix], ["system"])
+                self.assertIn("+." + suffix, dns["fake-ip-filter"])
+                self.assertIn("DOMAIN-SUFFIX," + suffix + ",DIRECT", cfg["rules"])
+
+    def test_proxy_resolvers_and_server_address_filter(self):
+        config = json.loads(self.files["server.json"])
+        servers = config["dns"]["servers"]
+        self.assertEqual([(s["type"], s["server"]) for s in servers],
+                         [("https", "1.1.1.1"), ("https", "8.8.8.8")])
+        self.assertEqual(config["route"]["rules"][0]["action"], "resolve")
+        self.assertEqual(config["route"]["rules"][1], {"ip_is_private": True, "action": "reject"})
+        for node in yaml.safe_load(self.files["clash.yaml"])["proxies"]:
+            if node["type"] in ("openvpn", "wireguard"):
+                self.assertEqual(node["dns"], ["1.1.1.1", "8.8.8.8"])
+                self.assertTrue(node["remote-dns-resolve"])
+
+    def test_upgrade_keeps_link_and_credentials(self):
+        cfg = config("--port", "web=7443", "--only", "ss,reality,hy2")
+        original = json.dumps(self.cred, sort_keys=True)
+        url = f"https://{cfg['host']}:7443/s/{self.cred['token']}/clash.yaml"
+        with contextlib.ExitStack() as stack:
+            log = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(patch.object(onevpn, "read_state", return_value=(cfg, self.cred)))
+            stack.enter_context(patch("socket.getaddrinfo"))
+            stack.enter_context(patch.object(services, "preflight"))
+            stack.enter_context(patch.object(release, "install_bins"))
+            stack.enter_context(patch.object(certs, "obtain", return_value=("crt", "key")))
+            activate = stack.enter_context(patch.object(onevpn, "activate"))
+            onevpn.execute(onevpn.parser().parse_args(["install"]))
+        current, cred, files = activate.call_args.args
+        self.assertEqual(current, cfg)
+        self.assertEqual(json.dumps(cred, sort_keys=True), original)
+        self.assertIn(url, log.getvalue())
+        self.assertEqual(len(yaml.safe_load(files["clash.yaml"])["rule-providers"]), 2)
+
     def test_first_install_public_ip_and_no_email(self):
         args = onevpn.parser().parse_args(["install"])
         with patch.object(onevpn, "default_address", return_value="1.1.1.1"), \

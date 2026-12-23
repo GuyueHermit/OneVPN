@@ -1,6 +1,6 @@
 # OneVPN
 
-用一条 Linux 命令安装 12 个节点。导入一条订阅，Mihomo 自动选择延迟较低的可用线路。证书由服务器自动续期。
+用一条 Linux 命令安装 12 个节点。导入订阅后，中国大陆流量默认直连，其他公网流量自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
 
 ## 安装
 
@@ -12,9 +12,26 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 1. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 2. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。首次安装默认启用全部协议，不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-3. **导入订阅。** 把安装结束时显示的唯一一条私密链接粘贴到 Clash Verge Rev 等 Mihomo 客户端，启用该配置，按需开启系统代理或 TUN。默认已经选中「自动优选」。建议打开客户端的订阅自动更新。
+3. **导入订阅。** 把安装结束时显示的私密链接粘贴到 Clash Verge Rev 等 Mihomo 客户端，启用该配置，选择「规则」模式。`OneVPN` 组默认选中「自动优选」。按需开启系统代理或 TUN，建议同时打开订阅自动更新。
 
-入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.0.1)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。升级时重新运行同一条命令，会保留原有节点选择、端口、凭据和订阅链接。
+入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.1.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
+
+**旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。原有节点选择、端口、凭据和订阅链接会保留。应用新配置时服务会短暂重启。
+
+## 国内外分流与规则更新
+
+完整订阅 `clash.yaml` 和兼容订阅 `compat.yaml` 自带以下设置，无需额外的安装步骤。
+
+| 访问目标 | Mihomo 需要解析域名时 | 连接方式 |
+| --- | --- | --- |
+| 常用内网地址及 `localhost`、`.lan`、`.local`、`.home.arpa` | 系统 DNS | 直连 |
+| `.cn` 或 GeoSite 中国域名库命中 | 直连阿里云、腾讯 DNSPod 的加密 DNS | 直连 |
+| 直接访问 IP | 无需 DNS | GeoIP 中国大陆 IPv4、IPv6 直连，其他公网 IP 走 OneVPN |
+| 其余域名 | 通过 OneVPN 使用 Cloudflare、Google 的加密 DNS | 解析结果命中中国大陆 IP 时直连，否则走 OneVPN |
+
+Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) 的 GeoSite 和 GeoIP 中国规则子集。两份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/) 在客户端分别缓存，每 24 小时检查一次更新，无需下载全球数据库或定期重跑安装脚本。在客户端规则集列表里可以查看 `onevpn-geosite-cn` 和 `onevpn-geoip-cn`。更新失败时保留已有缓存。首次下载未成功时，内置的局域网和 `.cn` 规则仍生效，其他公网流量先走 OneVPN。此时请检查节点是否可用，然后刷新规则集。
+
+分流仅覆盖交给 Mihomo 处理的流量和 [DNS 查询](https://wiki.metacubex.one/config/dns/)。客户端的 DNS 覆写、浏览器自带安全 DNS 或绕过系统代理的应用会影响结果。节点本身的域名先由国内 DNS 解析，确保代理可以启动。全局模式会跳过分流规则，在 `OneVPN` 中手动选择 `DIRECT` 也会让默认代理流量直连。
 
 ## 需要开放的端口
 
@@ -68,11 +85,11 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.1.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.1/OneVPN.sh -o OneVPN.sh
-echo '6f2ce53d79871210c1efc250e172929be174c712873ad92f71a2ed798cbbd693  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.1.0/OneVPN.sh -o OneVPN.sh
+echo 'c475a62540c16129a4519462b469777601a997e2637f78faf0a7159c7999dd2f  OneVPN.sh' | sha256sum -c -
 ```
 
 在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
@@ -146,14 +163,14 @@ sudo bash OneVPN.sh --cache /opt/packages
 - **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网 80 端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。
 - **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
 - Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。应用新配置前会校验，切换失败会尝试恢复上一套配置。回滚范围限于配置和凭据，已安装的软件包、UFW 规则和已签发证书不随之退回。
-- 订阅默认仅本机监听混合端口 7890，常见局域网地址直连，其他匹配流量走所选节点。自动测速使用 `https://www.gstatic.com/generate_204`。服务端规则拒绝私有地址、部分保留地址以及目的端口 25。WireGuard、OpenVPN 配置指定公共 DNS 1.1.1.1 和 9.9.9.9，其他流量的 DNS 也受客户端系统和 TUN 设置影响。
+- 订阅默认仅本机监听混合端口 7890。自动测速使用 `https://www.gstatic.com/generate_204`。服务端收到域名时使用 Cloudflare DoH，失败时可转到 Google DoH，并拒绝访问私有地址、部分保留地址以及目的端口 25。Mihomo 的 WireGuard、OpenVPN 节点在隧道内使用 1.1.1.1 和 8.8.8.8 解析远端域名。单独导入的原生 `wg.conf`、`client.ovpn` 沿用 1.1.1.1 和 9.9.9.9，不包含 Mihomo 分流规则。
 
 ## 证书常见问题
 
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可使用下面的固定版本入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.0.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.1.0/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。
