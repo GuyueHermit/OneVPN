@@ -1,0 +1,199 @@
+import base64
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build
+import certs
+import onevpn
+import profiles
+import release
+import services
+
+
+def config(*opts):
+    args = onevpn.parser().parse_args(["install", "--host", "VPN.Example.com.", "--email",
+                                      "owner@example.com", "--accept-tos", *opts])
+    return onevpn.check_params(args, None)
+
+
+def example_keys(_, kind):
+    return {"private": kind + "-private", "public": kind + "-public"}
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = config()
+        vp = {k: k + "-test\n" for k in ("ca.crt", "client.crt", "client.key", "server.crt", "server.key", "wrap")}
+        with patch.object(profiles, "keypair", example_keys), patch.object(profiles, "ovpn_identity", return_value=vp):
+            self.cred = profiles.credentials(self.cfg["host"], "dummy")
+        self.cred["wg_server"]["private"] = "wg-host-private"
+        self.files = profiles.render(self.cfg, self.cred, "test-crt", "test-host-key")
+
+    def test_invalid_host(self):
+        for bad in ["https://x.org", "x:999", "x.org/foo", "x.org\nwww.org", "-x.org",
+                    "10.0.0.1", "169.254.169.254", "999.0.0.1", "::1", "x$(id).org"]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                profiles.clean_host(bad)
+        self.assertEqual("vpn.example.com", self.cfg["host"])
+
+    def test_duplicate_or_bad_node(self):
+        for nodes in ("ss,ss", "hy2,nope", "web", "a", ""):
+            with self.assertRaises(ValueError):
+                config("--only", nodes)
+
+    def test_unique_ports_per_transport(self):
+        self.assertEqual(len(services.ports_for(self.cfg)), 15)
+        for item in ("web=8388", "hy2=8443", "web=80", "wg=0", "ss=65536", "bogus=101"):
+            with self.assertRaises(ValueError):
+                config("--port", item)
+        self.assertEqual(443, config("--port", "hy2=443")["ports"]["hy2"])
+
+    def test_tls_modes(self):
+        cfg = config("--cert", str(Path("cert").absolute()), "--key", str(Path("key").absolute()))
+        self.assertNotIn(("tcp", 80), services.ports_for(cfg))
+        self.assertNotIn("--profile", certs.acme_args(self.cfg, "lego", "tmp"))
+        self.cfg["host"] = "1.1.1.1"
+        self.assertIn("shortlived", certs.acme_args(self.cfg, "lego", "tmp"))
+
+    def test_credentials(self):
+        self.assertEqual(len(base64.b64decode(self.cred["ss"])), 32)
+        self.assertEqual(len(set(self.cred["uuid"].values())), 4)
+        self.assertGreaterEqual(len(self.cred["token"]), 42)
+        self.assertEqual(len(bytes.fromhex(self.cred["short_id"])), 8)
+
+    def test_artifacts(self):
+        cfg = yaml.safe_load(self.files["clash.yaml"])
+        self.assertEqual(len(cfg["proxies"]), 12)
+        self.assertEqual(yaml.safe_load(self.files["proxies.yaml"]), {"proxies": cfg["proxies"]})
+        self.assertEqual(len(yaml.safe_load(self.files["compat.yaml"])["proxies"]), 8)
+        self.assertFalse(cfg["allow-lan"])
+        names = {node["name"] for node in cfg["proxies"]}
+        self.assertEqual(names, set(cfg["proxy-groups"][1]["proxies"]))
+        self.assertEqual(cfg["rules"][-1], "MATCH,OneVPN")
+        self.assertFalse(any(n.get("skip-cert-verify") for n in cfg["proxies"]))
+        self.assertEqual(sum(n["udp"] for n in cfg["proxies"]), 11)
+        self.assertEqual(self.files, profiles.render(self.cfg, self.cred, "test-crt", "test-host-key"))
+
+    def test_secrets_separation(self):
+        for name, body in self.files.items():
+            if name.endswith((".json",)):
+                continue
+            for private in ("test-host-key", "wg-host-private", "reality-private", "server.key-test", self.cred["token"]):
+                self.assertNotIn(private, body)
+        self.assertNotIn(self.cred["token"], self.files["server.json"])
+        self.assertNotIn("wg-host-private", self.files["web.json"])
+        web = json.loads(self.files["web.json"])
+        self.assertTrue(web["admin"]["disabled"])
+        routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
+        self.assertTrue(all(self.cred["token"] in r["match"][0]["path"][0] for r in routes[:-1]))
+        self.assertEqual(404, routes[-1]["handle"][0]["status_code"])
+
+    def test_reality_only_and_custom_ports(self):
+        cfg = config("--only", "reality", "--port", "reality=4567", "--port", "web=4568")
+        files = profiles.render(cfg, self.cred, "crt", "key")
+        rule = json.loads(files["server.json"])["inbounds"][0]
+        self.assertEqual(4568, rule["tls"]["reality"]["handshake"]["server_port"])
+        self.assertEqual("127.0.0.1", rule["tls"]["reality"]["handshake"]["server"])
+        self.assertEqual(4567, yaml.safe_load(files["clash.yaml"])["proxies"][0]["port"])
+        self.assertNotIn("wg.conf", files)
+        self.assertNotIn("client.ovpn", files)
+
+    def test_wg_only(self):
+        cfg = config("--only", "wg")
+        files = profiles.render(cfg, self.cred, "crt", "key")
+        self.assertNotIn("compat.yaml", files)
+        self.assertIn(self.cred["wg_client"]["private"], files["wg.conf"])
+        self.assertEqual(json.loads(files["server.json"])["inbounds"], [])
+
+    def test_bad_archive(self):
+        with tempfile.TemporaryDirectory() as path:
+            archive = Path(path) / "broken"
+            archive.write_bytes(b"broken archive")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                release.extract(archive, "0" * 64, "fake", Path(path) / "out")
+
+    def test_preserved_settings(self):
+        cfg = config("--only", "ss,hy2", "--port", "ss=42100")
+        args = onevpn.parser().parse_args(["install"])
+        self.assertEqual(cfg, onevpn.check_params(args, cfg))
+
+    def test_timer_and_limited_retries(self):
+        units = services.service_files()
+        self.assertIn("OnCalendar=*-*-* 00,06,12,18:00:00", units[services.TIMER])
+        self.assertIn("Persistent=true", units[services.TIMER])
+        for value in ("Restart=on-failure", "RestartSec=30min", "StartLimitIntervalSec=3h",
+                      "StartLimitBurst=3", "onevpn renew"):
+            self.assertIn(value, units[services.RENEW])
+
+    def test_tls_renew_keeps_all_client_credentials(self):
+        args = onevpn.parser().parse_args(["renew"])
+        with contextlib.redirect_stdout(io.StringIO()) as log, \
+             patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch.object(certs, "obtain", return_value=("renewed", "renewed-key")), \
+             patch.object(certs, "ovpn_due", return_value=False), \
+             patch.object(onevpn, "activate") as activate:
+            onevpn.execute(args)
+        files = activate.call_args.args[2]
+        self.assertIn("renewed", files["web.json"])
+        self.assertIn("renewed", files["server.json"])
+        for name in ("clash.yaml", "proxies.yaml", "compat.yaml", "wg.conf", "client.ovpn"):
+            self.assertEqual(files[name], self.files[name])
+        self.assertNotIn(self.cred["token"], log.getvalue())
+
+    def test_openvpn_renew_only_changes_one_identity(self):
+        args = onevpn.parser().parse_args(["renew"])
+        renewed = {**self.cred["ovpn"], "client.crt": "reissued\n"}
+        old_token = self.cred["token"]
+        with contextlib.redirect_stdout(io.StringIO()), \
+             patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch.object(certs, "obtain", return_value=("test-crt", "test-host-key")), \
+             patch.object(certs, "ovpn_due", return_value=True), \
+             patch.object(profiles, "ovpn_identity", return_value=renewed), \
+             patch.object(onevpn, "activate") as activate:
+            onevpn.execute(args)
+        _, updated, files = activate.call_args.args
+        self.assertEqual(old_token, updated["token"])
+        self.assertNotEqual(self.files["client.ovpn"], files["client.ovpn"])
+        self.assertEqual(self.files["wg.conf"], files["wg.conf"])
+        self.assertEqual(self.files["compat.yaml"], files["compat.yaml"])
+        self.assertIn("reissued", files["clash.yaml"])
+
+    def test_x509_expiry_with_real_certificates(self):
+        openssl = os.getenv("OPENSSL") or shutil.which("openssl")
+        if not openssl:
+            self.skipTest("OpenSSL unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = profiles.ovpn_identity("vpn.example.com", openssl)
+            self.assertFalse(certs.ovpn_due(identity, openssl))
+            subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt",
+                            "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj",
+                            "/CN=near-expiry", "-keyout", "key.pem", "-out", "cert.pem"],
+                           check=True, capture_output=True, cwd=tmp)
+            identity["client.crt"] = (Path(tmp) / "cert.pem").read_text(encoding="ascii")
+            self.assertTrue(certs.ovpn_due(identity, openssl))
+            identity["client.crt"] = "invalid"
+            with self.assertRaises(subprocess.CalledProcessError):
+                certs.ovpn_due(identity, openssl)
+
+    def test_bundle(self):
+        text = build.bundle()
+        self.assertNotIn("# BUNDLE_MODULES", text)
+        self.assertNotIn("\r", text)
+        for name in onevpn.MODULES:
+            self.assertIn((onevpn.SOURCE / name).read_text(encoding="utf-8").strip(), text)
+
+
+if __name__ == "__main__":
+    unittest.main()

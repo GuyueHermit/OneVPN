@@ -1,0 +1,213 @@
+"""Linux service lifecycle, socket ownership and local HTTPS verification."""
+import http.client
+import os
+import socket
+import ssl
+import subprocess
+import time
+from pathlib import Path
+
+from profiles import bindings
+
+APP = Path("/opt/onevpn")
+BIN = APP / "bin"
+DATA = Path("/var/lib/onevpn")
+LIVE = DATA / "current"
+CLI = Path("/usr/local/sbin/onevpn")
+UNITS = Path("/etc/systemd/system")
+WEB = "onevpn-web.service"
+CORE = "onevpn-core.service"
+TIMER = "onevpn-renew.timer"
+RENEW = "onevpn-renew.service"
+MARKER = "# OneVPN managed file"
+CREDENTIALS = "$" + "{CREDENTIALS_DIRECTORY}"
+
+
+def service(which):
+    web = which == WEB
+    config = "web.json" if web else "server.json"
+    cmd = "caddy run --config" if web else "sing-box run -c"
+    name = which.removesuffix(".service")
+    return f"""{MARKER}
+[Unit]
+Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
+After=network-online.target{"" if web else " " + WEB}
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+RuntimeDirectory={name}
+RuntimeDirectoryMode=0700
+WorkingDirectory=/run/{name}
+Environment=HOME=/run/{name}
+LoadCredential={config}:{LIVE}/{config}
+ExecStart={BIN}/{cmd} {CREDENTIALS}/{config}
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20
+LimitNOFILE=1048576
+LimitCORE=0
+UMask=0077
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def service_files():
+    return {WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
+[Unit]
+Description=Check OneVPN TLS certificate and activate renewed certificate
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=3h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart={CLI} renew
+TimeoutStartSec=10min
+Restart=on-failure
+RestartSec=30min
+UMask=0077
+""", TIMER: f"""{MARKER}
+[Unit]
+Description=Check OneVPN certificates every six hours
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""}
+
+
+def ctl(*args, check=True):
+    return subprocess.run(["systemctl", *args], check=check)
+
+
+def active(unit):
+    return ctl("is-active", "--quiet", unit, check=False).returncode == 0
+
+
+def proc_ports():
+    """Map listening sockets to inodes, without parsing ss/lsof output."""
+    result = {}
+    for net, state in (("tcp", "0A"), ("udp", "07")):
+        for suffix in ("", "6"):
+            table = Path("/proc/net") / (net + suffix)
+            if not table.is_file():
+                continue
+            for line in table.read_text().splitlines()[1:]:
+                row = line.split()
+                if row[3] == state:
+                    port = int(row[1].split(":")[1], 16)
+                    result.setdefault((net, port), set()).add(row[9])
+    return result
+
+
+def service_sockets(unit):
+    pid = subprocess.check_output(["systemctl", "show", "-p", "MainPID", "--value", unit],
+                                  text=True).strip()
+    if not pid.isdigit() or pid == "0":
+        return set()
+    inodes = set()
+    for fd in Path("/proc", pid, "fd").glob("*"):
+        try:
+            link = os.readlink(fd)
+        except FileNotFoundError:
+            continue
+        if link.startswith("socket:["):
+            inodes.add(link[8:-1])
+    return inodes
+
+
+def ports_for(settings):
+    ports = bindings(settings)
+    if settings.get("cert"):
+        ports.pop(("tcp", 80))
+    return ports
+
+
+def port_summary(settings):
+    ports = ports_for(settings)
+    return "  ".join(net.upper() + " " + ",".join(map(str, sorted(p for proto, p in ports if proto == net)))
+                     for net in ("tcp", "udp") if any(n == net for n, _ in ports))
+
+
+def preflight(settings, installed):
+    taken, own = proc_ports(), set()
+    if installed:
+        for unit in (WEB, CORE):
+            own.update(service_sockets(unit))
+    conflicts = [f"{port}/{net} ({node})" for (net, port), node in ports_for(settings).items()
+                 if taken.get((net, port), set()) - own]
+    if conflicts:
+        raise RuntimeError("以下端口已被占用，请调整后重试：" + "、".join(conflicts))
+
+
+def verify_web(settings, token, documents):
+    context = ssl.create_default_context()
+    host = settings["host"]
+    for filename, expected in [*documents.items(), ("", None)]:
+        path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"
+        with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
+            with context.wrap_socket(tcp, server_hostname=host) as conn:
+                conn.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                response = http.client.HTTPResponse(conn)
+                response.begin()
+                if expected is None:
+                    if response.status != 404:
+                        raise RuntimeError("无效订阅令牌没有被拒绝。")
+                elif (response.status != 200 or "no-store" not in response.getheader("Cache-Control", "")
+                      or response.read(1024 * 1024) != expected.encode("utf-8")):
+                    raise RuntimeError("HTTPS 订阅校验未通过 " + filename)
+
+
+def health(settings, token, directory=LIVE, seconds=15):
+    deadline = time.monotonic() + seconds
+    docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
+    if "clash.yaml" not in docs:
+        raise RuntimeError("缺少完整订阅。")
+    while True:
+        try:
+            owners = {unit: service_sockets(unit) for unit in (WEB, CORE)}
+            table = proc_ports()
+            missing = [f"{name} {port}/{net}" for (net, port), name in bindings(settings).items()
+                       if name != "acme" and not table.get((net, port), set()).intersection(
+                           owners[WEB if name == "web" else CORE])]
+            if missing:
+                raise RuntimeError("服务尚未监听 " + "、".join(missing))
+            verify_web(settings, token, docs)
+            return
+        except (OSError, RuntimeError, http.client.HTTPException):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+def validate(directory):
+    # Parser errors can include credentials. Keep the raw output private.
+    for cmd in ([BIN / "sing-box", "check", "-c", directory / "server.json"],
+                [BIN / "caddy", "validate", "--config", directory / "web.json"]):
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                              env={**os.environ, "HOME": str(DATA)}, cwd=directory)
+        if proc.returncode:
+            (DATA / "check-error.log").write_bytes(proc.stdout)
+            raise RuntimeError(f"{cmd[0].name} 配置未通过，详见 {DATA}/check-error.log，日志可能含密钥。")
+    (DATA / "check-error.log").unlink(missing_ok=True)

@@ -1,0 +1,166 @@
+# OneVPN
+
+在一台 Linux 服务器上部署 12 个个人节点，生成可直接导入 **Mihomo / Clash Meta** 的 HTTPS 订阅。Hysteria 2 和 VLESS REALITY Vision 默认启用。WireGuard、OpenVPN 另有原生客户端配置。
+
+## 一条命令安装
+
+在服务器的 SSH 终端执行。命令会下载 [v1.0.0 安装脚本](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.0.0)，核对 SHA-256 后再启动安装。请选用自己控制的目录，已有的同名文件会被替换。已使用 root 登录时，可去掉 `sudo`。
+
+```bash
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.0/OneVPN.sh -o OneVPN.sh && echo 'acd1f99a84a69d1a274444262f8e13d7b8df257e7e96d93060297e756696eacd  OneVPN.sh' | sha256sum -c - && sudo bash OneVPN.sh
+```
+
+按提示输入域名或固定公网 IPv4、证书账户邮箱，阅读并确认签发条款。**无须 GitHub 账号或令牌**。私钥、密码、订阅令牌都在服务器本地生成。先确认下方端口已放行。
+
+已安装旧版的服务器也可用同一命令更新，默认沿用原设置和订阅地址。只要证书自动签发与验证正常，就不需要每周重新安装或导入订阅。
+
+## 快速开始
+
+**1. 准备一台服务器。** 推荐 Debian 12，目标环境为使用 systemd 的 Debian 12+、Ubuntu 22.04+，CPU 支持 x86_64 和 arm64。准备一个直接指向服务器的域名，或使用固定公网 IPv4。域名请关闭 CDN 代理，A 记录及存在的 AAAA 记录都必须能到达这台服务器。需要 root 或 sudo 权限、准确的系统时间和到软件源、GitHub Releases、Let's Encrypt 的出站网络。
+
+**2. 放行端口。** 在云安全组和服务器防火墙放行下列入站端口，保留原有 SSH 管理端口。已有网站占用 80 或 443 时请先看下方的自备证书示例。
+
+| 传输 | 默认入站端口 |
+| --- | --- |
+| TCP | `80,443,8388,8443,9443,10443,11443,12443,13443,14443` |
+| UDP | `443,1194,8388,8443,51820` |
+
+**3. 安装。** 执行文首命令即可。也可以手动将 `OneVPN.sh` 上传至服务器，在文件所在目录执行下面一行。
+
+```bash
+sudo bash OneVPN.sh
+```
+
+如果使用 Windows，可以从存放脚本的目录通过 PowerShell 上传。将 `user` 和 `server.example.com` 换为自己的 SSH 用户名和地址。
+
+```powershell
+scp .\OneVPN.sh user@server.example.com:./
+ssh user@server.example.com
+```
+
+也可以在服务器上用一条非交互命令完成安装。替换域名和邮箱，使用 `--accept-tos` 表示同意 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)。
+
+```bash
+sudo bash OneVPN.sh --host vpn.example.com --email admin@example.com --accept-tos
+```
+
+没有域名时，把 `vpn.example.com` 换成服务器的真实公网 IPv4 即可。IP 证书使用 [Let's Encrypt 短期证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)，每张有效期 160 小时。请保持 [HTTP-01 验证所需的 TCP 80](https://letsencrypt.org/docs/challenge-types/) 对公网可达并且没有其他程序占用，验证期间会临时监听该端口。
+
+**4. 导入订阅。** 等待终端出现“本机检查通过”，复制“**Mihomo 完整订阅**”下方的整条 HTTPS 链接。在 Clash Verge Rev 等客户端的“订阅”或“配置”页面粘贴，导入并启用。可开启系统代理，或按需使用客户端 TUN 模式。在 `OneVPN` 组选择 `Auto` 或手动指定节点。
+
+| 安装后显示的链接 | 用途 |
+| --- | --- |
+| `clash.yaml` | 新版 Mihomo 的完整配置，含节点、自动测速、手动选择及规则 |
+| `compat.yaml` | 兼容配置，默认含 8 个节点。排除 AnyTLS、Snell v6、WireGuard 和 OpenVPN。所选协议均被排除时不生成此链接 |
+| `proxies.yaml` | 仅节点，适合已有配置的 `proxy-providers` 使用 |
+
+安装后可随时执行 `sudo onevpn url` 再次查看链接。链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
+
+## 协议和端口
+
+同一数字可分别用于 TCP 和 UDP。订阅由独立的 Caddy 服务提供 HTTPS，已关闭 HTTP/3，UDP 443 留给 Hysteria 2。REALITY 的握手目标为本机 Caddy，无需第三方握手站点。
+
+| 节点 | 命令名称 | 默认端口 | 说明 |
+| --- | --- | --- | --- |
+| VLESS REALITY Vision | `reality` | TCP 8443 | XTLS Vision、XUDP |
+| Hysteria 2 | `hy2` | UDP 443 | QUIC、TLS |
+| TUIC v5 | `tuic` | UDP 8443 | QUIC，关闭 0-RTT |
+| Trojan TLS | `trojan` | TCP 9443 | 独立随机密码 |
+| Shadowsocks 2022 | `ss` | TCP/UDP 8388 | BLAKE3 AES-256-GCM |
+| AnyTLS | `anytls` | TCP 10443 | TLS |
+| VMess WS TLS | `vmess` | TCP 11443 | WebSocket、AEAD |
+| VLESS WS TLS | `vless` | TCP 12443 | WebSocket、XUDP |
+| Snell v6 | `snell` | TCP 13443 | 预共享密钥 |
+| HTTPS CONNECT | `https` | TCP 14443 | 加密 HTTP 代理，仅转发 TCP |
+| WireGuard | `wg` | UDP 51820 | 用户态隧道，含预共享密钥 |
+| OpenVPN | `ovpn` | UDP 1194 | 独立 CA、双向证书、tls-crypt |
+| 订阅服务 | `web` | TCP 443 | 只提供带随机令牌的三个订阅路径 |
+
+这是面向 Mihomo 的个人节点组合。VLESS 提供两种传输配置。WireGuard 和 OpenVPN 使用用户态协议栈，适合一般 TCP/UDP 上网，未配置站点互联、内网访问或完整的三层路由。项目不安装 IPsec/IKEv2、L2TP、PPTP 等服务，也不管理多个独立用户。
+
+## 常用场景
+
+### 只使用 Hysteria 2 和 VLESS REALITY
+
+先用 `--plan` 查看端口，再运行安装。下例只需要 TCP 80、443、8443 和 UDP 443。
+
+```bash
+bash OneVPN.sh --plan --only hy2,reality
+sudo bash OneVPN.sh --host vpn.example.com --email admin@example.com --accept-tos --only hy2,reality
+```
+
+### 已有网站或已有证书
+
+提供系统信任的 PEM 完整证书链和未加密的 PEM 私钥，域名必须匹配。下面将订阅改到 TCP 7443，Hysteria 2 改到 UDP 7443，并保留现有网站的 TCP 80、443 及 UDP 443。自备证书路径需长期有效，原签发工具负责续期。
+
+```bash
+sudo bash OneVPN.sh --host vpn.example.com \
+  --cert /etc/letsencrypt/live/vpn.example.com/fullchain.pem \
+  --key /etc/letsencrypt/live/vpn.example.com/privkey.pem \
+  --port web=7443 --port hy2=7443
+```
+
+可重复传入 `--port 名称=数字`。安装器检查端口冲突，不会停止已有网站或修改 SSH。添加 `--ufw` 会为**已经启用**的 UFW 添加本次需要的规则。默认不改防火墙，云安全组始终需在云平台设置。切换配置或卸载时请检查并清理多余规则。
+
+### 重新部署或换端口
+
+重复运行安装脚本会沿用上次的主机、证书模式、节点、端口和凭据。指定 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --email 你的邮箱 --accept-tos`。
+
+```bash
+sudo bash OneVPN.sh --only all --port reality=9444
+sudo onevpn check
+sudo onevpn url
+```
+
+### 服务器无法直接下载软件包
+
+在可以联网的电脑上从下列官方发布页下载对应架构的三个 Linux 压缩包，保持原文件名，上传到服务器同一个目录。将文件名中的 `amd64` 按需换为 `arm64`。
+
+| 上游版本 | x86_64 文件名 |
+| --- | --- |
+| [sing-box 1.14.10](https://github.com/SagerNet/sing-box/releases/tag/v1.14.10) | `sing-box-1.14.10-linux-amd64.tar.gz` |
+| [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9) | `caddy_2.11.9_linux_amd64.tar.gz` |
+| [lego 5.10.3](https://github.com/go-acme/lego/releases/tag/v5.10.3) | `lego_v5.10.3_linux_amd64.tar.gz` |
+
+```bash
+sudo bash OneVPN.sh --cache /opt/packages
+```
+
+本地包与在线下载均按 `release.py` 中的 SHA-256 校验。缺少系统依赖时仍需访问 APT。自动申请证书也需要公网验证。源代码目录中的 `sudo bash install.sh` 与单文件安装命令等效。
+
+## 运维与安全
+
+| 命令 | 用途 |
+| --- | --- |
+| `sudo onevpn url` | 查看订阅链接和原生客户端配置路径 |
+| `sudo onevpn status` | 查看服务状态、端口、证书到期时间 |
+| `sudo onevpn ports` | 查看运行配置对应的入站端口 |
+| `sudo onevpn check` | 验证服务端配置、各端口进程归属、证书、订阅正文和无效令牌 |
+| `sudo onevpn restart` | 重启服务并自检 |
+| `sudo onevpn renew` | 立即检查证书并在内容变化时应用 |
+| `sudo onevpn rotate-link` | 更换链接，旧链接失效。已下载的节点凭据仍然有效 |
+| `sudo onevpn rotate-all` | 更换订阅链接及所有节点凭据，旧客户端需要重新导入 |
+| `sudo onevpn uninstall` | 停止服务并移除程序，保留密钥、证书、配置和防火墙规则 |
+
+- **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 所有订阅共用同一个访问令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
+- 原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。每种协议只有一个客户端身份，同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，按 IPv4 隧道配置并请求阻止 IPv6。
+- 所有敏感文件位于 `/var/lib/onevpn`，仅 root 可读。请加密备份整个目录，包含 `current` 符号链接及其目标。不要公开 `state.json`、订阅、终端截图或原始日志。
+- **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
+- **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网 80 端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。
+- **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
+- Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。应用新配置前会校验，切换失败会尝试恢复上一套配置。回滚范围限于配置和凭据，已安装的软件包、UFW 规则和已签发证书不随之退回。
+- 订阅默认仅本机监听混合端口 7890，常见局域网地址直连，其他匹配流量走所选节点。自动测速使用 `https://www.gstatic.com/generate_204`。服务端规则拒绝私有地址、部分保留地址以及目的端口 25。WireGuard、OpenVPN 配置指定公共 DNS 1.1.1.1 和 9.9.9.9，其他流量的 DNS 也受客户端系统和 TUN 设置影响。
+
+## 排错
+
+1. **签发失败**时先确认 DNS、实际公网 IP、云安全组和 TCP 80。若有 AAAA 记录，请确认 IPv6 也指向本机。已占用 80 时优先使用自备证书。
+2. **订阅无法下载**时执行 `sudo onevpn check`。本机检查通过后，请在外部网络确认 TCP 443 或自定义 web 端口能连通。保持证书校验开启。
+3. **仅部分节点超时**时检查对应 TCP 或 UDP 端口。若网络限制 UDP，先选择 VLESS REALITY 或 Trojan TLS。若所有自动测速都失败，可手动选一个节点确认测速网址是否可达。
+4. **查看日志**可运行下列命令。分享前删除域名、IP、令牌和密钥。
+
+```bash
+sudo journalctl -u onevpn-core -u onevpn-web -u onevpn-renew -n 80 --no-pager
+sudo systemctl list-timers onevpn-renew.timer
+```
+
+更多验证方法见 [测试说明](TESTING.md)。协议配置可参阅 [Mihomo 节点文档](https://wiki.metacubex.one/config/proxies/)、[sing-box 入站文档](https://github.com/SagerNet/sing-box/tree/v1.14.10/docs/configuration/inbound) 和 [隧道端点文档](https://github.com/SagerNet/sing-box/tree/v1.14.10/docs/configuration/endpoint)。

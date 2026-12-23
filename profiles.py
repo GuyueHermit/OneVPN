@@ -1,0 +1,309 @@
+"""OneVPN profiles. Nothing is written to system paths by this module."""
+import base64
+import ipaddress
+import json
+import re
+import secrets
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+# Key -> default public port, transports, display name.
+NODES = {
+    "reality": (8443, "tcp", "VLESS REALITY Vision"),
+    "hy2": (443, "udp", "Hysteria 2"),
+    "tuic": (8443, "udp", "TUIC v5"),
+    "trojan": (9443, "tcp", "Trojan TLS"),
+    "ss": (8388, "tcp udp", "Shadowsocks 2022"),
+    "anytls": (10443, "tcp", "AnyTLS"),
+    "vmess": (11443, "tcp", "VMess WS TLS"),
+    "vless": (12443, "tcp", "VLESS WS TLS"),
+    "snell": (13443, "tcp", "Snell v6"),
+    "https": (14443, "tcp", "HTTPS CONNECT"),
+    "wg": (51820, "udp", "WireGuard"),
+    "ovpn": (1194, "udp", "OpenVPN"),
+}
+PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
+COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
+SS_METHOD = "2022-blake3-aes-256-gcm"
+FLOW = "xtls-rprx-vision"
+WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
+DNS = ["1.1.1.1", "9.9.9.9"]
+
+
+def is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def clean_host(value):
+    host = value.strip().rstrip(".").lower()
+    if is_ip(host):
+        ip = ipaddress.ip_address(host)
+        if ip.version != 4 or not ip.is_global or ip.is_multicast:
+            raise ValueError("IP 模式需要公网 IPv4 地址。")
+    elif (len(host) > 253 or "." not in host or not re.search("[a-z]", host.split(".")[-1])
+          or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                     for label in host.split("."))):
+        raise ValueError("请输入公网 IPv4 或纯域名，不能带协议、端口或路径。")
+    return host
+
+
+def bindings(settings):
+    used = {("tcp", 80): "acme"}
+    if not settings["nodes"] or len(set(settings["nodes"])) != len(settings["nodes"]):
+        raise ValueError("至少选择一个协议，且不能重复。")
+    for name in ["web", *settings["nodes"]]:
+        if name not in PORTS or name == "web" and name in settings["nodes"]:
+            raise ValueError("未知协议 " + name)
+        port = settings["ports"][name]
+        if not 1 <= port <= 65535:
+            raise ValueError(f"{name} 的端口范围是 1 到 65535。")
+        for net in ("tcp" if name == "web" else NODES[name][1]).split():
+            if (net, port) in used:
+                raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
+            used[net, port] = name
+    return used
+
+
+def random_key():
+    return base64.b64encode(secrets.token_bytes(32)).decode()
+
+
+def keypair(binary, kind):
+    data = subprocess.check_output([str(binary), "generate", kind + "-keypair"], text=True)
+    obj = dict(row.split(":", 1) for row in data.splitlines() if ":" in row)
+    return {"private": obj["PrivateKey"].strip(), "public": obj["PublicKey"].strip()}
+
+
+def ovpn_identity(host, openssl="openssl"):
+    """A dedicated CA for this one client. Discard the signing key immediately."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def run(*args):
+            subprocess.run([str(openssl), *args], cwd=tmp, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+        common = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256"]
+        run("req", "-new", "-x509", *common, "-days", "3650", "-subj", "/CN=OneVPN Personal CA",
+            "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", "ca.key", "-out", "ca.crt")
+        for kind in ("server", "client"):
+            run("req", "-new", *common, "-subj", "/CN=onevpn-" + kind,
+                "-keyout", kind + ".key", "-out", kind + ".csr")
+            ext = ("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                   f"extendedKeyUsage={kind}Auth\n")
+            if kind == "server":
+                ext += "subjectAltName=" + ("IP:" if is_ip(host) else "DNS:") + host + "\n"
+            (root / "ext").write_text(ext, encoding="ascii")
+            run("x509", "-req", "-in", kind + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+                "-set_serial", "0x" + secrets.token_hex(16), "-days", "1825", "-sha256",
+                "-extfile", "ext", "-out", kind + ".crt")
+            run("verify", "-purpose", "ssl" + kind, "-CAfile", "ca.crt", kind + ".crt")
+        data = {f: (root / f).read_text(encoding="ascii")
+                for f in ("ca.crt", "server.crt", "server.key", "client.crt", "client.key")}
+    data["wrap"] = ("-----BEGIN OpenVPN Static key V1-----\n"
+                    + "".join(secrets.token_hex(16) + "\n" for _ in range(16))
+                    + "-----END OpenVPN Static key V1-----\n")
+    return data
+
+
+def credentials(host, binary, openssl="openssl"):
+    return {
+        "token": secrets.token_urlsafe(32),
+        "uuid": {k: str(uuid.uuid4()) for k in ("reality", "tuic", "vless", "vmess")},
+        "pw": {k: secrets.token_urlsafe(24) for k in ("hy2", "tuic", "trojan", "anytls", "snell", "https")},
+        "ss": random_key(), "short_id": secrets.token_hex(8),
+        "reality": keypair(binary, "reality"),
+        "wg_server": keypair(binary, "wg"), "wg_client": keypair(binary, "wg"),
+        "wg_psk": random_key(), "ovpn": ovpn_identity(host, openssl),
+    }
+
+
+def server_and_clients(settings, cred, cert, key):
+    """Build the listener and corresponding Mihomo entry in the same branch."""
+    bindings(settings)
+    host, ports = settings["host"], settings["ports"]
+    pw, ids = cred["pw"], cred["uuid"]
+    tls = {"enabled": True, "certificate": cert.splitlines(), "key": key.splitlines()}
+    verify = {"sni": host, "skip-cert-verify": False}
+    incoming, endpoints, proxies = [], [], {}
+    for name in settings["nodes"]:
+        port = ports[name]
+        server = {"tag": name, "type": name, "listen": "::", "listen_port": port}
+        client = {"name": NODES[name][2], "type": name, "server": host, "port": port, "udp": True}
+        if name == "reality":
+            # Handshake target is our own Caddy, not an unrelated public website.
+            sni = "onevpn.invalid" if is_ip(host) else host
+            r = cred["reality"]
+            server.update(type="vless", users=[{"uuid": ids[name], "flow": FLOW}], tls={
+                "enabled": True, "server_name": sni, "reality": {
+                    "enabled": True, "handshake": {"server": "127.0.0.1", "server_port": ports["web"]},
+                    "private_key": r["private"], "short_id": [cred["short_id"]]}})
+            client.update(type="vless", uuid=ids[name], flow=FLOW, network="tcp", tls=True,
+                          servername=sni, **{"client-fingerprint": "chrome", "packet-encoding": "xudp",
+                          "reality-opts": {"public-key": r["public"], "short-id": cred["short_id"]}})
+        elif name in ("hy2", "tuic"):
+            kind = "hysteria2" if name == "hy2" else "tuic"
+            user = {"password": pw[name]}
+            if name == "tuic":
+                user["uuid"] = ids[name]
+                server.update(congestion_control="bbr", zero_rtt_handshake=False)
+                client.update({"congestion-controller": "bbr", "udp-relay-mode": "native",
+                               "reduce-rtt": False})
+            server.update(type=kind, users=[user], tls={**tls, "alpn": ["h3"]})
+            client.update(type=kind, alpn=["h3"], **user, **verify)
+        elif name in ("trojan", "anytls"):
+            server.update(users=[{"password": pw[name]}], tls=tls.copy())
+            client.update(password=pw[name], **verify)
+        elif name == "ss":
+            server.update(type="shadowsocks", method=SS_METHOD, password=cred["ss"])
+            client.update(cipher=SS_METHOD, password=cred["ss"])
+        elif name in ("vmess", "vless"):
+            path = "/ws/" + name
+            server.update(users=[{"uuid": ids[name]}], tls={**tls, "alpn": ["http/1.1"]},
+                          transport={"type": "ws", "path": path})
+            client.update(uuid=ids[name], tls=True, servername=host, network="ws",
+                          **{"ws-opts": {"path": path}, "skip-cert-verify": False})
+            if name == "vmess":
+                client.update(alterId=0, cipher="auto")
+            else:
+                client["packet-encoding"] = "xudp"
+        elif name == "snell":
+            server.update(version=6, psk=pw[name])
+            client.update(version=6, psk=pw[name])
+        elif name == "https":
+            auth = {"username": "onevpn", "password": pw[name]}
+            server.update(type="http", users=[auth], tls={**tls, "alpn": ["http/1.1"]})
+            client.update(type="http", tls=True, **auth, **verify)
+            client["udp"] = False
+        elif name == "wg":
+            server = {"type": "wireguard", "tag": name, "listen_port": port, "system": False,
+                      "address": ["10.72.0.1/24", "fd33:72::1/64"], "mtu": 1380,
+                      "private_key": cred["wg_server"]["private"],
+                      "peers": [{"public_key": cred["wg_client"]["public"], "pre_shared_key": cred["wg_psk"],
+                                 "allowed_ips": [WG_V4 + "/32", WG_V6 + "/128"]}]}
+            client.update(type="wireguard", ip=WG_V4, ipv6=WG_V6, mtu=1380,
+                          **{"private-key": cred["wg_client"]["private"],
+                             "public-key": cred["wg_server"]["public"], "pre-shared-key": cred["wg_psk"],
+                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": DNS})
+        elif name == "ovpn":
+            vpn = cred["ovpn"]
+            server.update(type="openvpn-server", network="udp", system=False,
+                          address=["10.73.0.1/24"], topology="subnet", auth="SHA256",
+                          tls={"certificate": vpn["server.crt"].splitlines(),
+                               "key": vpn["server.key"].splitlines(),
+                               "client_certificate": vpn["ca.crt"].splitlines(),
+                               "verify_client_certificate": "require", "client_name": "onevpn-client",
+                               "control_wrap": {"type": "tls_crypt", "key": vpn["wrap"].splitlines()}},
+                          push={"ping_interval": "10s", "ping_restart": "60s"})
+            client.update(type="openvpn", proto="udp", ca=vpn["ca.crt"], cert=vpn["client.crt"],
+                          key=vpn["client.key"], auth="SHA256", **{"tls-crypt": vpn["wrap"],
+                          "remote-dns-resolve": True, "dns": DNS})
+        else:
+            raise ValueError("未知协议 " + name)
+        (endpoints if name in ("wg", "ovpn") else incoming).append(server)
+        proxies[name] = client
+
+    # Resolve first, so that a DNS name pointing at a private address is also filtered.
+    rules = [{"action": "resolve", "strategy": "prefer_ipv4"},
+             {"ip_is_private": True, "action": "reject"},
+             {"ip_cidr": ["0.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4",
+                          "240.0.0.0/4", "::/128", "::1/128", "fe80::/10", "ff00::/8",
+                          "fc00::/7", "168.63.129.16/32"], "action": "reject"},
+             {"port": [25], "action": "reject"}]
+    config = {"log": {"level": "warn", "timestamp": True},
+              "dns": {"servers": [{"type": "local", "tag": "local"}]},
+              "inbounds": incoming, "endpoints": endpoints,
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": {"default_domain_resolver": "local", "rules": rules, "final": "direct"}}
+    return config, proxies
+
+
+def yaml_text(value):
+    import yaml
+
+    class ProfileDumper(yaml.SafeDumper):
+        def ignore_aliases(self, value):
+            return True
+
+    return yaml.dump(value, Dumper=ProfileDumper, sort_keys=False, width=120, allow_unicode=True)
+
+
+def profile(nodes):
+    names = [p["name"] for p in nodes]
+    groups = [{"name": "OneVPN", "type": "select", "proxies": ["Auto", *names, "DIRECT"]},
+              {"name": "Auto", "type": "url-test", "proxies": names, "interval": 600, "tolerance": 60,
+               "url": "https://www.gstatic.com/generate_204", "lazy": True}]
+    return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
+            "proxies": nodes, "proxy-groups": groups, "rules": [
+                "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+                "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve", "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+                "IP-CIDR6,::1/128,DIRECT,no-resolve", "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+                "MATCH,OneVPN"]}
+
+
+def subscriptions(proxies):
+    nodes = list(proxies.values())
+    docs = {"clash.yaml": yaml_text(profile(nodes)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    small = [v for k, v in proxies.items() if k in COMPAT]
+    if small:
+        docs["compat.yaml"] = yaml_text(profile(small))
+    return docs
+
+
+def native_files(settings, cred):
+    host, ports = settings["host"], settings["ports"]
+    result = {}
+    if "wg" in settings["nodes"]:
+        result["wg.conf"] = (
+            f"[Interface]\nPrivateKey = {cred['wg_client']['private']}\n"
+            f"Address = {WG_V4}/32, {WG_V6}/128\nDNS = {', '.join(DNS)}\nMTU = 1380\n\n"
+            f"[Peer]\nPublicKey = {cred['wg_server']['public']}\nPresharedKey = {cred['wg_psk']}\n"
+            f"AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {host}:{ports['wg']}\nPersistentKeepalive = 25\n")
+    if "ovpn" in settings["nodes"]:
+        vpn = cred["ovpn"]
+        ovpn = ("client\ndev tun\nproto udp\n" + f"remote {host} {ports['ovpn']}\n" +
+                "resolv-retry infinite\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\n"
+                "verify-x509-name onevpn-server name\ntls-version-min 1.2\nauth SHA256\n"
+                "data-ciphers AES-256-GCM:AES-128-GCM\nifconfig-ipv6 fd33:73::2/64 fd33:73::1\n"
+                "redirect-gateway def1 ipv6\nblock-ipv6\n"
+                + "".join("dhcp-option DNS " + ip + "\n" for ip in DNS))
+        for tag, filename in (("ca", "ca.crt"), ("cert", "client.crt"),
+                              ("key", "client.key"), ("tls-crypt", "wrap")):
+            ovpn += f"<{tag}>\n{vpn[filename]}</{tag}>\n"
+        result["client.ovpn"] = ovpn
+    return result
+
+
+def web_config(settings, token, cert, key, docs):
+    routes = []
+    for filename, body in docs.items():
+        if "{" in body or "}" in body:
+            raise ValueError("订阅包含 Caddy 占位符。")
+        routes.append({
+            "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}],
+            "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
+                "Content-Type": ["text/yaml; charset=utf-8"], "Cache-Control": ["private, no-store"],
+                "X-Content-Type-Options": ["nosniff"], "Content-Disposition": ["attachment; filename=" + filename]}}],
+            "terminal": True})
+    routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
+    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
+           "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],
+           "automatic_https": {"disable": True}, "routes": routes,
+           "read_header_timeout": "10s", "idle_timeout": "45s", "max_header_bytes": 16384}
+    return {"admin": {"disabled": True, "config": {"persist": False}},
+            "logging": {"logs": {"default": {"writer": {"output": "discard"}}}},
+            "apps": {"tls": {"certificates": {"load_pem": [{"certificate": cert, "key": key}]}},
+                     "http": {"servers": {"subscription": web}}}}
+
+
+def render(settings, cred, cert, key):
+    config, proxies = server_and_clients(settings, cred, cert, key)
+    docs = subscriptions(proxies)
+    web = web_config(settings, cred["token"], cert, key, docs)
+    return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
+            **docs, **native_files(settings, cred)}

@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+.lego/
+*.key
+*.crt
+*.pem
+*.ovpn
+wg.conf
+state.json
+server.json
+web.json
+clash.yaml
+proxies.yaml
+compat.yaml
+*.log

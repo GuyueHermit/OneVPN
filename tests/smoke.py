@@ -1,0 +1,246 @@
+"""End-to-end tests using the actual three engines and an ephemeral HTTPS origin.
+
+Usage: SB=... CADDY=... MIHOMO=... python3 tests/smoke.py [--ip]
+These tests never install a certificate in the operating system or change system proxy settings.
+"""
+import concurrent.futures
+import contextlib
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import secrets
+import socket
+import socketserver
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import profiles as p
+
+HOST = "127.0.0.1" if "--ip" in sys.argv else "localhost"
+M = os.getenv("MIHOMO", "mihomo")
+SB = os.getenv("SB", "sing-box")
+C = os.getenv("CADDY", "caddy")
+OPENSSL = os.getenv("OPENSSL", "openssl")
+MARK = secrets.token_hex().encode("ascii")
+IP = "127.0.0.1"
+TARGET = "192.0.2.1"  # TEST-NET; tunnel stacks do not route 127/8.
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(MARK)))
+        self.end_headers()
+        self.wfile.write(MARK)
+
+    def log_message(self, *args):
+        pass
+
+
+class Echo(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        sock.sendto(b"reply-" + data, self.client_address)
+
+
+def udp_probe(local_port, target_port):
+    with socket.create_connection((IP, local_port), timeout=4) as tcp, socket.socket(
+            type=socket.SOCK_DGRAM) as udp:
+        udp.bind((IP, 0))
+        udp.settimeout(5)
+        tcp.sendall(b"\x05\x01\x00")
+        assert tcp.recv(2) == b"\x05\x00"
+        tcp.sendall(b"\x05\x03\x00\x01" + socket.inet_aton(IP) + struct.pack("!H", udp.getsockname()[1]))
+        response = tcp.recv(64)
+        assert response[:4] == b"\x05\x00\x00\x01"
+        port = struct.unpack("!H", response[8:10])[0]
+        header = b"\x00\x00\x00\x01" + socket.inet_aton(TARGET) + struct.pack("!H", target_port)
+        udp.sendto(header + MARK, (IP, port))
+        data, _ = udp.recvfrom(1024)
+        assert data.endswith(b"reply-" + MARK)
+
+
+def pick(used, network="tcp"):
+    while True:
+        with socket.socket(type=socket.SOCK_DGRAM if "udp" in network else socket.SOCK_STREAM) as s:
+            s.bind((IP, 0))
+            port = s.getsockname()[1]
+        if port not in used:
+            if network == "tcp udp":
+                with socket.socket() as s:
+                    try:
+                        s.bind((IP, port))
+                    except OSError:
+                        continue
+            used.add(port)
+            return port
+
+
+def wait_ready(port, processes):
+    for _ in range(150):
+        if any(proc.poll() is not None for proc in processes):
+            raise RuntimeError("An engine exited unexpectedly")
+        try:
+            socket.create_connection((IP, port), 0.2).close()
+            return
+        except OSError:
+            time.sleep(0.08)
+    raise RuntimeError(f"No listener on port {port}")
+
+
+def main(root):
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
+    os.chdir(root)
+    used = set()
+    ports = {"web": pick(used), **{k: pick(used, v[1]) for k, v in p.NODES.items()}}
+    settings = {"host": HOST, "nodes": list(p.NODES), "ports": ports}
+    credentials = p.credentials(HOST, SB, OPENSSL)
+    subprocess.run([OPENSSL, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=" + HOST,
+                    "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-addext", "subjectAltName=" + ("DNS:localhost" if HOST == "localhost" else "IP:127.0.0.1"),
+                    "-keyout", "key.pem", "-out", "cert.pem"], check=True, stderr=subprocess.PIPE)
+    cert, key = Path("cert.pem").read_text(), Path("key.pem").read_text()
+    files = p.render(settings, credentials, cert, key)
+    log = Path("engines.log")
+    with log.open("wb") as out, contextlib.ExitStack() as stack:
+        def run(*args):
+            subprocess.run(args, check=True, stdout=out, stderr=out, env=env, timeout=15)
+        processes = []
+        def start(*args):
+            proc = subprocess.Popen(args, env=env, stdout=out, stderr=out)
+            processes.append(proc)
+            def close():
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(4)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            stack.callback(close)
+
+        for f, v in files.items():
+            Path(f).write_text(v, encoding="utf-8")
+        run(SB, "check", "-c", "server.json")
+        run(C, "validate", "--config", "web.json")
+        for file in ["clash.yaml", "compat.yaml"]:
+            run(M, "-d", str(root), "-t", "-f", file)
+        print("Production config checks passed.", flush=True)
+
+        origin = http.server.ThreadingHTTPServer((IP, 0), Handler)
+        origin_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        origin_tls.load_cert_chain("cert.pem", "key.pem")
+        origin.socket = origin_tls.wrap_socket(origin.socket, server_side=True)
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        stack.callback(origin.server_close)
+        stack.callback(origin.shutdown)
+        echo = socketserver.UDPServer((IP, origin.server_port), Echo)
+        threading.Thread(target=echo.serve_forever, daemon=True).start()
+        stack.callback(echo.server_close)
+        stack.callback(echo.shutdown)
+
+        # Keep the private destination filter, allowing only this local HTTPS origin.
+        server = json.loads(files["server.json"])
+        server["route"]["rules"].insert(0, {"ip_cidr": [TARGET + "/32"], "port": [origin.server_port],
+                                            "action": "route", "outbound": "direct", "override_address": IP})
+        for entry in server["inbounds"] + server["endpoints"]:
+            if "listen" in entry:
+                entry["listen"] = IP
+        server["log"]["level"] = "info"
+        web = json.loads(files["web.json"])
+        web["apps"]["http"]["servers"]["subscription"]["listen"] = [IP + ":" + str(ports["web"])]
+        Path("local.json").write_text(json.dumps(server))
+        Path("caddy.json").write_text(json.dumps(web))
+        start(C, "run", "--config", "caddy.json")
+        wait_ready(ports["web"], processes)
+        context = ssl.create_default_context(cafile="cert.pem")
+
+        def get(path, status):
+            with socket.create_connection((IP, ports["web"]), timeout=4) as tcp:
+                with context.wrap_socket(tcp, server_hostname=HOST) as conn:
+                    conn.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n".encode())
+                    res = http.client.HTTPResponse(conn)
+                    res.begin()
+                    assert res.status == status, (res.status, status)
+                    if status == 200:
+                        assert "no-store" in res.getheader("Cache-Control")
+                    return res.read().decode("utf-8")
+
+        for path in ("/", "/s/wrong/clash.yaml", "/server.json", "/s/" + credentials["token"] + "/server.json"):
+            get(path, 404)
+        for name in ["clash.yaml", "compat.yaml", "proxies.yaml"]:
+            data = get("/s/" + credentials["token"] + "/" + name, 200)
+            assert data == files[name]
+            if name == "clash.yaml":
+                clients = yaml.safe_load(data)["proxies"]
+        print("HTTPS subscription and 404 checks passed.", flush=True)
+
+        start(SB, "run", "-c", "local.json")
+        wait_ready(ports["reality"], processes)
+        listeners = []
+        entries = {}
+        for name, client in zip(settings["nodes"], clients):
+            assert client["name"] == p.NODES[name][2]
+            entries[name] = pick(used)
+            listeners.append({"name": "test-" + name, "type": "mixed", "listen": IP,
+                              "port": entries[name], "proxy": client["name"]})
+            if HOST == "localhost":
+                client["ip-version"] = "ipv4"
+            if name in ("hy2", "tuic", "https"):
+                client["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
+        # This is the spelling used by Mihomo v1.19.35.
+        test = {"proxies": clients, "listeners": listeners, "rules": ["MATCH,REJECT"],
+                "tls": {"custom-certifactes": [cert]}, "log-level": "info"}
+        Path("client.yaml").write_text(p.yaml_text(test), encoding="utf-8")
+        start(M, "-d", str(root), "-f", "client.yaml")
+        wait_ready(entries["reality"], processes)
+        time.sleep(0.5)
+
+        def probe(name):
+            try:
+                with socket.create_connection((IP, entries[name]), timeout=12) as tcp:
+                    target = f"{TARGET}:{origin.server_port}"
+                    tcp.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+                    result = tcp.recv(4096)
+                    assert b" 200 " in result, result[:50]
+                    with context.wrap_socket(tcp, server_hostname=HOST) as client:
+                        client.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                        response = http.client.HTTPResponse(client)
+                        response.begin()
+                        assert response.status == 200 and response.read() == MARK
+                if name != "https":
+                    udp_probe(entries[name], origin.server_port)
+                return name, "OK"
+            except Exception as exc:
+                return name, repr(exc)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = dict(pool.map(probe, entries))
+        for name, result in results.items():
+            print(name, result, flush=True)
+        if set(results.values()) != {"OK"}:
+            raise RuntimeError("One or more proxy tests failed")
+
+
+if __name__ == "__main__":
+    original = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            main(Path(tmp).resolve())
+        except Exception:
+            log = Path(tmp, "engines.log")
+            if log.exists():
+                print(log.read_text(encoding="utf-8", errors="replace")[-8000:])
+            raise
+        finally:
+            os.chdir(original)

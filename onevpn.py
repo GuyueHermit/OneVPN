@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
+import argparse
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+import certs
+import profiles as p
+import release
+import services as svc
+from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
+
+SOURCE = Path(__file__).resolve().parent
+MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "onevpn.py")
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="onevpn", description="管理个人 VPN 和 Mihomo 订阅")
+    cmds = cli.add_subparsers(dest="action")
+    deploy = cmds.add_parser("install", help="初次安装或更新，默认复用现有密钥及设置", prog="bash OneVPN.sh")
+    deploy.add_argument("--host", help="已解析的域名或公网 IPv4")
+    deploy.add_argument("--email", help="Let's Encrypt 账户邮箱")
+    deploy.add_argument("--accept-tos", action="store_true", help="同意 Let's Encrypt 服务条款")
+    deploy.add_argument("--cert", help="自备 PEM 证书完整链的绝对路径，需同时传入 --key")
+    deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
+    deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
+    deploy.add_argument("--only", help="按逗号选择，默认 all。支持 " + ",".join(p.NODES))
+    deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
+                        help="自定义端口，可重复。例如 --port reality=9444 --port web=7443")
+    deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
+    deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
+    deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
+    for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
+                      ("status", "查看运行状态"), ("check", "核验配置、监听端口、证书及订阅"),
+                      ("renew", "检查证书，仅在变更后重启"), ("rotate-link", "只更换订阅 URL"),
+                      ("rotate-all", "更换链接和所有节点的认证信息"), ("restart", "重启服务并检查"),
+                      ("uninstall", "移除服务和命令，保留私有数据及证书")):
+        cmds.add_parser(cmd, help=hint)
+    return cli
+
+
+def check_params(args, old):
+    cfg = copy.deepcopy(old or {"ports": p.PORTS, "nodes": list(p.NODES)})
+    if args.only is not None:
+        cfg["nodes"] = list(p.NODES) if args.only == "all" else [n.strip() for n in args.only.split(",")]
+    for item in args.port:
+        name, eq, port = item.partition("=")
+        if name not in p.PORTS or not eq or not port.isdecimal():
+            raise ValueError("端口格式错误，请使用 --port reality=8443 等。")
+        cfg["ports"][name] = int(port)
+    if args.cert or args.key:
+        if not args.cert or not args.key or args.acme:
+            raise ValueError("请同时提供 --cert 和 --key，且不要同时使用 --acme。")
+        if not all(Path(f).is_absolute() for f in (args.cert, args.key)):
+            raise ValueError("自备证书及私钥需要绝对路径。")
+        cfg.update(cert=args.cert, key=args.key)
+    if args.acme:
+        cfg.pop("cert", None)
+        cfg.pop("key", None)
+    p.bindings(cfg)
+    if not args.plan or args.host:
+        cfg["host"] = p.clean_host(args.host or cfg.get("host") or input("请输入域名或公网 IPv4 > "))
+    if not args.plan and not cfg.get("cert"):
+        email = args.email or cfg.get("email") or input("请输入证书账户邮箱 > ").strip()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or email.startswith("-"):
+            raise ValueError("证书账户邮箱格式错误。")
+        if not args.accept_tos and (not old or old.get("cert") or old.get("email") != email):
+            if not sys.stdin.isatty() or input("同意 Let's Encrypt 服务条款 https://letsencrypt.org/repository/ 吗？[y/N] ").lower() not in ("y", "yes"):
+                raise ValueError("自动签发需同意条款，或提供已有的 --cert 和 --key。")
+        cfg["email"] = email
+    return cfg
+
+
+def show_ports(cfg):
+    print("\n需要允许的入站端口")
+    print(svc.port_summary(cfg))
+    for (net, port), name in svc.ports_for(cfg).items():
+        label = {"web": "HTTPS 订阅", "acme": "HTTP-01 证书签发与续期"}.get(name)
+        print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
+    print("请同时检查云安全组与主机防火墙。")
+
+
+def urls(cfg, cred):
+    suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
+    base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
+    print("\n订阅链接包含全部连接凭据，请勿分享。")
+    for name, label in (("clash.yaml", "Mihomo 完整订阅"), ("compat.yaml", "Mihomo 兼容订阅"),
+                        ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
+        if (LIVE / name).exists():
+            print(label + "\n" + base + name)
+    for name in ("wg.conf", "client.ovpn"):
+        if (LIVE / name).exists():
+            print("原生客户端配置  " + str(LIVE / name))
+
+
+def atomic(path, text, mode=0o600):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as tmp:
+        tmp.write(text)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    source = Path(tmp.name)
+    source.chmod(mode)
+    source.replace(path)
+
+
+def check_owned():
+    for path in (CLI, *(UNITS / name for name in svc.service_files())):
+        if path.is_symlink() or (path.exists() and MARKER not in path.read_text(encoding="utf-8")[:100]):
+            raise RuntimeError(f"发现非本项目的同名文件 {path}，不会覆盖。")
+    for root in (APP, DATA):
+        if root.is_symlink() or (root.exists() and any(root.iterdir()) and not (root / ".onevpn").is_file()):
+            raise RuntimeError(f"目录 {root} 不是受管目录。")
+
+
+def setup_dirs():
+    for root in (APP, DATA):
+        root.mkdir(mode=0o700, exist_ok=True, parents=True)
+        root.chmod(0o755 if root == APP else 0o700)
+        (root / ".onevpn").touch(mode=0o600, exist_ok=True)
+
+
+def install_files():
+    for name in MODULES:
+        atomic(APP / name, (SOURCE / name).read_text(encoding="utf-8"), 0o644)
+    CLI.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    atomic(CLI, f'#!/bin/sh\n{MARKER}\nexec /usr/bin/python3 -EsB {APP}/onevpn.py "$@"\n', 0o755)
+    for name, body in svc.service_files().items():
+        atomic(UNITS / name, body, 0o644)
+    svc.ctl("daemon-reload")
+
+
+def read_state():
+    if not LIVE.exists():
+        if LIVE.is_symlink():
+            raise RuntimeError("current 指向的配置已丢失，请先恢复备份。")
+        return None, None
+    state = json.loads((LIVE / "state.json").read_text(encoding="utf-8"))
+    return state["settings"], state["credentials"]
+
+
+def live_pem():
+    web = json.loads((LIVE / "web.json").read_text(encoding="utf-8"))
+    return web["apps"]["tls"]["certificates"]["load_pem"][0]
+
+
+def expiry(pem):
+    result = subprocess.run(["openssl", "x509", "-noout", "-enddate"], input=pem,
+                            text=True, capture_output=True, check=True)
+    return result.stdout.strip().split("=", 1)[-1]
+
+
+def switch_to(directory):
+    link = DATA / (".link-" + secrets.token_hex(6))
+    link.symlink_to(directory.name, target_is_directory=True)
+    link.replace(LIVE)
+
+
+def activate(cfg, cred, files, install=False, web_only=False):
+    """Stage all artifacts; keep previous configuration until both services are healthy."""
+    old = LIVE.resolve(strict=True) if LIVE.exists() else None
+    candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
+    changed = False
+    try:
+        for name, body in files.items():
+            atomic(candidate / name, body)
+        atomic(candidate / "state.json", json.dumps({"settings": cfg, "credentials": cred}, indent=2))
+        svc.validate(candidate)
+        if install:
+            install_files()
+        switch_to(candidate)
+        changed = True
+        svc.ctl("restart", WEB)
+        if not web_only:
+            svc.ctl("restart", CORE)
+        svc.health(cfg, cred["token"])
+        if install:
+            svc.ctl("enable", WEB, CORE, TIMER)
+            svc.ctl("start", TIMER)
+    except BaseException:
+        if changed:
+            if old:
+                switch_to(old)
+                svc.ctl("restart", WEB, CORE, check=False)
+                print("启动或自检失败，已切回上一次配置。", file=sys.stderr)
+            else:
+                svc.ctl("disable", "--now", TIMER, CORE, WEB, check=False)
+                LIVE.unlink(missing_ok=True)
+        shutil.rmtree(candidate)
+        raise
+    if old and old.parent == DATA and old.name.startswith("set-"):
+        shutil.rmtree(old)
+
+
+def firewall(cfg):
+    if not shutil.which("ufw"):
+        raise RuntimeError("没有找到 UFW。请去掉 --ufw，并自行检查主机防火墙。")
+    status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
+    if "Status: active" not in status:
+        print("UFW 未启用，未添加规则。")
+        return
+    for net, port in svc.ports_for(cfg):
+        subprocess.run(["ufw", "allow", f"{port}/{net}", "comment", "OneVPN"], check=True)
+
+
+def uninstall():
+    check_owned()
+    svc.ctl("disable", "--now", TIMER, CORE, WEB)
+    svc.ctl("stop", RENEW, check=False)
+    for name in svc.service_files():
+        (UNITS / name).unlink(missing_ok=True)
+    svc.ctl("daemon-reload")
+    CLI.unlink(missing_ok=True)
+    for name in MODULES:
+        (APP / name).unlink(missing_ok=True)
+    for name in release.PACKAGES:
+        (BIN / name).unlink(missing_ok=True)
+        (BIN / (name + ".sha256")).unlink(missing_ok=True)
+    print(f"服务已移除，密钥和证书保留在 {DATA}。请检查云安全组和防火墙的旧规则。")
+
+
+def execute(args):
+    previous, cred = read_state()
+    op = args.action
+    if op == "uninstall":
+        uninstall()
+        return
+    if op == "install":
+        cfg = check_params(args, previous)
+        show_ports(cfg)
+        if args.plan:
+            return
+        if not p.is_ip(cfg["host"]):
+            socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
+        svc.preflight(cfg, bool(previous))
+        release.install_bins(BIN, args.cache)
+        if args.ufw:
+            firewall(cfg)
+    elif not previous:
+        raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
+    else:
+        cfg = previous
+
+    if op == "url":
+        urls(cfg, cred)
+    elif op == "ports":
+        show_ports(cfg)
+    elif op in ("status", "check", "restart"):
+        if op == "restart":
+            svc.ctl("restart", WEB, CORE)
+        print(f"{cfg['host']}  ·  {len(cfg['nodes'])} 个节点")
+        print(svc.port_summary(cfg))
+        for unit in (CORE, WEB, TIMER):
+            print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
+        print("HTTPS 证书到期  " + expiry(live_pem()["certificate"]))
+        if "ovpn" in cfg["nodes"]:
+            print("OpenVPN 证书到期  " + expiry(cred["ovpn"]["client.crt"]))
+        if op != "status":
+            svc.validate(LIVE)
+            svc.health(cfg, cred["token"])
+            if not svc.active(TIMER):
+                raise RuntimeError("证书定时器未运行，请检查 onevpn-renew.timer。")
+            print("本机检查通过，包含配置、端口归属、TLS 证书、订阅内容与无效令牌。")
+    else:
+        if op in ("rotate-all", "rotate-link"):
+            old_pem = live_pem()
+            cert, key = old_pem["certificate"], old_pem["key"]
+        else:
+            print("检查 TLS 证书…", flush=True)
+            cert, key = certs.obtain(cfg, BIN / "lego", DATA / "acme")
+        if not cred or op == "rotate-all":
+            cred = p.credentials(cfg["host"], BIN / "sing-box")
+        elif op == "rotate-link":
+            cred["token"] = secrets.token_urlsafe(32)
+        elif previous["host"] != cfg["host"]:
+            cred["ovpn"] = p.ovpn_identity(cfg["host"])
+            print("域名或 IP 变更，已重新生成 OpenVPN 专用证书。")
+        elif "ovpn" in cfg["nodes"] and certs.ovpn_due(cred["ovpn"]):
+            cred["ovpn"] = p.ovpn_identity(cfg["host"])
+            print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
+        files = p.render(cfg, cred, cert, key)
+        if op == "renew" and all((LIVE / name).is_file() and
+                                 (LIVE / name).read_text(encoding="utf-8") == body
+                                 for name, body in files.items()):
+            print("运行配置未变，无需重启。")
+            return
+        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link")
+        print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
+        if op != "renew":
+            urls(cfg, cred)
+            print("\n管理命令  sudo onevpn --help")
+
+
+def main():
+    args = parser().parse_args()
+    if args.action is None:
+        parser().print_help()
+        return
+    if args.action == "install" and args.plan:
+        show_ports(check_params(args, None))
+        return
+    if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
+        raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
+    if os.geteuid() != 0:
+        raise RuntimeError("需要 sudo 或 root 权限。")
+    import fcntl
+    os.umask(0o077)
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    check_owned()
+    setup_dirs()
+    with (DATA / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        execute(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("操作已取消。")
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"OneVPN 执行失败：{exc}")
