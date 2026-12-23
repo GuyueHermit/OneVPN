@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import secrets
+import shutil
 import socket
 import socketserver
 import ssl
@@ -146,7 +147,12 @@ def main(root):
             Path(f).write_text(v, encoding="utf-8")
         run(SB, "check", "-c", "server.json")
         run(C, "validate", "--config", "web.json")
-        for file in ["clash.yaml", "compat.yaml"]:
+        profiles = ["clash.yaml", "compat.yaml"]
+        if "--shadowrocket" in sys.argv:
+            if os.getenv("SR_GEO"):
+                shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
+            profiles.append("shadowrocket.yaml")
+        for file in profiles:
             run(M, "-d", str(root), "-t", "-f", file)
             if os.getenv("CONCORD"):
                 for extra in ([], ["--android"]):
@@ -183,17 +189,21 @@ def main(root):
         wait_ready(ports["web"], processes)
         context = ssl.create_default_context(cafile="root.pem")
 
-        def get(path, status, agent="Mihomo"):
+        def get(path, status, agent="Mihomo", accept="*/*"):
             with socket.create_connection((IP, ports["web"]), timeout=4) as tcp:
                 with context.wrap_socket(tcp, server_hostname=HOST) as conn:
                     conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: {agent}\r\n"
-                                  "Connection: close\r\n\r\n").encode())
+                                  f"Accept: {accept}\r\nConnection: close\r\n\r\n").encode())
                     res = http.client.HTTPResponse(conn)
                     res.begin()
                     assert res.status == status, (res.status, status)
                     if status == 200:
                         assert "no-store" in res.getheader("Cache-Control")
                         assert "User-Agent" in res.getheader("Vary")
+                        if res.getheader("Content-Type").startswith("text/html"):
+                            assert res.getheader("Referrer-Policy") == "no-referrer"
+                            assert "default-src 'none'" in res.getheader("Content-Security-Policy")
+                            assert "Accept" in res.getheader("Vary")
                     return res.read().decode("utf-8")
 
         for path in ("/", "/s/wrong/clash.yaml", "/server.json", "/s/" + credentials["token"] + "/server.json"):
@@ -201,21 +211,35 @@ def main(root):
         primary = "/s/" + credentials["token"] + "/clash.yaml"
         for agent in ("FlClash/0.9.7", "ClashMetaForAndroid", "Clash-Verge", "unknown"):
             assert get(primary, 200, agent) == files["clash.yaml"]
-        assert get(primary, 200, "Shadowrocket/2.2") == files["shadowrocket.txt"]
+        assert get(primary, 200, "Shadowrocket/2.2") == files["shadowrocket.yaml"]
+        assert get(primary, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["shadowrocket.yaml"]
+        dedicated = primary.replace("clash.yaml", "shadowrocket.yaml")
+        safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1"
+        for agent in (safari, "Mozilla/5.0 (Macintosh; Intel Mac OS X) Mobile/15E148 Safari/604.1"):
+            page = get(primary, 200, agent, "text/html,application/xhtml+xml")
+            assert f'shadowrocket://config/add/https://{HOST}:{ports["web"]}{dedicated}' in page
+            assert "<script" not in page and "PRIVATE KEY" not in page
+            assert get(dedicated, 200, agent, "text/html") == files["shadowrocket.yaml"]
+        assert get(primary, 200, safari) == files["clash.yaml"]
+        get("/s/wrong/clash.yaml", 404, safari, "text/html")
+        get("/s/wrong/shadowrocket.yaml", 404, "Shadowrocket")
         get("/s/wrong/clash.yaml", 404, "Shadowrocket/2.2")
-        for name in ["clash.yaml", "compat.yaml", "proxies.yaml", "shadowrocket.conf", "shadowrocket.txt"]:
+        for name in ["clash.yaml", "compat.yaml", "proxies.yaml", "shadowrocket.conf", "shadowrocket.txt",
+                     "shadowrocket.yaml"]:
             data = get("/s/" + credentials["token"] + "/" + name, 200)
             assert data == files[name]
-            if name == "clash.yaml":
-                clients = yaml.safe_load(data)["proxies"]
+        mobile = "--shadowrocket" in sys.argv
+        clients = yaml.safe_load(get(primary, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
         print("HTTPS subscription and 404 checks passed.", flush=True)
 
         start(SB, "run", "-c", "local.json")
         wait_ready(ports["reality"], processes)
         listeners = []
         entries = {}
-        for name, client in zip(settings["nodes"], clients):
-            assert client["name"] == p.NODES[name][2]
+        names = [name for name in settings["nodes"] if not (mobile and name == "ovpn")]
+        assert len(names) == len(clients)
+        for name, client in zip(names, clients):
+            assert client["name"].endswith(p.NODES[name][2])
             entries[name] = pick(used)
             listeners.append({"name": "test-" + name, "type": "mixed", "listen": IP,
                               "port": entries[name], "proxy": client["name"]})

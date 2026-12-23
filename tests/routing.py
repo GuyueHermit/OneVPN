@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import ssl
 import struct
@@ -154,20 +155,32 @@ def main(root, stack):
     https = IP + ":" + str(listen("DIRECT", True))
     origin = listen("DIRECT")
     foreign = {"name": "overseas", "type": "http", "server": "tunnel.example", "port": listen("proxy")}
-    cfg = p.profile([foreign])
+    mobile = "--shadowrocket" in sys.argv
+    if mobile:
+        cfg = p.shadowrocket_profile({"https": foreign}, "Test")
+        if os.getenv("SR_GEO"):
+            shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
+        else:
+            source = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
+            with urllib.request.urlopen(source, timeout=45) as response:
+                (root / "Country.mmdb").write_bytes(response.read())
+    else:
+        cfg = p.profile([foreign])
     cfg["proxies"].append({"name": "test-cn-ip", "type": "http", "server": IP, "port": listen("cn-ip")})
     # Intercept literal mainland destinations instead of sending a probe to a real IP.
-    ip_rule = "RULE-SET," + p.CN_IP + ",DIRECT"
+    ip_rule = "GEOIP,CN,DIRECT" if mobile else "RULE-SET," + p.CN_IP + ",DIRECT"
     cfg["rules"][cfg["rules"].index(ip_rule)] = ip_rule.replace("DIRECT", "test-cn-ip")
     mixed = cfg["mixed-port"] = pick(set())
     cfg["tls"] = {"custom-certifactes": [ca.read_text()]}
     cfg["log-level"] = "info"
-    cfg["proxy-groups"][1]["url"] = f"http://{IP}:{origin}/generate_204"
+    cfg["proxy-groups"][-1]["url"] = f"http://{IP}:{origin}/generate_204"
     cache = {}
     for name, spec in cfg["rule-providers"].items():
         kind = spec["url"].split("/")[-2]
-        path = "/" + kind + ".mrs"
-        if os.getenv("MRS_DIR"):
+        path = "/" + kind + "." + spec["format"]
+        if mobile and os.getenv("SR_GEO"):
+            snapshot = (Path(os.environ["SR_GEO"]) / "geo-geosite-cn.yaml").read_bytes()
+        elif not mobile and os.getenv("MRS_DIR"):
             snapshot = (Path(os.environ["MRS_DIR"]) / (kind + ".mrs")).read_bytes()
         else:
             with urllib.request.urlopen(spec["url"], timeout=30) as response:
@@ -209,9 +222,9 @@ def main(root, stack):
             probe("1.1.1.1", "proxy")
             print("Cold start with unreachable providers: .cn and proxy fallback OK.", flush=True)
             state["offline"] = False
-            wait_for(loaded, "MRS cache was not initialized after recovery")
+            wait_for(loaded, "Rule cache was not initialized after recovery")
             assert all((path, "proxy", 200) in state["requests"] for path in cache), state["requests"]
-            print("GeoSite and GeoIP fetched through OneVPN; cache contents verified.", flush=True)
+            print("Remote rules fetched through OneVPN; cache contents verified.", flush=True)
             probe("127.0.0.1", "DIRECT")
             probe("www.baidu.com", "DIRECT")
             probe("test.example.cn", "DIRECT")
@@ -232,7 +245,7 @@ def main(root, stack):
             probe("www.bilibili.com", "DIRECT")
             probe("114.114.114.114", "cn-ip")
             assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded()
-            print("Both scheduled refreshes returned 503; active rules and files retained.", flush=True)
+            print("Scheduled refresh returned 503; active rules and files retained.", flush=True)
         except Exception:
             print(log.read_text(encoding="utf-8", errors="replace")[-2600:])
             print("Providers:", state["requests"][-6:], "DNS:", state["queries"])

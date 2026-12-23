@@ -12,15 +12,15 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 1. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 2. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。首次安装默认启用全部协议，不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-3. **导入订阅。** 把安装结束时显示的私密链接粘贴到 Clash Verge Rev、FlClash 或 Clash Meta，选择「规则」模式。`OneVPN` 组默认选中「自动优选」。按需开启系统代理或 TUN，建议打开订阅自动更新。Shadowrocket 用户用同一链接添加 Subscribe，分流设置见[客户端说明](#客户端和订阅)。
+3. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.2.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
+入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.3.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。原有节点选择、凭据和可用端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
 
 ## 国内外分流与规则更新
 
-完整订阅 `clash.yaml` 和兼容订阅 `compat.yaml` 自带以下设置，无需额外的安装步骤。
+Clash 完整订阅 `clash.yaml` 和兼容订阅 `compat.yaml` 自带以下设置，无需额外的安装步骤。
 
 | 访问目标 | Mihomo 需要解析域名时 | 连接方式 |
 | --- | --- | --- |
@@ -59,15 +59,24 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 | 链接结尾 | 用途 |
 | --- | --- |
-| `clash.yaml` | 主链接。向 Clash 系客户端返回完整配置，向请求标识中含 Shadowrocket 的客户端返回节点订阅 |
+| `clash.yaml` | 主链接。Clash 系客户端得到完整配置，小火箭请求得到适配版 YAML，iPhone 的 Safari 打开时显示导入按钮 |
 | `compat.yaml` | 兼容配置，默认含 8 个节点。排除 AnyTLS、Snell v6、WireGuard 和 OpenVPN。所选协议均被排除时不生成此链接 |
 | `proxies.yaml` | 仅节点，供已有配置的 `proxy-providers` 使用 |
-| `shadowrocket.txt` | Shadowrocket 专用节点订阅。如果主链接未被正确识别，直接用这个地址添加 Subscribe |
-| `shadowrocket.conf` | Shadowrocket 可选的分流和自动测速配置。添加节点后在「配置」页下载并启用，把全局路由切到「配置」 |
+| `shadowrocket.yaml` | 小火箭专用完整配置，含节点、自动优选、DNS 和规则。支持在「配置 → ＋」粘贴导入 |
+| `shadowrocket.txt` | 旧版纯节点订阅，默认 8 种分享链接，保留给已有用户 |
+| `shadowrocket.conf` | 旧版单独的分流配置，与旧版纯节点订阅配合使用 |
 
 **Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 规则集的内核。
 
-**Shadowrocket** 将节点和分流配置分开管理。默认输出 VLESS REALITY、Hysteria 2、TUIC、Trojan、Shadowsocks 2022、AnyTLS、VMess WS 和 VLESS WS 共 8 条分享链接。自选安装仅输出其中实际启用的节点，若没有适用节点则不生成这两个专用地址。节点订阅本身不更改本地规则。启用可选配置后，会按节点名称前缀筛选本机节点进行自动测速，结合 [直连域名集](https://github.com/Loyalsoldier/surge-rules) 和应用自身的 GeoIP 数据库分流，更新周期由应用管理。请保留节点名称前缀。iOS 真机未验证，具体支持取决于应用版本，可参考 [Shadowrocket 社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki)。
+### 小火箭一次导入
+
+在 iPhone 的 Safari 打开安装器给出的主链接，点「导入 Shadowrocket」。网页会通过 `shadowrocket://config/add/` 打开本机生成的完整配置，按提示确认下载和使用。这个页面不加载第三方资源，也不会把链接交给订阅转换网站。如果浏览器没有唤起应用，长按页面中的「复制配置地址」，在小火箭的「配置 → ＋」中粘贴，下载并使用即可。两种方式任选一种。
+
+小火箭的「首页 → Subscribe」主要用于添加服务器。想同时启用分流和测速，请使用上面的配置入口。之前已在首页订阅的用户升级后也需要导入一次完整配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
+
+默认导出 **11 个节点**。原来的 8 种分享链接以外，完整配置还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。服务器仍部署 OpenVPN，Clash 完整订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
+
+小火箭配置默认把局域网、`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 测速组。组内优先使用支持 UDP 的节点，默认 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
 
@@ -95,11 +104,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.2.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.3.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.2.0/OneVPN.sh -o OneVPN.sh
-echo 'd29fd1e5925ad760323f59fe89b6cdb460e055d9d03d239109e60e2b0a281a33  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.3.0/OneVPN.sh -o OneVPN.sh
+echo '588f149a07669f32bbdfe0687aaa4906a1b4c1b15e36c2e3b25035f3f5705281  OneVPN.sh' | sha256sum -c -
 ```
 
 在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
@@ -181,7 +190,7 @@ sudo bash OneVPN.sh --cache /opt/packages
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可使用下面的固定版本入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.2.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.3.0/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。

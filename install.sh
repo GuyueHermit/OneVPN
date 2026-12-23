@@ -4,8 +4,8 @@ set -euo pipefail
 umask 077
 
 onevpn_start() {
-    local wanted='d29fd1e5925ad760323f59fe89b6cdb460e055d9d03d239109e60e2b0a281a33'
-    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v1.2.0/OneVPN.sh'
+    local wanted='588f149a07669f32bbdfe0687aaa4906a1b4c1b15e36c2e3b25035f3f5705281'
+    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v1.3.0/OneVPN.sh'
     local file='' script_dir='' option preview=0
     local -a run=(bash)
     for option in "$@"; do

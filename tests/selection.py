@@ -60,11 +60,12 @@ def main(folder):
             nodes.append({"name": label, "server": IP, "port": server.server_port, "type": "http"})
             servers.append(server)
 
-        cfg = profiles.profile(nodes)
+        mobile = "--shadowrocket" in sys.argv
+        cfg = profiles.shadowrocket_profile(dict(zip(("a", "b"), nodes)), "Test") if mobile else profiles.profile(nodes)
         # Keep the selection test offline. Routing and provider updates have their own test.
         del cfg["rule-providers"], cfg["dns"]
         cfg["rules"] = ["MATCH,OneVPN"]
-        manual, auto = cfg["proxy-groups"]
+        auto = cfg["proxy-groups"][-1]
         auto.update(interval=1, url="http://192.0.2.1/generate_204")
         api, mixed = free_port(), free_port()
         while mixed == api:
@@ -93,7 +94,8 @@ def main(folder):
                         if proc.poll() is not None:
                             raise RuntimeError("Mihomo startup failed")
                         try:
-                            if selected(manual["name"]) == auto["name"] and selected(auto["name"]) == target:
+                            expected = "Test " + target if mobile else target
+                            if (mobile or selected("OneVPN") == auto["name"]) and selected(auto["name"]) == expected:
                                 conn = http.client.HTTPConnection(IP, mixed, timeout=3)
                                 try:
                                     conn.request("GET", "http://192.0.2.1/check")

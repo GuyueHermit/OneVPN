@@ -235,11 +235,16 @@ def preflight(settings, installed, fixed=()):
 def verify_web(settings, token, documents):
     context = ssl.create_default_context()
     host = settings["host"]
-    for filename, expected in [*documents.items(), ("", None)]:
+    checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
+    if "shadowrocket.yaml" in documents:
+        checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
+    checks.append(("", None, "OneVPN"))
+    for filename, expected, agent in checks:
         path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
             with context.wrap_socket(tcp, server_hostname=host) as conn:
-                conn.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
+                              "Connection: close\r\n\r\n").encode())
                 response = http.client.HTTPResponse(conn)
                 response.begin()
                 if expected is None:

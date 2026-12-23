@@ -148,6 +148,60 @@ class Tests(unittest.TestCase):
         self.assertEqual(urlsplit(url).port, 43567)
         self.assertNotIn("shadowrocket.txt", profiles.render(config("--only", "wg"), self.cred, "crt", "key"))
 
+    def test_shadowrocket_complete_profile(self):
+        data = yaml.safe_load(self.files["shadowrocket.yaml"])
+        nodes = data["proxies"]
+        self.assertEqual(len(nodes), 11)
+        self.assertEqual(data["mode"], "rule")
+        self.assertNotIn("openvpn", {item["type"] for item in nodes})
+        self.assertNotIn(self.cred["ovpn"]["client.key"], self.files["shadowrocket.yaml"])
+        self.assertNotIn(".mrs", self.files["shadowrocket.yaml"])
+        by_type = {item["type"]: item for item in nodes}
+        self.assertEqual(by_type["snell"]["version"], 6)
+        self.assertEqual(by_type["tuic"]["version"], 5)
+        self.assertTrue(by_type["http"]["tls"])
+        wg = by_type["wireguard"]
+        self.assertEqual(wg["preshared-key"], self.cred["wg_psk"])
+        self.assertEqual(wg["ip"], profiles.WG_V4 + "/32")
+        self.assertEqual(wg["ipv6"], profiles.WG_V6 + "/128")
+        auto, = data["proxy-groups"]
+        self.assertEqual((auto["name"], auto["type"], auto["interval"]), ("OneVPN", "url-test", 60))
+        self.assertEqual(set(auto["proxies"]), {node["name"] for node in nodes if node["udp"]})
+        self.assertEqual(data["rules"][-3:], ["RULE-SET,onevpn-geosite-cn,DIRECT", "GEOIP,CN,DIRECT",
+                                             "MATCH,OneVPN"])
+        ruleset = data["rule-providers"]["onevpn-geosite-cn"]
+        self.assertEqual((ruleset["format"], ruleset["interval"]), ("yaml", 86400))
+        self.assertEqual(data["dns"]["nameserver-policy"]["rule-set:onevpn-geosite-cn"], profiles.CN_DOH)
+        self.assertEqual(len(yaml.safe_load(self.files["clash.yaml"])["proxies"]), 12)
+
+    def test_shadowrocket_subset_and_custom_ports(self):
+        for name in ("https", "wg", "snell", "hy2", "reality"):
+            with self.subTest(name=name):
+                cfg = config("--only", name, "--port", name + "=28888")
+                docs = profiles.render(cfg, self.cred, "crt", "key")
+                profile = yaml.safe_load(docs["shadowrocket.yaml"])
+                node, = profile["proxies"]
+                self.assertEqual(node["port"], 28888)
+                self.assertEqual(profile["proxy-groups"][0]["proxies"], [node["name"]])
+        only = profiles.render(config("--only", "ovpn"), self.cred, "crt", "key")
+        self.assertNotIn("shadowrocket.yaml", only)
+        self.assertNotIn("shadowrocket://", only["web.json"])
+
+    def test_shadowrocket_import_private_url(self):
+        settings = config("--port", "web=7443")
+        page = profiles.ios_import_route(settings, self.cred["token"])["handle"][0]
+        url = f"https://vpn.example.com:7443/s/{self.cred['token']}/shadowrocket.yaml"
+        self.assertIn('href="shadowrocket://config/add/' + url + '"', page["body"])
+        self.assertIn('href="' + url + '"', page["body"])
+        self.assertNotIn("script", page["body"].lower())
+        self.assertNotIn(self.cred["wg_client"]["private"], page["body"])
+        self.assertEqual(page["headers"]["Referrer-Policy"], ["no-referrer"])
+        self.assertIn("no-store", page["headers"]["Cache-Control"][0])
+        rotated = profiles.render(settings, {**self.cred, "token": "replaced-token"}, "crt", "key")
+        self.assertNotIn(self.cred["token"], rotated["web.json"])
+        self.assertIn("/s/replaced-token/shadowrocket.yaml", rotated["web.json"])
+        self.assertEqual(rotated["shadowrocket.yaml"], self.files["shadowrocket.yaml"])
+
     def test_tls_modes(self):
         cfg = config("--cert", str(Path("cert").absolute()), "--key", str(Path("key").absolute()))
         self.assertNotIn(("tcp", 80), services.ports_for(cfg))
@@ -386,7 +440,7 @@ class Tests(unittest.TestCase):
         files = activate.call_args.args[2]
         self.assertIn("renewed", files["web.json"])
         self.assertIn("renewed", files["server.json"])
-        for name in ("clash.yaml", "proxies.yaml", "compat.yaml", "shadowrocket.txt", "shadowrocket.conf",
+        for name in ("clash.yaml", "proxies.yaml", "compat.yaml", "shadowrocket.yaml", "shadowrocket.txt", "shadowrocket.conf",
                      "wg.conf", "client.ovpn"):
             self.assertEqual(files[name], self.files[name])
         self.assertNotIn(self.cred["token"], log.getvalue())

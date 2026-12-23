@@ -4,15 +4,17 @@
 
 | 层次 | 环境 | 结果 |
 | --- | --- | --- |
-| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 33 项测试通过，覆盖分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
+| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 36 项测试通过，覆盖分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
 | 分流与规则更新 | Mihomo 1.19.35、FlClash 0.9.7 内核、sing-box 1.14.10、MetaCubeX 中国规则集与本地 DoH 服务 | 验证节点域名解析、国内外 DNS 出口、局域网、GeoSite、IPv4 和 IPv6、未知域名解析到大陆地址、规则初次下载失败后恢复、更新失败沿用缓存、服务端主 DNS 返回 503 后切换到备用 DNS |
 | 公网规则和 DNS | 本机临时 Shadowsocks 2022 节点、真实 HTTPS 端点 | 另行用全新缓存验证两个规则文件通过 OneVPN 下载。百度和 Google 的域名均返回 DNS 结果，日志显示国内 DNS 直连，1.1.1.1 和 8.8.8.8 通过代理连接 |
 | 自动优选 | Mihomo 1.19.35、FlClash 0.9.7 内核、两个本地 HTTP 测试节点 | 首先选择低延迟节点 B，B 下线后切到 A，B 恢复后重新切回。每一步都发起新连接并核对实际响应来自哪个节点 |
 | 配置加载 | sing-box 1.14.10、Caddy 2.11.9、Mihomo 1.19.35 | 服务端检查通过，完整和兼容订阅均通过 Mihomo 配置测试 |
 | 端到端回环 | Windows x86_64，临时证书及随机端口 | 在 localhost 和 127.0.0.1 两种模式下，12 个节点都成功转发 HTTPS，11 个支持 UDP 的节点均通过 UDP 回显测试 |
-| 订阅服务 | Caddy + 本地 TLS 客户端 | 五个订阅及配置路径与源文件一致，按 User-Agent 选择内容，响应禁止缓存，错误令牌和未公开文件返回 404 |
+| 订阅服务 | Caddy + 本地 TLS 客户端 | 六个订阅及配置路径与源文件一致，按 User-Agent 和 Accept 选择内容，检查 iOS 导入页和重置令牌，响应禁止缓存，错误令牌和未公开文件返回 404 |
 | 证书流程 | lego 5.10.3、Pebble 2.10.3 测试 CA | IP 和域名通过 HTTP-01、TLS-ALPN-01 完成免邮箱首次签发、复用、强制续期。首次下载故意延迟 12 秒，10 秒时显示进度。8 个订单分别模拟一次备用证书链 404，均在原订单内恢复 |
 | 单文件安装 | 隔离的 Debian 12 x86_64 虚拟机、systemd、官方 Linux 压缩包、自备测试证书 | 完整部署、自检、启用自启动、重复安装保留链接和密钥、证书不变时免重启、错误证书回滚、两种轮换、切换为两个节点并更换端口、卸载保留私有数据均通过 |
+
+v1.3.0 在真实 Caddy 上模拟 iPhone 和 iPad 浏览器、小火箭以及 Clash 客户端的 HTTPS 请求，验证导入按钮指向带正确主机、端口和令牌的配置地址，并检查缓存、来源保护和无效令牌。使用 Mihomo 单独解析小火箭完整 YAML，在域名和 IP 两种模式分别验证 11 个节点的 HTTPS 以及 10 个节点的 UDP 回显，另测 GeoSite YAML、GeoIP、国内外 DNS 分流和优选切换。测试未在 iPhone 上执行，不能检验 iOS 唤起、配置转换或后台更新行为。
 
 v1.2.0 在隔离的 Debian 12 虚拟机用自备测试证书完成安装、重复安装、自检及续期检查。预占 TCP 80 时验证计划改用 TLS-ALPN-01，同时占用 443 时自动签发按预期停止。预占 TCP 443、8443、20000 和 UDP 443、8388、51820 后，确认换端口、原进程保留、订阅端口同步、按客户端返回内容以及重装保留原配置。模拟 CA 测试使用本机专用端口，未向公网签发机构申请证书。
 
@@ -38,6 +40,15 @@ python3 tests/smoke.py --uris
 python3 tests/smoke.py --uris --ip
 python3 tests/selection.py
 python3 tests/routing.py
+```
+
+小火箭完整配置的跨内核验证使用 Mihomo，执行以下命令。可设置 `SR_GEO` 指向预先准备好的规则目录，目录里放置 [country.mmdb](https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb) 和 [geo-geosite-cn.yaml](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)。未提供时可能需要联网下载。
+
+```bash
+python3 tests/smoke.py --shadowrocket
+python3 tests/smoke.py --shadowrocket --ip
+python3 tests/selection.py --shadowrocket
+python3 tests/routing.py --shadowrocket
 ```
 
 测试 FlClash 内核时，将环境变量 `CONCORD` 设为支持 `-t` 和 `run` 的 FlClashCore 可执行文件绝对路径，再执行以下命令。
@@ -68,3 +79,4 @@ python3 tests/acme.py
 3. 若 TCP 可用而 QUIC 不通，先检查 Hysteria 2 和 TUIC 实际 UDP 端口的云安全组、主机防火墙、NAT 转发和客户端所在网络。
 4. 检查 `sudo onevpn status` 和 `sudo systemctl list-timers onevpn-renew.timer`。使用公网 IP 短期证书时，建议同时配置证书到期告警。
 5. 客户端刷新完整或兼容订阅，选择「规则」和「自动优选」，确认 `onevpn-geosite-cn`、`onevpn-geoip-cn` 两个规则集均有内容。在连接记录中检查百度走 DIRECT，Google 走 OneVPN。
+6. 在 iPhone 的 Safari 打开同一个主链接并点击导入，确认应用使用新配置，检查节点、OneVPN 测速组和国内外连接记录。不要把个人订阅链接粘贴到公开的在线测试工具。

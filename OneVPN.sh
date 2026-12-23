@@ -37,6 +37,7 @@ cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
 import hashlib
+import html
 import ipaddress
 import json
 import re
@@ -374,13 +375,50 @@ def shadowrocket_link(name, node, prefix):
     return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
 
 
+def shadowrocket_profile(proxies, prefix):
+    """A single Clash YAML document for Shadowrocket's configuration importer."""
+    nodes = []
+    for name, original in proxies.items():
+        if name == "ovpn":
+            continue
+        node = dict(original)
+        node["name"] = prefix + " " + node["name"]
+        if name == "tuic":
+            node["version"] = 5
+        elif name == "wg":
+            node["preshared-key"] = node["pre-shared-key"]
+            node["ip"] += "/32"
+            node["ipv6"] += "/128"
+        nodes.append(node)
+    if not nodes:
+        return None
+    cfg = profile(nodes)
+    # Target the speed test group directly. A previous manual selection in a
+    # different profile should not change the default for this configuration.
+    auto = cfg["proxy-groups"][1]
+    auto["name"] = "OneVPN"
+    cfg["proxy-groups"] = [auto]
+    # Use a YAML domain list and the app's own GeoIP database, without MRS.
+    cfg["rule-providers"] = {CN_SITE: {
+        "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
+        "url": f"{GEO_BASE}/geosite/cn.yaml", "path": "./ruleset/onevpn-geosite-cn.yaml",
+        "proxy": "OneVPN"}}
+    cfg["rules"] = [*direct_rules(), f"RULE-SET,{CN_SITE},DIRECT", "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
+    return cfg
+
+
 def shadowrocket_docs(proxies):
     # Restrict the optional group to this installation, even with other subscriptions present.
     first = next(iter(proxies.values()))
     prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
+    cfg = shadowrocket_profile(proxies, prefix)
+    if cfg is None:
+        return {}
+    docs = {"shadowrocket.yaml": yaml_text(cfg)}
+    # Preserve the two explicit legacy endpoints for existing subscriptions.
     links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
     if not links:
-        return {}
+        return docs
     subscription = base64.b64encode("\n".join(links).encode()).decode()
     config = [
         "[General]",
@@ -393,7 +431,7 @@ def shadowrocket_docs(proxies):
         "", "[Rule]", *direct_rules(),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
-    return {"shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
+    return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
 
 
 def subscriptions(proxies):
@@ -430,24 +468,65 @@ def native_files(settings, cred):
     return result
 
 
+def subscription_base(settings, token):
+    port = settings["ports"]["web"]
+    suffix = "" if port == 443 else f":{port}"
+    return f"https://{settings['host']}{suffix}/s/{token}/"
+
+
+def ios_import_route(settings, token):
+    # Build the destination from the installed address, never a request header.
+    url = html.escape(subscription_base(settings, token) + "shadowrocket.yaml", quote=True)
+    count = sum(n != "ovpn" for n in settings["nodes"])
+    page = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>OneVPN · 导入配置</title></head>
+<body style="margin:0;background:#edf5f4;color:#0c2935;font:16px/1.6 system-ui,sans-serif">
+<main style="max-width:400px;margin:12vh auto;padding:24px">
+<div style="font-weight:750;color:#086b60;letter-spacing:1px">OneVPN</div>
+<h1 style="font-size:28px;margin:24px 0 8px">导入小火箭配置</h1>
+<p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 自动优选</p>
+<a href="shadowrocket://config/add/{url}" rel="noreferrer"
+style="display:block;padding:15px;background:#086b60;color:white;text-align:center;border-radius:14px;font-weight:650;text-decoration:none">导入 Shadowrocket ↗</a>
+<p>在小火箭里确认下载并使用配置即可。</p>
+<p style="font-size:14px;color:#405b65">未能打开时，长按<a href="{url}" rel="noreferrer"
+style="color:#086b60">复制配置地址</a>，粘贴到小火箭的「配置 → ＋」。</p>
+<p style="font-size:13px;color:#405b65">链接包含个人凭据，请勿分享。</p>
+</main></body></html>"""
+    return {
+        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
+                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/)"},
+                                     "Accept": {"pattern": "(?i)text/html"}}}],
+        "handle": [{"handler": "static_response", "status_code": 200, "body": page, "headers": {
+            "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
+            "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
+            "Content-Security-Policy": ["default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                                        "form-action 'none'; frame-ancestors 'none'"],
+            "X-Content-Type-Options": ["nosniff"], "X-Robots-Tag": ["noindex, nofollow"]}}],
+        "terminal": True}
+
+
 def web_config(settings, token, cert, key, docs):
     routes = []
+    if "shadowrocket.yaml" in docs:
+        routes.append(ios_import_route(settings, token))
     for filename, body in docs.items():
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
         match = [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}]
         mime = "text/yaml" if filename.endswith(".yaml") else "text/plain"
-        if filename == "shadowrocket.txt":
+        if filename == "shadowrocket.yaml":
             match.append({"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                           "header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}})
         route = {
             "match": match,
             "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
                 "Content-Type": [mime + "; charset=utf-8"], "Cache-Control": ["private, no-store"],
-                "Vary": ["User-Agent"],
+                "Vary": ["User-Agent, Accept"],
                 "X-Content-Type-Options": ["nosniff"], "Content-Disposition": ["attachment; filename=" + filename]}}],
             "terminal": True}
-        if filename == "shadowrocket.txt":
+        if filename == "shadowrocket.yaml":
             routes.insert(0, route)
         else:
             routes.append(route)
@@ -784,11 +863,16 @@ def preflight(settings, installed, fixed=()):
 def verify_web(settings, token, documents):
     context = ssl.create_default_context()
     host = settings["host"]
-    for filename, expected in [*documents.items(), ("", None)]:
+    checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
+    if "shadowrocket.yaml" in documents:
+        checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
+    checks.append(("", None, "OneVPN"))
+    for filename, expected, agent in checks:
         path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
             with context.wrap_socket(tcp, server_hostname=host) as conn:
-                conn.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
+                              "Connection: close\r\n\r\n").encode())
                 response = http.client.HTTPResponse(conn)
                 response.begin()
                 if expected is None:
@@ -1119,19 +1203,20 @@ def show_ports(cfg):
 
 
 def urls(cfg, cred, brief=False):
-    suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
-    base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
+    base = p.subscription_base(cfg, cred["token"])
     if brief:
         print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「自动优选」。")
-        if (LIVE / "shadowrocket.txt").is_file():
-            print("Shadowrocket 可用同一地址添加节点订阅，分流配置见 sudo onevpn url。")
+        if (LIVE / "shadowrocket.yaml").is_file():
+            print("小火箭请用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」并确认使用。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return
     print("\n订阅链接包含全部连接凭据，请勿分享。")
-    for name, label in (("clash.yaml", "通用订阅，默认输出 Clash 完整配置"), ("compat.yaml", "Clash 兼容订阅"),
-                        ("shadowrocket.txt", "Shadowrocket 节点订阅（类型 Subscribe）"),
-                        ("shadowrocket.conf", "Shadowrocket 可选分流配置（添加节点后在「配置」里导入并启用）"),
+    for name, label in (("clash.yaml", "主链接，Clash 直接导入，小火箭用 iPhone 的 Safari 打开"),
+                        ("shadowrocket.yaml", "小火箭完整配置（配置 → ＋，一次导入节点、分流与自动优选）"),
+                        ("compat.yaml", "Clash 兼容订阅"),
+                        ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
+                        ("shadowrocket.conf", "旧版小火箭单独分流配置（保留兼容）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
         if (LIVE / name).exists():
             print(label + "\n" + base + name)

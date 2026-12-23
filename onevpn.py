@@ -119,19 +119,20 @@ def show_ports(cfg):
 
 
 def urls(cfg, cred, brief=False):
-    suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
-    base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
+    base = p.subscription_base(cfg, cred["token"])
     if brief:
         print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「自动优选」。")
-        if (LIVE / "shadowrocket.txt").is_file():
-            print("Shadowrocket 可用同一地址添加节点订阅，分流配置见 sudo onevpn url。")
+        if (LIVE / "shadowrocket.yaml").is_file():
+            print("小火箭请用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」并确认使用。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return
     print("\n订阅链接包含全部连接凭据，请勿分享。")
-    for name, label in (("clash.yaml", "通用订阅，默认输出 Clash 完整配置"), ("compat.yaml", "Clash 兼容订阅"),
-                        ("shadowrocket.txt", "Shadowrocket 节点订阅（类型 Subscribe）"),
-                        ("shadowrocket.conf", "Shadowrocket 可选分流配置（添加节点后在「配置」里导入并启用）"),
+    for name, label in (("clash.yaml", "主链接，Clash 直接导入，小火箭用 iPhone 的 Safari 打开"),
+                        ("shadowrocket.yaml", "小火箭完整配置（配置 → ＋，一次导入节点、分流与自动优选）"),
+                        ("compat.yaml", "Clash 兼容订阅"),
+                        ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
+                        ("shadowrocket.conf", "旧版小火箭单独分流配置（保留兼容）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
         if (LIVE / name).exists():
             print(label + "\n" + base + name)
