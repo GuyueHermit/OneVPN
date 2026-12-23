@@ -180,6 +180,26 @@ class Tests(unittest.TestCase):
                       "StartLimitBurst=3", "onevpn renew"):
             self.assertIn(value, units[services.RENEW])
 
+    def test_acme_retry_and_error_messages(self):
+        with patch.dict(os.environ, {"LEGO_DEPLOY_HOOK": "ignored",
+                                     "LEGO_EXPERIMENTAL_NOT_FOUND_RETRY": "false"}):
+            env = certs.acme_env()
+        self.assertNotIn("LEGO_DEPLOY_HOOK", env)
+        self.assertEqual(env["LEGO_EXPERIMENTAL_NOT_FOUND_RETRY"], "true")
+        msg = certs.acme_error("404 :: POST :: /acme/cert/1234/1 :: Certificate not found")
+        self.assertIn("证书下载", msg)
+        self.assertNotIn("80", msg)
+        self.assertIn("限流", certs.acme_error("error: 429 :: rateLimited"))
+        self.assertIn("TCP 80", certs.acme_error("invalid authorization: http-01"))
+
+    def test_failed_certificate_download_does_not_reorder(self):
+        err = subprocess.CompletedProcess([], 1, "404 :: Certificate not found")
+        with patch.object(certs.subprocess, "run", return_value=err) as run:
+            with self.assertRaisesRegex(RuntimeError, "证书下载"):
+                certs.obtain(self.cfg, "lego", Path("unused"))
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.kwargs["env"]["LEGO_EXPERIMENTAL_NOT_FOUND_RETRY"], "true")
+
     def test_tls_renew_keeps_all_client_credentials(self):
         args = onevpn.parser().parse_args(["renew"])
         with contextlib.redirect_stdout(io.StringIO()) as log, \

@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 2. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。首次安装默认启用全部协议，不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 3. **导入订阅。** 把安装结束时显示的唯一一条私密链接粘贴到 Clash Verge Rev 等 Mihomo 客户端，启用该配置，按需开启系统代理或 TUN。默认已经选中「自动优选」。建议打开客户端的订阅自动更新。
 
-入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.0.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。升级时重新运行同一条命令，会保留原有节点选择、端口、凭据和订阅链接。
+入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.0.1)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。升级时重新运行同一条命令，会保留原有节点选择、端口、凭据和订阅链接。
 
 ## 需要开放的端口
 
@@ -68,11 +68,11 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.0/OneVPN.sh -o OneVPN.sh
-echo '2af1aa9ce0a1dc999775bb607e60fbebecefa4b03d307dc0d8d5da4cc80f5253  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.0.1/OneVPN.sh -o OneVPN.sh
+echo '6f2ce53d79871210c1efc250e172929be174c712873ad92f71a2ed798cbbd693  OneVPN.sh' | sha256sum -c -
 ```
 
 在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
@@ -147,6 +147,16 @@ sudo bash OneVPN.sh --cache /opt/packages
 - **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
 - Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。应用新配置前会校验，切换失败会尝试恢复上一套配置。回滚范围限于配置和凭据，已安装的软件包、UFW 规则和已签发证书不随之退回。
 - 订阅默认仅本机监听混合端口 7890，常见局域网地址直连，其他匹配流量走所选节点。自动测速使用 `https://www.gstatic.com/generate_204`。服务端规则拒绝私有地址、部分保留地址以及目的端口 25。WireGuard、OpenVPN 配置指定公共 DNS 1.1.1.1 和 9.9.9.9，其他流量的 DNS 也受客户端系统和 TUN 设置影响。
+
+## 证书常见问题
+
+**遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可使用下面的固定版本入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.0.1/install.sh | bash
+```
+
+**能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。
 
 ## 排错
 
