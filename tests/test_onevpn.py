@@ -8,9 +8,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
 
@@ -60,6 +62,91 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config("--port", item)
         self.assertEqual(443, config("--port", "hy2=443")["ports"]["hy2"])
+
+    def allocate(self, busy, cfg=None, own=(), fixed=(), blocked=()):
+        cfg = cfg or self.cfg
+        with patch.object(services, "proc_ports", return_value=busy), \
+             patch.object(services, "service_sockets", return_value=set(own)), \
+             patch.object(services, "reserved_ports", return_value={20000}), \
+             patch.object(services, "bindable", side_effect=lambda net, port: (net, port) not in blocked), \
+             contextlib.redirect_stdout(io.StringIO()):
+            services.preflight(cfg, bool(own), fixed)
+        return cfg
+
+    def test_free_ports_and_subscription(self):
+        busy = {("tcp", 443): {"a"}, ("udp", 8388): {"b"}, ("udp", 20002): {"c"}}
+        cfg = self.allocate(busy, blocked={("tcp", 20001), ("udp", 20004)})
+        self.assertEqual(cfg["ports"]["web"], 20003)
+        self.assertEqual(cfg["ports"]["ss"], 20005)
+        self.assertEqual(cfg["ports"]["hy2"], 443)
+        self.assertFalse(set(busy).intersection(services.ports_for(cfg)))
+        files = profiles.render(cfg, self.cred, "crt", "key")
+        ss = next(n for n in yaml.safe_load(files["clash.yaml"])["proxies"] if n["type"] == "ss")
+        self.assertEqual(ss["port"], 20005)
+        self.assertEqual(json.loads(files["server.json"])["inbounds"][0]["tls"]["reality"]["handshake"]
+                         ["server_port"], 20003)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            onevpn.urls(cfg, self.cred, brief=True)
+        self.assertIn(":20003/s/", log.getvalue())
+
+    def test_validation_port_fallback_and_preexisting_website(self):
+        busy = {("tcp", 80): {"foreign"}}
+        cfg = self.allocate(busy)
+        self.assertEqual(services.ports_for(cfg)["tcp", 443], "acme")
+        self.assertNotEqual(cfg["ports"]["web"], 443)
+        self.assertEqual(cfg["ports"]["hy2"], 443)
+        args = certs.acme_args(cfg, "lego", "tmp")
+        self.assertIn("--tls", args)
+        self.assertNotIn("--http", args)
+        self.assertIn("443", certs.acme_error("invalid authorization: tls-alpn-01", 443))
+        busy["tcp", 443] = {"website"}
+        with self.assertRaisesRegex(RuntimeError, "TCP 80.*TCP 443"):
+            self.allocate(busy, config())
+        custom = config("--cert", str(Path("cert").absolute()), "--key", str(Path("key").absolute()))
+        self.allocate(busy, custom)
+        self.assertNotIn("acme", profiles.bindings(custom).values())
+        self.assertNotEqual(custom["ports"]["web"], 443)
+
+    def test_keep_own_ports_and_honor_explicit_choice(self):
+        busy = {("tcp", 443): {"our-web"}, ("udp", 443): {"our-core"}}
+        cfg = self.allocate(busy, own=("our-web", "our-core"))
+        self.assertEqual(cfg["ports"], profiles.PORTS)
+        busy["tcp", 443].add("other")
+        with self.assertRaisesRegex(RuntimeError, "--port"):
+            self.allocate(busy, cfg, own=("our-web", "our-core"), fixed={"web"})
+        self.allocate(busy, cfg, own=("our-web", "our-core"))
+        self.assertNotEqual(cfg["ports"]["web"], 443)
+
+    def test_plan_never_installs(self):
+        args = onevpn.parser().parse_args(["install", "--plan"])
+        with patch.object(onevpn, "read_state", return_value=(None, None)), \
+             patch.object(services, "preflight"), patch.object(release, "install_bins") as install, \
+             patch.object(certs, "obtain") as obtain, contextlib.redirect_stdout(io.StringIO()) as log:
+            onevpn.execute(args)
+        self.assertIn("HTTP-01", log.getvalue())
+        install.assert_not_called()
+        obtain.assert_not_called()
+
+    def test_shadowrocket_subscription(self):
+        nodes = base64.b64decode(self.files["shadowrocket.txt"], validate=True).decode().splitlines()
+        self.assertEqual(len(nodes), 8)
+        uris = [urlsplit(u) for u in nodes]
+        reality = parse_qs(uris[0].query)
+        self.assertEqual(reality["pbk"], [self.cred["reality"]["public"]])
+        self.assertEqual(reality["sid"], [self.cred["short_id"]])
+        self.assertEqual(unquote(uris[4].password), self.cred["ss"])
+        vmess = json.loads(base64.b64decode(nodes[6].split("//")[1]))
+        self.assertEqual(vmess["id"], self.cred["uuid"]["vmess"])
+        self.assertEqual(parse_qs(uris[7].query)["path"], ["/ws/vless"])
+        prefix = unquote(uris[0].fragment).split()[0]
+        self.assertIn("policy-regex-filter=^" + prefix, self.files["shadowrocket.conf"])
+        self.assertIn("GEOIP,CN,DIRECT", self.files["shadowrocket.conf"])
+        self.assertNotIn(self.cred["token"], "\n".join(nodes))
+        self.assertNotIn("insecure=1", "\n".join(nodes))
+        single = profiles.render(config("--only", "hy2", "--port", "hy2=43567"), self.cred, "crt", "key")
+        url = base64.b64decode(single["shadowrocket.txt"]).decode()
+        self.assertEqual(urlsplit(url).port, 43567)
+        self.assertNotIn("shadowrocket.txt", profiles.render(config("--only", "wg"), self.cred, "crt", "key"))
 
     def test_tls_modes(self):
         cfg = config("--cert", str(Path("cert").absolute()), "--key", str(Path("key").absolute()))
@@ -259,12 +346,34 @@ class Tests(unittest.TestCase):
         self.assertIn("TCP 80", certs.acme_error("invalid authorization: http-01"))
 
     def test_failed_certificate_download_does_not_reorder(self):
-        err = subprocess.CompletedProcess([], 1, "404 :: Certificate not found")
-        with patch.object(certs.subprocess, "run", return_value=err) as run:
+        with patch.object(certs, "run_lego", return_value=(1, "404 :: Certificate not found")) as run, \
+             contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, "证书下载"):
                 certs.obtain(self.cfg, "lego", Path("unused"))
         self.assertEqual(run.call_count, 1)
-        self.assertEqual(run.call_args.kwargs["env"]["LEGO_EXPERIMENTAL_NOT_FOUND_RETRY"], "true")
+
+    def test_only_retry_directory_discovery(self):
+        transient = (1, "get directory at server: dial tcp: timeout")
+        with patch.object(certs, "run_lego", side_effect=[transient, (0, "")]) as run, \
+             patch.object(certs.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            certs.acquire(self.cfg, "lego", Path("unused"))
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+        with patch.object(certs, "run_lego", return_value=(1, "error: 429 rateLimited")) as run, \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "限流"):
+            certs.acquire(self.cfg, "lego", Path("unused"))
+        self.assertEqual(run.call_count, 1)
+
+    def test_progress_and_timeout_with_silent_child(self):
+        cmd = [sys.executable, "-u", "-c",
+               "import time; print('Validations succeeded; requesting certificates.'); time.sleep(10)"]
+        start = time.monotonic()
+        with patch.object(certs, "PROGRESS_INTERVAL", .08), contextlib.redirect_stdout(io.StringIO()) as log:
+            with self.assertRaisesRegex(RuntimeError, "超时.*TCP 443"):
+                certs.run_lego(cmd, start + .8, 443)
+        self.assertIn("已用时", log.getvalue())
+        self.assertIn("地址验证通过", log.getvalue())
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_tls_renew_keeps_all_client_credentials(self):
         args = onevpn.parser().parse_args(["renew"])
@@ -277,7 +386,8 @@ class Tests(unittest.TestCase):
         files = activate.call_args.args[2]
         self.assertIn("renewed", files["web.json"])
         self.assertIn("renewed", files["server.json"])
-        for name in ("clash.yaml", "proxies.yaml", "compat.yaml", "wg.conf", "client.ovpn"):
+        for name in ("clash.yaml", "proxies.yaml", "compat.yaml", "shadowrocket.txt", "shadowrocket.conf",
+                     "wg.conf", "client.ovpn"):
             self.assertEqual(files[name], self.files[name])
         self.assertNotIn(self.cred["token"], log.getvalue())
 

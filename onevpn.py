@@ -35,7 +35,7 @@ def parser():
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--only", help="按逗号选择，默认 all。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
-                        help="自定义端口，可重复。例如 --port reality=9444 --port web=7443")
+                        help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
     deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
@@ -112,7 +112,8 @@ def show_ports(cfg):
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
     for (net, port), name in svc.ports_for(cfg).items():
-        label = {"web": "HTTPS 订阅", "acme": "HTTP-01 证书签发与续期"}.get(name)
+        method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
+        label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
         print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
     print("请同时检查云安全组与主机防火墙。")
 
@@ -121,13 +122,16 @@ def urls(cfg, cred, brief=False):
     suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
     base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
     if brief:
-        print("\n请在 Mihomo / Clash Meta 导入或刷新这条私密订阅，使用「规则」模式和「自动优选」。")
-        print("中国大陆直连，其他公网流量默认走代理。客户端每天自动更新 GeoSite 和 GeoIP 规则。")
+        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「自动优选」。")
+        if (LIVE / "shadowrocket.txt").is_file():
+            print("Shadowrocket 可用同一地址添加节点订阅，分流配置见 sudo onevpn url。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return
     print("\n订阅链接包含全部连接凭据，请勿分享。")
-    for name, label in (("clash.yaml", "Mihomo 完整订阅"), ("compat.yaml", "Mihomo 兼容订阅"),
+    for name, label in (("clash.yaml", "通用订阅，默认输出 Clash 完整配置"), ("compat.yaml", "Clash 兼容订阅"),
+                        ("shadowrocket.txt", "Shadowrocket 节点订阅（类型 Subscribe）"),
+                        ("shadowrocket.conf", "Shadowrocket 可选分流配置（添加节点后在「配置」里导入并启用）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
         if (LIVE / name).exists():
             print(label + "\n" + base + name)
@@ -209,12 +213,15 @@ def activate(cfg, cred, files, install=False, web_only=False):
         atomic(candidate / "state.json", json.dumps({"settings": cfg, "credentials": cred}, indent=2))
         svc.validate(candidate)
         if install:
+            print("配置校验通过，正在启动订阅和节点服务…", flush=True)
             install_files()
         switch_to(candidate)
         changed = True
         svc.ctl("restart", WEB)
         if not web_only:
             svc.ctl("restart", CORE)
+        if install:
+            print("正在自检本机端口和 HTTPS 订阅…", flush=True)
         svc.health(cfg, cred["token"])
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
@@ -262,6 +269,13 @@ def uninstall():
 
 
 def execute(args):
+    if args.action == "install" and args.plan:
+        previous = read_state()[0] if sys.platform.startswith("linux") and os.geteuid() == 0 else None
+        cfg = check_params(args, previous)
+        if sys.platform.startswith("linux"):
+            svc.preflight(cfg, bool(previous), {item.split("=")[0] for item in args.port})
+        show_ports(cfg)
+        return
     previous, cred = read_state()
     op = args.action
     if op == "uninstall":
@@ -271,12 +285,12 @@ def execute(args):
         if not previous and not args.only:
             print(f"OneVPN  ·  默认安装全部 {len(p.NODES)} 个节点，自动优选线路。")
         cfg = check_params(args, previous)
-        print("请在云安全组放行  " + svc.port_summary(cfg))
-        if args.plan:
-            return
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
-        svc.preflight(cfg, bool(previous))
+        svc.preflight(cfg, bool(previous), {item.split("=")[0] for item in args.port})
+        if cfg.get("challenge") == "tls":
+            print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
+        print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
         release.install_bins(BIN, args.cache)
         use_ufw = args.ufw
         if not use_ufw and not previous and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
@@ -315,8 +329,9 @@ def execute(args):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
-            print("检查 TLS 证书…", flush=True)
             cert, key = certs.obtain(cfg, BIN / "lego", DATA / "acme")
+            if op == "install":
+                print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if not cred or op == "rotate-all":
             cred = p.credentials(cfg["host"], BIN / "sing-box")
         elif op == "rotate-link":
@@ -335,6 +350,10 @@ def execute(args):
             return
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link")
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
+        if op == "install":
+            print("请确认云安全组已放行  " + svc.port_summary(cfg))
+            if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
+                print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":
             urls(cfg, cred, brief=op == "install")
 
@@ -345,7 +364,7 @@ def main():
         parser().print_help()
         return
     if args.action == "install" and args.plan:
-        show_ports(check_params(args, None))
+        execute(args)
         return
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
@@ -357,7 +376,11 @@ def main():
     check_owned()
     setup_dirs()
     with (DATA / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("另一个安装或续期任务正在执行，正在等待它结束…", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
         execute(args)
 
 

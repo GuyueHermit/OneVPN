@@ -36,6 +36,7 @@ trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/cer
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
+import hashlib
 import ipaddress
 import json
 import re
@@ -44,6 +45,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 # Key -> default public port, transports, display name.
 NODES = {
@@ -96,8 +98,14 @@ def clean_host(value):
     return host
 
 
+def transports(name):
+    return ("tcp" if name == "web" else NODES[name][1]).split()
+
+
 def bindings(settings):
-    used = {("tcp", 80): "acme"}
+    used = {}
+    if not settings.get("cert"):
+        used["tcp", 443 if settings.get("challenge") == "tls" else 80] = "acme"
     if not settings["nodes"] or len(set(settings["nodes"])) != len(settings["nodes"]):
         raise ValueError("至少选择一个协议，且不能重复。")
     for name in ["web", *settings["nodes"]]:
@@ -106,7 +114,7 @@ def bindings(settings):
         port = settings["ports"][name]
         if not 1 <= port <= 65535:
             raise ValueError(f"{name} 的端口范围是 1 到 65535。")
-        for net in ("tcp" if name == "web" else NODES[name][1]).split():
+        for net in transports(name):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
@@ -299,13 +307,17 @@ def split_dns():
             "nameserver": [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]}
 
 
-def split_rules():
+def direct_rules():
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
+    return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
+
+
+def split_rules():
     # Let the IP set resolve unclassified domains with the default overseas DoH.
-    return [*rules, "DOMAIN-SUFFIX,cn,DIRECT", f"RULE-SET,{CN_SITE},DIRECT",
+    return [*direct_rules(), f"RULE-SET,{CN_SITE},DIRECT",
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
@@ -325,12 +337,72 @@ def profile(nodes):
             "rules": split_rules()}
 
 
+def shadowrocket_link(name, node, prefix):
+    """Serialize only transports with a corresponding standalone share URI."""
+    host, port = node["server"], node["port"]
+    title = prefix + " " + node["name"]
+    scheme = node["type"]
+    query = {}
+    if name == "vmess":
+        data = {"v": "2", "ps": title, "add": host, "port": str(port), "id": node["uuid"],
+                "aid": "0", "scy": "auto", "net": "ws", "type": "none", "host": host,
+                "path": node["ws-opts"]["path"], "tls": "tls", "sni": host}
+        return "vmess://" + base64.b64encode(json.dumps(data).encode()).decode()
+    if name in ("reality", "vless"):
+        user = node["uuid"]
+        query.update(type=node["network"], sni=node["servername"])
+        if name == "reality":
+            opts = node["reality-opts"]
+            query.update(security="reality", flow=node["flow"], fp=node["client-fingerprint"],
+                         pbk=opts["public-key"], sid=opts["short-id"])
+        else:
+            query.update(security="tls", host=host, path=node["ws-opts"]["path"])
+        query["encryption"] = "none"
+    elif name == "ss":
+        user = node["cipher"] + ":" + quote(node["password"], safe="")
+    elif name in ("hy2", "trojan", "anytls", "tuic"):
+        user = quote(node["password"], safe="")
+        query["sni"] = node["sni"]
+        if name in ("hy2", "tuic"):
+            query["alpn"] = "h3"
+        if name == "tuic":
+            user = node["uuid"] + ":" + user
+            query.update(congestion_control="bbr", udp_relay_mode="native")
+    else:
+        return None
+    suffix = "?" + urlencode(query) if query else ""
+    return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
+
+
+def shadowrocket_docs(proxies):
+    # Restrict the optional group to this installation, even with other subscriptions present.
+    first = next(iter(proxies.values()))
+    prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
+    links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
+    if not links:
+        return {}
+    subscription = base64.b64encode("\n".join(links).encode()).decode()
+    config = [
+        "[General]",
+        "dns-server = https://1.1.1.1/dns-query#proxy,https://8.8.8.8/dns-query#proxy",
+        "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
+        "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
+        "", "[Proxy Group]",
+        f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
+        "url=https://www.gstatic.com/generate_204",
+        "", "[Rule]", *direct_rules(),
+        "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
+        "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
+    return {"shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
+
+
 def subscriptions(proxies):
     nodes = list(proxies.values())
     docs = {"clash.yaml": yaml_text(profile(nodes)), "proxies.yaml": yaml_text({"proxies": nodes})}
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
         docs["compat.yaml"] = yaml_text(profile(small))
+    docs.update(shadowrocket_docs(proxies))
     return docs
 
 
@@ -363,12 +435,22 @@ def web_config(settings, token, cert, key, docs):
     for filename, body in docs.items():
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
-        routes.append({
-            "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}],
+        match = [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}]
+        mime = "text/yaml" if filename.endswith(".yaml") else "text/plain"
+        if filename == "shadowrocket.txt":
+            match.append({"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
+                          "header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}})
+        route = {
+            "match": match,
             "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
-                "Content-Type": ["text/yaml; charset=utf-8"], "Cache-Control": ["private, no-store"],
+                "Content-Type": [mime + "; charset=utf-8"], "Cache-Control": ["private, no-store"],
+                "Vary": ["User-Agent"],
                 "X-Content-Type-Options": ["nosniff"], "Content-Disposition": ["attachment; filename=" + filename]}}],
-            "terminal": True})
+            "terminal": True}
+        if filename == "shadowrocket.txt":
+            routes.insert(0, route)
+        else:
+            routes.append(route)
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
     web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],
@@ -466,6 +548,7 @@ def install_bins(folder, cache=None):
 ONEVPN_RELEASE_END
 cat > "$src/services.py" <<'ONEVPN_SERVICES_END'
 """Linux service lifecycle, socket ownership and local HTTPS verification."""
+import errno
 import http.client
 import os
 import socket
@@ -474,7 +557,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from profiles import bindings
+from profiles import bindings, transports
 
 APP = Path("/opt/onevpn")
 BIN = APP / "bin"
@@ -605,10 +688,7 @@ def service_sockets(unit):
 
 
 def ports_for(settings):
-    ports = bindings(settings)
-    if settings.get("cert"):
-        ports.pop(("tcp", 80))
-    return ports
+    return bindings(settings)
 
 
 def port_summary(settings):
@@ -617,15 +697,88 @@ def port_summary(settings):
                      for net in ("tcp", "udp") if any(n == net for n, _ in ports))
 
 
-def preflight(settings, installed):
+def bindable(net, port):
+    """Check wildcard binds, including bound sockets missing from /proc/net."""
+    kind = socket.SOCK_STREAM if net == "tcp" else socket.SOCK_DGRAM
+    for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            with socket.socket(family, kind) as sock:
+                if family == socket.AF_INET6:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                if net == "tcp":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((address, port))
+        except OSError as exc:
+            if family == socket.AF_INET6 and exc.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL,
+                                                          errno.EPROTONOSUPPORT, errno.ENOPROTOOPT):
+                continue
+            if exc.errno == errno.EACCES and port < 1024 and os.geteuid() != 0:
+                # An unprivileged --plan can inspect /proc but cannot bind a low port.
+                continue
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+                return False
+            raise
+    return True
+
+
+def reserved_ports():
+    path = Path("/proc/sys/net/ipv4/ip_local_reserved_ports")
+    result = set()
+    if path.is_file():
+        for item in path.read_text().strip().split(","):
+            if item:
+                bounds = item.split("-")
+                result.update(range(int(bounds[0]), int(bounds[-1]) + 1))
+    return result
+
+
+def preflight(settings, installed, fixed=()):
+    """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
     if installed:
         for unit in (WEB, CORE):
             own.update(service_sockets(unit))
-    conflicts = [f"{port}/{net} ({node})" for (net, port), node in ports_for(settings).items()
-                 if taken.get((net, port), set()) - own]
-    if conflicts:
-        raise RuntimeError("以下端口已被占用，请调整后重试：" + "、".join(conflicts))
+
+    def free(net, port, allow_own=True):
+        inodes = taken.get((net, port))
+        if inodes:
+            return allow_own and inodes.issubset(own)
+        return bindable(net, port)
+
+    ports = settings["ports"]
+    if not settings.get("cert"):
+        # ACME validation happens before OneVPN services are switched. The
+        # challenge socket must be free even if OneVPN currently owns it.
+        choices = (443, 80) if settings.get("challenge") == "tls" else (80, 443)
+        challenge = next((port for port in choices if free("tcp", port, allow_own=False)), None)
+        if challenge is None:
+            raise RuntimeError("自动签发需要 TCP 80 或 TCP 443，两个端口当前均不可用。"
+                               "请释放其中一个或用 --cert 和 --key 提供已有证书。现有服务未被停止。")
+        if challenge == 443:
+            settings["challenge"] = "tls"
+        else:
+            settings.pop("challenge", None)
+    else:
+        settings.pop("challenge", None)
+        challenge = None
+
+    # Preserve all later defaults, including TCP/UDP pairs that share a number.
+    excluded = set(ports.values()) | {port for _, port in taken} | reserved_ports()
+    candidates = (port for port in range(20000, 30000) if port not in excluded)
+    for name in ["web", *settings["nodes"]]:
+        current = ports[name]
+        nets = transports(name)
+        if all(not (net == "tcp" and current == challenge) and free(net, current) for net in nets):
+            continue
+        if name in fixed:
+            raise RuntimeError(f"指定的 {name} 端口 {current} 已占用或用于证书验证。"
+                               "去掉该 --port 参数即可自动选择。")
+        replacement = next((port for port in candidates if all(free(net, port) for net in nets)), None)
+        if replacement is None:
+            raise RuntimeError(f"未找到 {name} 可用端口，请检查本机端口占用或用 --port 指定。")
+        ports[name] = replacement
+        print(f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+    bindings(settings)
 
 
 def verify_web(settings, token, documents):
@@ -649,6 +802,9 @@ def verify_web(settings, token, documents):
 def health(settings, token, directory=LIVE, seconds=15):
     deadline = time.monotonic() + seconds
     docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
+    for name in ("shadowrocket.txt", "shadowrocket.conf"):
+        if (directory / name).is_file():
+            docs[name] = (directory / name).read_text(encoding="utf-8")
     if "clash.yaml" not in docs:
         raise RuntimeError("缺少完整订阅。")
     while True:
@@ -681,12 +837,19 @@ def validate(directory):
 ONEVPN_SERVICES_END
 cat > "$src/certs.py" <<'ONEVPN_CERTS_END'
 """ACME with Lego v5 or customer-managed certificate files."""
+from collections import deque
 import os
+import queue
 import ssl
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from profiles import is_ip
+
+ACME_LIMIT = 240
+PROGRESS_INTERVAL = 10
 
 
 def ovpn_due(identity, openssl="openssl"):
@@ -704,8 +867,10 @@ def ovpn_due(identity, openssl="openssl"):
 
 def acme_args(settings, binary, folder):
     host = settings["host"]
-    cmd = [str(binary), "--log.level", "error", "run", "--accept-tos", "--server", "letsencrypt",
-           "--domains", host, "--cert.name", host, "--key-type", "EC256", "--http",
+    method = "--tls" if settings.get("challenge") == "tls" else "--http"
+    cmd = [str(binary), "--log.level", "info", "run", "--accept-tos", "--server", "letsencrypt",
+           "--domains", host, "--cert.name", host, "--key-type", "EC256", method,
+           "--cert.timeout", "120", "--http-timeout", "30",
            "--path", str(folder), "--no-random-sleep"]
     if settings.get("email"):
         cmd.extend(["--email", settings["email"]])
@@ -724,7 +889,7 @@ def acme_env():
     return env
 
 
-def acme_error(output):
+def acme_error(output, port=80):
     msg = output.lower()
     if "ratelimited" in msg or "too many certificates" in msg or "error: 429" in msg:
         return "签发机构已限流。请按上方 retry after 指定的时间再试，勿反复重装。"
@@ -733,23 +898,100 @@ def acme_error(output):
                 "如尚未安装成功，请稍后再运行一次安装命令。")
     if "404" in msg:
         return "证书服务返回了 404。请稍后重试，勿反复重装。"
-    if any(item in msg for item in ("http-01", "invalid authorization", "invalid response from", "unauthorized")):
-        return "地址验证失败。请检查域名或公网 IP、云安全组和 TCP 80 入站。"
+    if "address already in use" in msg:
+        return f"证书验证端口 TCP {port} 已被占用，请检查占用该端口的服务。"
+    if any(item in msg for item in ("http-01", "tls-alpn-01", "invalid authorization",
+                                    "invalid response from", "unauthorized")):
+        return f"地址验证失败。请检查域名或公网 IP、云安全组和 TCP {port} 入站。"
+    if "timeout" in msg or "deadline exceeded" in msg:
+        return "证书服务响应超时。请检查服务器的 DNS 和 HTTPS 出站连接，勿连续申请。"
     return "签发过程未完成。请根据上面的证书服务错误检查网络和配置。"
+
+
+def run_lego(cmd, deadline, port):
+    """Report only recognized stages. Keep one lego process throughout validation and issuance."""
+    start = time.monotonic()
+    next_report = start + PROGRESS_INTERVAL
+    stages = (("obtaining bundled san", "正在提交证书申请"),
+              ("trying to solve", f"正在等待签发机构验证 TCP {port}"),
+              ("validations succeeded", "地址验证通过，正在等待签发并下载证书链"),
+              ("server responded with a certificate", "已收到证书，正在保存"),
+              ("skip renewal", "现有证书无需续期"))
+    stage = "正在连接证书服务"
+    events = queue.Queue()
+    tail = deque(maxlen=24)
+    with subprocess.Popen(cmd, env=acme_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as proc:
+        def read_output():
+            try:
+                for line in proc.stdout:
+                    events.put(line)
+            finally:
+                events.put(None)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        try:
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    raise RuntimeError(f"证书操作超时，已停止等待。最后进度为「{stage}」。"
+                                       f"请检查 HTTPS 出站和 TCP {port} 入站，勿连续申请。")
+                if now >= next_report:
+                    print(f"{stage}，已用时 {int(now - start)} 秒，请勿重复运行。", flush=True)
+                    next_report = now + PROGRESS_INTERVAL
+                try:
+                    line = events.get(timeout=min(deadline, next_report) - now)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    if proc.poll() is None:
+                        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+                    return proc.returncode, "".join(tail)
+                tail.append(line)
+                for marker, label in stages:
+                    if marker in line.lower() and label != stage:
+                        stage = label
+                        print(stage + "…", flush=True)
+                        break
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            reader.join()
+
+
+def acquire(settings, binary, folder):
+    port = 443 if settings.get("challenge") == "tls" else 80
+    cmd = acme_args(settings, binary, folder)
+    existing = (folder / "certificates" / (settings["host"] + ".crt")).is_file()
+    label = "正在检查证书是否需要续期" if existing else "首次申请 TLS 证书，验证和签发可能需要几十秒"
+    print(f"{label}。请保持 TCP {port} 入站畅通。", flush=True)
+    deadline = time.monotonic() + ACME_LIMIT
+    for attempt in range(2):
+        code, output = run_lego(cmd, deadline, port)
+        if code == 0:
+            return
+        msg = output.lower()
+        # Only retry transient directory discovery failures, before any ACME order.
+        if (not attempt and "get directory at" in msg and "429" not in msg and "ratelimit" not in msg
+                and any(s in msg for s in ("timeout", "deadline exceeded", "connection reset", "eof",
+                                           "temporary failure", "connection refused", "dial tcp"))
+                and time.monotonic() + 5 < deadline):
+            print("连接签发机构暂时失败，3 秒后自动重试一次…", flush=True)
+            time.sleep(3)
+            continue
+        error = output.rsplit(" ERROR ", 1)[-1].strip()
+        raise RuntimeError(error[-1600:] + "\n" + acme_error(error, port))
 
 
 def obtain(settings, binary, folder):
     if settings.get("cert"):
+        print("正在加载自备 TLS 证书和私钥…", flush=True)
         crt = Path(settings["cert"])
         key = Path(settings["key"])
     else:
-        try:
-            proc = subprocess.run(acme_args(settings, binary, folder), env=acme_env(), timeout=450,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("证书服务超时。请稍后再试，勿连续重新申请。") from exc
-        if proc.returncode:
-            raise RuntimeError(proc.stdout.strip()[-1600:] + "\n" + acme_error(proc.stdout))
+        acquire(settings, binary, folder)
         base = folder / "certificates"
         crt, key = (base / (settings["host"] + ext) for ext in (".crt", ".key"))
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(crt), str(key), password="")
@@ -793,7 +1035,7 @@ def parser():
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--only", help="按逗号选择，默认 all。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
-                        help="自定义端口，可重复。例如 --port reality=9444 --port web=7443")
+                        help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
     deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
@@ -870,7 +1112,8 @@ def show_ports(cfg):
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
     for (net, port), name in svc.ports_for(cfg).items():
-        label = {"web": "HTTPS 订阅", "acme": "HTTP-01 证书签发与续期"}.get(name)
+        method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
+        label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
         print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
     print("请同时检查云安全组与主机防火墙。")
 
@@ -879,13 +1122,16 @@ def urls(cfg, cred, brief=False):
     suffix = "" if cfg["ports"]["web"] == 443 else ":" + str(cfg["ports"]["web"])
     base = f"https://{cfg['host']}{suffix}/s/{cred['token']}/"
     if brief:
-        print("\n请在 Mihomo / Clash Meta 导入或刷新这条私密订阅，使用「规则」模式和「自动优选」。")
-        print("中国大陆直连，其他公网流量默认走代理。客户端每天自动更新 GeoSite 和 GeoIP 规则。")
+        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「自动优选」。")
+        if (LIVE / "shadowrocket.txt").is_file():
+            print("Shadowrocket 可用同一地址添加节点订阅，分流配置见 sudo onevpn url。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return
     print("\n订阅链接包含全部连接凭据，请勿分享。")
-    for name, label in (("clash.yaml", "Mihomo 完整订阅"), ("compat.yaml", "Mihomo 兼容订阅"),
+    for name, label in (("clash.yaml", "通用订阅，默认输出 Clash 完整配置"), ("compat.yaml", "Clash 兼容订阅"),
+                        ("shadowrocket.txt", "Shadowrocket 节点订阅（类型 Subscribe）"),
+                        ("shadowrocket.conf", "Shadowrocket 可选分流配置（添加节点后在「配置」里导入并启用）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
         if (LIVE / name).exists():
             print(label + "\n" + base + name)
@@ -967,12 +1213,15 @@ def activate(cfg, cred, files, install=False, web_only=False):
         atomic(candidate / "state.json", json.dumps({"settings": cfg, "credentials": cred}, indent=2))
         svc.validate(candidate)
         if install:
+            print("配置校验通过，正在启动订阅和节点服务…", flush=True)
             install_files()
         switch_to(candidate)
         changed = True
         svc.ctl("restart", WEB)
         if not web_only:
             svc.ctl("restart", CORE)
+        if install:
+            print("正在自检本机端口和 HTTPS 订阅…", flush=True)
         svc.health(cfg, cred["token"])
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
@@ -1020,6 +1269,13 @@ def uninstall():
 
 
 def execute(args):
+    if args.action == "install" and args.plan:
+        previous = read_state()[0] if sys.platform.startswith("linux") and os.geteuid() == 0 else None
+        cfg = check_params(args, previous)
+        if sys.platform.startswith("linux"):
+            svc.preflight(cfg, bool(previous), {item.split("=")[0] for item in args.port})
+        show_ports(cfg)
+        return
     previous, cred = read_state()
     op = args.action
     if op == "uninstall":
@@ -1029,12 +1285,12 @@ def execute(args):
         if not previous and not args.only:
             print(f"OneVPN  ·  默认安装全部 {len(p.NODES)} 个节点，自动优选线路。")
         cfg = check_params(args, previous)
-        print("请在云安全组放行  " + svc.port_summary(cfg))
-        if args.plan:
-            return
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
-        svc.preflight(cfg, bool(previous))
+        svc.preflight(cfg, bool(previous), {item.split("=")[0] for item in args.port})
+        if cfg.get("challenge") == "tls":
+            print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
+        print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
         release.install_bins(BIN, args.cache)
         use_ufw = args.ufw
         if not use_ufw and not previous and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
@@ -1073,8 +1329,9 @@ def execute(args):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
-            print("检查 TLS 证书…", flush=True)
             cert, key = certs.obtain(cfg, BIN / "lego", DATA / "acme")
+            if op == "install":
+                print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if not cred or op == "rotate-all":
             cred = p.credentials(cfg["host"], BIN / "sing-box")
         elif op == "rotate-link":
@@ -1093,6 +1350,10 @@ def execute(args):
             return
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link")
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
+        if op == "install":
+            print("请确认云安全组已放行  " + svc.port_summary(cfg))
+            if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
+                print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":
             urls(cfg, cred, brief=op == "install")
 
@@ -1103,7 +1364,7 @@ def main():
         parser().print_help()
         return
     if args.action == "install" and args.plan:
-        show_ports(check_params(args, None))
+        execute(args)
         return
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
@@ -1115,7 +1376,11 @@ def main():
     check_owned()
     setup_dirs()
     with (DATA / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("另一个安装或续期任务正在执行，正在等待它结束…", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
         execute(args)
 
 

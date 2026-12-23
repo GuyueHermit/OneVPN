@@ -1,4 +1,4 @@
-"""Exercise the subscription's routing and daily MRS updates with a real Mihomo.
+"""Exercise the subscription's routing and daily MRS updates with Mihomo or Concord.
 Only the initial public GeoSite/GeoIP snapshot download needs internet access.
 """
 import base64
@@ -12,13 +12,14 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 
-from smoke import IP, M, OPENSSL, SB, pick, wait_ready
+from smoke import IP, M, SB, pick, test_certificates, wait_ready
 import profiles as p
 
 
@@ -133,10 +134,8 @@ def test_server(root, listen, cert, origin, state):
 def main(root, stack):
     state = {"queries": set(), "requests": [], "snapshots": {}, "offline": True}
     cert, key = root / "cert.pem", root / "key.pem"
-    subprocess.run([OPENSSL, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt",
-                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=" + IP,
-                    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "subjectAltName=IP:" + IP,
-                    "-keyout", str(key), "-out", str(cert)], check=True, stderr=subprocess.PIPE)
+    test_certificates(root, IP)
+    ca = root / "root.pem"
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
 
@@ -161,7 +160,7 @@ def main(root, stack):
     ip_rule = "RULE-SET," + p.CN_IP + ",DIRECT"
     cfg["rules"][cfg["rules"].index(ip_rule)] = ip_rule.replace("DIRECT", "test-cn-ip")
     mixed = cfg["mixed-port"] = pick(set())
-    cfg["tls"] = {"custom-certifactes": [cert.read_text()]}
+    cfg["tls"] = {"custom-certifactes": [ca.read_text()]}
     cfg["log-level"] = "info"
     cfg["proxy-groups"][1]["url"] = f"http://{IP}:{origin}/generate_204"
     cache = {}
@@ -197,7 +196,8 @@ def main(root, stack):
 
     log = root / "mihomo.log"
     with log.open("wb") as out:
-        proc = subprocess.Popen([M, "-d", str(root), "-f", str(config)], cwd=root, stdout=out, stderr=out)
+        engine = [os.environ["CONCORD"], "run"] if "--concord" in sys.argv else [M]
+        proc = subprocess.Popen([*engine, "-d", str(root), "-f", str(config)], cwd=root, stdout=out, stderr=out)
         try:
             wait_ready(mixed, [proc])
             def loaded():
@@ -240,7 +240,7 @@ def main(root, stack):
         finally:
             proc.terminate()
             proc.wait(timeout=6)
-    test_server(root, listen, cert, origin, state)
+    test_server(root, listen, ca, origin, state)
 
 
 if __name__ == "__main__":

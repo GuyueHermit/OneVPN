@@ -11,8 +11,10 @@ import sys
 import threading
 import tempfile
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import certs
 from certs import acme_args, acme_env
 
 
@@ -27,6 +29,8 @@ class DelayedChain(http.server.BaseHTTPRequestHandler):
             self.server.orders += 1
         if self.path.startswith("/certZ/") and "/alternate/" not in self.path:
             self.server.primary_fetches += 1
+            if self.server.primary_fetches == 1:
+                time.sleep(12)
         if self.path.startswith("/certZ/") and "/alternate/" in self.path:
             attempts = self.server.attempts
             attempts[self.path] = attempts.get(self.path, 0) + 1
@@ -73,10 +77,10 @@ def test(folder):
                     "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "basicConstraints=CA:TRUE",
                     "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"],
                    cwd=folder, check=True, stderr=subprocess.PIPE)
-    api, management, http_port = port(), port(), port()
+    api, management, http_port, tls_port = port(), port(), port(), port()
     config = {"pebble": {"listenAddress": f"127.0.0.1:{api}",
               "managementListenAddress": f"127.0.0.1:{management}",
-              "certificate": "cert.pem", "privateKey": "key.pem", "httpPort": http_port, "tlsPort": port(),
+              "certificate": "cert.pem", "privateKey": "key.pem", "httpPort": http_port, "tlsPort": tls_port,
               "keyAlgorithm": "ecdsa", "profiles": {
                   "default": {"description": "Standard cert", "validityPeriod": 7776000},
                   "shortlived": {"description": "Short-lived IP cert", "validityPeriod": 576000}}}}
@@ -103,27 +107,31 @@ def test(folder):
                     time.sleep(.1)
             if proc.poll() is not None:
                 raise RuntimeError("Pebble exited")
-            for host in ("127.0.0.1", "localhost"):
-                cmd = acme_args({"host": host}, lego, folder / "acme")
+            for host, method in (("127.0.0.1", "http"), ("localhost", "http"),
+                                 ("127.0.0.1", "tls"), ("localhost", "tls")):
+                settings = {"host": host, "challenge": method}
+                store = folder / method
+                cmd = acme_args(settings, lego, store)
                 cmd[cmd.index("letsencrypt")] = f"https://127.0.0.1:{fixture.server_port}/dir"
                 addr = "[::1]" if host == "localhost" and socket.getaddrinfo(host, 80)[0][0] == socket.AF_INET6 else "127.0.0.1"
-                cmd.extend(["--http.address", f"{addr}:{http_port}"])
+                cmd.extend([f"--{method}.address", f"{addr}:{http_port if method == 'http' else tls_port}"])
                 def issue(*extra):
-                    subprocess.run([*cmd, *extra], cwd=folder, env=env, check=True, timeout=55)
-                    base = folder / "acme" / "certificates"
-                    assert (base / (host + ".key")).is_file()
-                    return (base / (host + ".crt")).read_bytes()
+                    with patch.object(certs, "acme_args", return_value=[*cmd, *extra]), \
+                         patch.object(certs, "acme_env", return_value=env):
+                        chain, key = certs.obtain(settings, lego, store)
+                        assert "PRIVATE KEY" in key and "CERTIFICATE" in chain
+                        return chain
                 previous = fixture.orders
                 first = issue()
                 assert first == issue()
                 assert fixture.orders == previous + 1
                 assert first != issue("--renew-force")
                 assert fixture.orders == previous + 2
-                print(host, "ACME issue, reuse, forced renewal OK")
-            assert len(fixture.attempts) == fixture.orders == 4, (fixture.attempts, fixture.orders)
+                print(host, method, "ACME issue, reuse, forced renewal OK")
+            assert len(fixture.attempts) == fixture.orders == 8, (fixture.attempts, fixture.orders)
             assert set(fixture.attempts.values()) == {2}
             assert fixture.primary_fetches == fixture.orders
-            print("4 orders, 4 transient alternate-chain 404s recovered, no duplicate orders")
+            print("8 orders, 8 transient alternate-chain 404s recovered, no duplicate orders")
         except Exception:
             print((folder / "ca.log").read_text(encoding="utf-8", errors="replace")[-1500:])
             raise

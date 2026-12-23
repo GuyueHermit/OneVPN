@@ -1,10 +1,17 @@
 """ACME with Lego v5 or customer-managed certificate files."""
+from collections import deque
 import os
+import queue
 import ssl
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from profiles import is_ip
+
+ACME_LIMIT = 240
+PROGRESS_INTERVAL = 10
 
 
 def ovpn_due(identity, openssl="openssl"):
@@ -22,8 +29,10 @@ def ovpn_due(identity, openssl="openssl"):
 
 def acme_args(settings, binary, folder):
     host = settings["host"]
-    cmd = [str(binary), "--log.level", "error", "run", "--accept-tos", "--server", "letsencrypt",
-           "--domains", host, "--cert.name", host, "--key-type", "EC256", "--http",
+    method = "--tls" if settings.get("challenge") == "tls" else "--http"
+    cmd = [str(binary), "--log.level", "info", "run", "--accept-tos", "--server", "letsencrypt",
+           "--domains", host, "--cert.name", host, "--key-type", "EC256", method,
+           "--cert.timeout", "120", "--http-timeout", "30",
            "--path", str(folder), "--no-random-sleep"]
     if settings.get("email"):
         cmd.extend(["--email", settings["email"]])
@@ -42,7 +51,7 @@ def acme_env():
     return env
 
 
-def acme_error(output):
+def acme_error(output, port=80):
     msg = output.lower()
     if "ratelimited" in msg or "too many certificates" in msg or "error: 429" in msg:
         return "签发机构已限流。请按上方 retry after 指定的时间再试，勿反复重装。"
@@ -51,23 +60,100 @@ def acme_error(output):
                 "如尚未安装成功，请稍后再运行一次安装命令。")
     if "404" in msg:
         return "证书服务返回了 404。请稍后重试，勿反复重装。"
-    if any(item in msg for item in ("http-01", "invalid authorization", "invalid response from", "unauthorized")):
-        return "地址验证失败。请检查域名或公网 IP、云安全组和 TCP 80 入站。"
+    if "address already in use" in msg:
+        return f"证书验证端口 TCP {port} 已被占用，请检查占用该端口的服务。"
+    if any(item in msg for item in ("http-01", "tls-alpn-01", "invalid authorization",
+                                    "invalid response from", "unauthorized")):
+        return f"地址验证失败。请检查域名或公网 IP、云安全组和 TCP {port} 入站。"
+    if "timeout" in msg or "deadline exceeded" in msg:
+        return "证书服务响应超时。请检查服务器的 DNS 和 HTTPS 出站连接，勿连续申请。"
     return "签发过程未完成。请根据上面的证书服务错误检查网络和配置。"
+
+
+def run_lego(cmd, deadline, port):
+    """Report only recognized stages. Keep one lego process throughout validation and issuance."""
+    start = time.monotonic()
+    next_report = start + PROGRESS_INTERVAL
+    stages = (("obtaining bundled san", "正在提交证书申请"),
+              ("trying to solve", f"正在等待签发机构验证 TCP {port}"),
+              ("validations succeeded", "地址验证通过，正在等待签发并下载证书链"),
+              ("server responded with a certificate", "已收到证书，正在保存"),
+              ("skip renewal", "现有证书无需续期"))
+    stage = "正在连接证书服务"
+    events = queue.Queue()
+    tail = deque(maxlen=24)
+    with subprocess.Popen(cmd, env=acme_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as proc:
+        def read_output():
+            try:
+                for line in proc.stdout:
+                    events.put(line)
+            finally:
+                events.put(None)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        try:
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    raise RuntimeError(f"证书操作超时，已停止等待。最后进度为「{stage}」。"
+                                       f"请检查 HTTPS 出站和 TCP {port} 入站，勿连续申请。")
+                if now >= next_report:
+                    print(f"{stage}，已用时 {int(now - start)} 秒，请勿重复运行。", flush=True)
+                    next_report = now + PROGRESS_INTERVAL
+                try:
+                    line = events.get(timeout=min(deadline, next_report) - now)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    if proc.poll() is None:
+                        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+                    return proc.returncode, "".join(tail)
+                tail.append(line)
+                for marker, label in stages:
+                    if marker in line.lower() and label != stage:
+                        stage = label
+                        print(stage + "…", flush=True)
+                        break
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            reader.join()
+
+
+def acquire(settings, binary, folder):
+    port = 443 if settings.get("challenge") == "tls" else 80
+    cmd = acme_args(settings, binary, folder)
+    existing = (folder / "certificates" / (settings["host"] + ".crt")).is_file()
+    label = "正在检查证书是否需要续期" if existing else "首次申请 TLS 证书，验证和签发可能需要几十秒"
+    print(f"{label}。请保持 TCP {port} 入站畅通。", flush=True)
+    deadline = time.monotonic() + ACME_LIMIT
+    for attempt in range(2):
+        code, output = run_lego(cmd, deadline, port)
+        if code == 0:
+            return
+        msg = output.lower()
+        # Only retry transient directory discovery failures, before any ACME order.
+        if (not attempt and "get directory at" in msg and "429" not in msg and "ratelimit" not in msg
+                and any(s in msg for s in ("timeout", "deadline exceeded", "connection reset", "eof",
+                                           "temporary failure", "connection refused", "dial tcp"))
+                and time.monotonic() + 5 < deadline):
+            print("连接签发机构暂时失败，3 秒后自动重试一次…", flush=True)
+            time.sleep(3)
+            continue
+        error = output.rsplit(" ERROR ", 1)[-1].strip()
+        raise RuntimeError(error[-1600:] + "\n" + acme_error(error, port))
 
 
 def obtain(settings, binary, folder):
     if settings.get("cert"):
+        print("正在加载自备 TLS 证书和私钥…", flush=True)
         crt = Path(settings["cert"])
         key = Path(settings["key"])
     else:
-        try:
-            proc = subprocess.run(acme_args(settings, binary, folder), env=acme_env(), timeout=450,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("证书服务超时。请稍后再试，勿连续重新申请。") from exc
-        if proc.returncode:
-            raise RuntimeError(proc.stdout.strip()[-1600:] + "\n" + acme_error(proc.stdout))
+        acquire(settings, binary, folder)
         base = folder / "certificates"
         crt, key = (base / (settings["host"] + ext) for ext in (".crt", ".key"))
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(crt), str(key), password="")

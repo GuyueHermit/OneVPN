@@ -98,6 +98,22 @@ def wait_ready(port, processes):
     raise RuntimeError(f"No listener on port {port}")
 
 
+def test_certificates(root, host):
+    # Concord distinguishes CA certificates from server certificates.
+    def openssl(*args):
+        subprocess.run([OPENSSL, *args], cwd=root, check=True, stderr=subprocess.PIPE)
+    req = ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+    openssl(*req, "-x509", "-days", "1", "-subj", "/CN=OneVPN Test Root",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", "root.key", "-out", "root.pem")
+    openssl(*req, "-subj", "/CN=" + host, "-keyout", "key.pem", "-out", "leaf.csr")
+    san = "DNS:localhost" if host == "localhost" else "IP:127.0.0.1"
+    (root / "leaf.ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+                                "subjectAltName=" + san + "\n", encoding="ascii")
+    openssl("x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key",
+            "-set_serial", "5", "-days", "1", "-extfile", "leaf.ext", "-out", "cert.pem")
+
+
 def main(root):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     os.chdir(root)
@@ -105,11 +121,7 @@ def main(root):
     ports = {"web": pick(used), **{k: pick(used, v[1]) for k, v in p.NODES.items()}}
     settings = {"host": HOST, "nodes": list(p.NODES), "ports": ports}
     credentials = p.credentials(HOST, SB, OPENSSL)
-    subprocess.run([OPENSSL, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt",
-                    "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=" + HOST,
-                    "-addext", "basicConstraints=critical,CA:TRUE",
-                    "-addext", "subjectAltName=" + ("DNS:localhost" if HOST == "localhost" else "IP:127.0.0.1"),
-                    "-keyout", "key.pem", "-out", "cert.pem"], check=True, stderr=subprocess.PIPE)
+    test_certificates(root, HOST)
     cert, key = Path("cert.pem").read_text(), Path("key.pem").read_text()
     files = p.render(settings, credentials, cert, key)
     log = Path("engines.log")
@@ -136,6 +148,11 @@ def main(root):
         run(C, "validate", "--config", "web.json")
         for file in ["clash.yaml", "compat.yaml"]:
             run(M, "-d", str(root), "-t", "-f", file)
+            if os.getenv("CONCORD"):
+                for extra in ([], ["--android"]):
+                    result = subprocess.check_output([os.environ["CONCORD"], "-t", "-c", file, *extra],
+                                                     cwd=root, timeout=15, stderr=out)
+                    assert not json.loads(result)["warnings"]
         print("Production config checks passed.", flush=True)
 
         origin = http.server.ThreadingHTTPServer((IP, 0), Handler)
@@ -164,22 +181,29 @@ def main(root):
         Path("caddy.json").write_text(json.dumps(web))
         start(C, "run", "--config", "caddy.json")
         wait_ready(ports["web"], processes)
-        context = ssl.create_default_context(cafile="cert.pem")
+        context = ssl.create_default_context(cafile="root.pem")
 
-        def get(path, status):
+        def get(path, status, agent="Mihomo"):
             with socket.create_connection((IP, ports["web"]), timeout=4) as tcp:
                 with context.wrap_socket(tcp, server_hostname=HOST) as conn:
-                    conn.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n".encode())
+                    conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: {agent}\r\n"
+                                  "Connection: close\r\n\r\n").encode())
                     res = http.client.HTTPResponse(conn)
                     res.begin()
                     assert res.status == status, (res.status, status)
                     if status == 200:
                         assert "no-store" in res.getheader("Cache-Control")
+                        assert "User-Agent" in res.getheader("Vary")
                     return res.read().decode("utf-8")
 
         for path in ("/", "/s/wrong/clash.yaml", "/server.json", "/s/" + credentials["token"] + "/server.json"):
             get(path, 404)
-        for name in ["clash.yaml", "compat.yaml", "proxies.yaml"]:
+        primary = "/s/" + credentials["token"] + "/clash.yaml"
+        for agent in ("FlClash/0.9.7", "ClashMetaForAndroid", "Clash-Verge", "unknown"):
+            assert get(primary, 200, agent) == files["clash.yaml"]
+        assert get(primary, 200, "Shadowrocket/2.2") == files["shadowrocket.txt"]
+        get("/s/wrong/clash.yaml", 404, "Shadowrocket/2.2")
+        for name in ["clash.yaml", "compat.yaml", "proxies.yaml", "shadowrocket.conf", "shadowrocket.txt"]:
             data = get("/s/" + credentials["token"] + "/" + name, 200)
             assert data == files[name]
             if name == "clash.yaml":
@@ -201,9 +225,24 @@ def main(root):
                 client["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
         # This is the spelling used by Mihomo v1.19.35.
         test = {"proxies": clients, "listeners": listeners, "rules": ["MATCH,REJECT"],
-                "tls": {"custom-certifactes": [cert]}, "log-level": "info"}
+                "tls": {"custom-certifactes": [Path("root.pem").read_text()]}, "log-level": "info"}
+        if "--uris" in sys.argv:
+            # Independently parse the exported URIs. This does not emulate iOS.
+            test["proxy-providers"] = {"shares": {"type": "file", "path": "./shadowrocket.txt",
+                                                 "override": {"ip-version": "ipv4"}}}
+            groups = test["proxy-groups"] = []
+            for name in ("reality", "hy2", "tuic", "trojan", "ss", "anytls", "vmess", "vless"):
+                tag = "share-" + name
+                groups.append({"name": tag, "type": "select", "use": ["shares"],
+                               "filter": "^OneVPN-[a-f0-9]+ " + p.NODES[name][2] + "$"})
+                entries[tag] = pick(used)
+                listeners.append({"name": "test-" + tag, "type": "mixed", "listen": IP,
+                                  "port": entries[tag], "proxy": tag})
         Path("client.yaml").write_text(p.yaml_text(test), encoding="utf-8")
-        start(M, "-d", str(root), "-f", "client.yaml")
+        if "--concord" in sys.argv:
+            start(os.environ["CONCORD"], "run", "-d", str(root), "-f", "client.yaml")
+        else:
+            start(M, "-d", str(root), "-f", "client.yaml")
         wait_ready(entries["reality"], processes)
         time.sleep(0.5)
 

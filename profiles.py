@@ -1,5 +1,6 @@
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
+import hashlib
 import ipaddress
 import json
 import re
@@ -8,6 +9,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 # Key -> default public port, transports, display name.
 NODES = {
@@ -60,8 +62,14 @@ def clean_host(value):
     return host
 
 
+def transports(name):
+    return ("tcp" if name == "web" else NODES[name][1]).split()
+
+
 def bindings(settings):
-    used = {("tcp", 80): "acme"}
+    used = {}
+    if not settings.get("cert"):
+        used["tcp", 443 if settings.get("challenge") == "tls" else 80] = "acme"
     if not settings["nodes"] or len(set(settings["nodes"])) != len(settings["nodes"]):
         raise ValueError("至少选择一个协议，且不能重复。")
     for name in ["web", *settings["nodes"]]:
@@ -70,7 +78,7 @@ def bindings(settings):
         port = settings["ports"][name]
         if not 1 <= port <= 65535:
             raise ValueError(f"{name} 的端口范围是 1 到 65535。")
-        for net in ("tcp" if name == "web" else NODES[name][1]).split():
+        for net in transports(name):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
@@ -263,13 +271,17 @@ def split_dns():
             "nameserver": [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]}
 
 
-def split_rules():
+def direct_rules():
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
+    return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
+
+
+def split_rules():
     # Let the IP set resolve unclassified domains with the default overseas DoH.
-    return [*rules, "DOMAIN-SUFFIX,cn,DIRECT", f"RULE-SET,{CN_SITE},DIRECT",
+    return [*direct_rules(), f"RULE-SET,{CN_SITE},DIRECT",
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
@@ -289,12 +301,72 @@ def profile(nodes):
             "rules": split_rules()}
 
 
+def shadowrocket_link(name, node, prefix):
+    """Serialize only transports with a corresponding standalone share URI."""
+    host, port = node["server"], node["port"]
+    title = prefix + " " + node["name"]
+    scheme = node["type"]
+    query = {}
+    if name == "vmess":
+        data = {"v": "2", "ps": title, "add": host, "port": str(port), "id": node["uuid"],
+                "aid": "0", "scy": "auto", "net": "ws", "type": "none", "host": host,
+                "path": node["ws-opts"]["path"], "tls": "tls", "sni": host}
+        return "vmess://" + base64.b64encode(json.dumps(data).encode()).decode()
+    if name in ("reality", "vless"):
+        user = node["uuid"]
+        query.update(type=node["network"], sni=node["servername"])
+        if name == "reality":
+            opts = node["reality-opts"]
+            query.update(security="reality", flow=node["flow"], fp=node["client-fingerprint"],
+                         pbk=opts["public-key"], sid=opts["short-id"])
+        else:
+            query.update(security="tls", host=host, path=node["ws-opts"]["path"])
+        query["encryption"] = "none"
+    elif name == "ss":
+        user = node["cipher"] + ":" + quote(node["password"], safe="")
+    elif name in ("hy2", "trojan", "anytls", "tuic"):
+        user = quote(node["password"], safe="")
+        query["sni"] = node["sni"]
+        if name in ("hy2", "tuic"):
+            query["alpn"] = "h3"
+        if name == "tuic":
+            user = node["uuid"] + ":" + user
+            query.update(congestion_control="bbr", udp_relay_mode="native")
+    else:
+        return None
+    suffix = "?" + urlencode(query) if query else ""
+    return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
+
+
+def shadowrocket_docs(proxies):
+    # Restrict the optional group to this installation, even with other subscriptions present.
+    first = next(iter(proxies.values()))
+    prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
+    links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
+    if not links:
+        return {}
+    subscription = base64.b64encode("\n".join(links).encode()).decode()
+    config = [
+        "[General]",
+        "dns-server = https://1.1.1.1/dns-query#proxy,https://8.8.8.8/dns-query#proxy",
+        "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
+        "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
+        "", "[Proxy Group]",
+        f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
+        "url=https://www.gstatic.com/generate_204",
+        "", "[Rule]", *direct_rules(),
+        "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
+        "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
+    return {"shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
+
+
 def subscriptions(proxies):
     nodes = list(proxies.values())
     docs = {"clash.yaml": yaml_text(profile(nodes)), "proxies.yaml": yaml_text({"proxies": nodes})}
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
         docs["compat.yaml"] = yaml_text(profile(small))
+    docs.update(shadowrocket_docs(proxies))
     return docs
 
 
@@ -327,12 +399,22 @@ def web_config(settings, token, cert, key, docs):
     for filename, body in docs.items():
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
-        routes.append({
-            "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}],
+        match = [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}]
+        mime = "text/yaml" if filename.endswith(".yaml") else "text/plain"
+        if filename == "shadowrocket.txt":
+            match.append({"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
+                          "header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}})
+        route = {
+            "match": match,
             "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
-                "Content-Type": ["text/yaml; charset=utf-8"], "Cache-Control": ["private, no-store"],
+                "Content-Type": [mime + "; charset=utf-8"], "Cache-Control": ["private, no-store"],
+                "Vary": ["User-Agent"],
                 "X-Content-Type-Options": ["nosniff"], "Content-Disposition": ["attachment; filename=" + filename]}}],
-            "terminal": True})
+            "terminal": True}
+        if filename == "shadowrocket.txt":
+            routes.insert(0, route)
+        else:
+            routes.append(route)
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
     web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],

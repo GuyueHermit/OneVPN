@@ -74,7 +74,8 @@ def main(folder):
         path = folder / "selection.yaml"
         path.write_text(profiles.yaml_text(cfg), encoding="utf-8")
         with (folder / "selection.log").open("wb") as log:
-            proc = subprocess.Popen([os.getenv("MIHOMO", "mihomo"), "-d", str(folder), "-f", str(path)],
+            engine = [os.environ["CONCORD"], "run"] if "--concord" in sys.argv else [os.getenv("MIHOMO", "mihomo")]
+            proc = subprocess.Popen([*engine, "-d", str(folder), "-f", str(path)],
                                     cwd=folder, stdout=log, stderr=log)
             try:
                 def selected(group):

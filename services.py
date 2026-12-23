@@ -1,4 +1,5 @@
 """Linux service lifecycle, socket ownership and local HTTPS verification."""
+import errno
 import http.client
 import os
 import socket
@@ -7,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from profiles import bindings
+from profiles import bindings, transports
 
 APP = Path("/opt/onevpn")
 BIN = APP / "bin"
@@ -138,10 +139,7 @@ def service_sockets(unit):
 
 
 def ports_for(settings):
-    ports = bindings(settings)
-    if settings.get("cert"):
-        ports.pop(("tcp", 80))
-    return ports
+    return bindings(settings)
 
 
 def port_summary(settings):
@@ -150,15 +148,88 @@ def port_summary(settings):
                      for net in ("tcp", "udp") if any(n == net for n, _ in ports))
 
 
-def preflight(settings, installed):
+def bindable(net, port):
+    """Check wildcard binds, including bound sockets missing from /proc/net."""
+    kind = socket.SOCK_STREAM if net == "tcp" else socket.SOCK_DGRAM
+    for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            with socket.socket(family, kind) as sock:
+                if family == socket.AF_INET6:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                if net == "tcp":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((address, port))
+        except OSError as exc:
+            if family == socket.AF_INET6 and exc.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL,
+                                                          errno.EPROTONOSUPPORT, errno.ENOPROTOOPT):
+                continue
+            if exc.errno == errno.EACCES and port < 1024 and os.geteuid() != 0:
+                # An unprivileged --plan can inspect /proc but cannot bind a low port.
+                continue
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES):
+                return False
+            raise
+    return True
+
+
+def reserved_ports():
+    path = Path("/proc/sys/net/ipv4/ip_local_reserved_ports")
+    result = set()
+    if path.is_file():
+        for item in path.read_text().strip().split(","):
+            if item:
+                bounds = item.split("-")
+                result.update(range(int(bounds[0]), int(bounds[-1]) + 1))
+    return result
+
+
+def preflight(settings, installed, fixed=()):
+    """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
     if installed:
         for unit in (WEB, CORE):
             own.update(service_sockets(unit))
-    conflicts = [f"{port}/{net} ({node})" for (net, port), node in ports_for(settings).items()
-                 if taken.get((net, port), set()) - own]
-    if conflicts:
-        raise RuntimeError("以下端口已被占用，请调整后重试：" + "、".join(conflicts))
+
+    def free(net, port, allow_own=True):
+        inodes = taken.get((net, port))
+        if inodes:
+            return allow_own and inodes.issubset(own)
+        return bindable(net, port)
+
+    ports = settings["ports"]
+    if not settings.get("cert"):
+        # ACME validation happens before OneVPN services are switched. The
+        # challenge socket must be free even if OneVPN currently owns it.
+        choices = (443, 80) if settings.get("challenge") == "tls" else (80, 443)
+        challenge = next((port for port in choices if free("tcp", port, allow_own=False)), None)
+        if challenge is None:
+            raise RuntimeError("自动签发需要 TCP 80 或 TCP 443，两个端口当前均不可用。"
+                               "请释放其中一个或用 --cert 和 --key 提供已有证书。现有服务未被停止。")
+        if challenge == 443:
+            settings["challenge"] = "tls"
+        else:
+            settings.pop("challenge", None)
+    else:
+        settings.pop("challenge", None)
+        challenge = None
+
+    # Preserve all later defaults, including TCP/UDP pairs that share a number.
+    excluded = set(ports.values()) | {port for _, port in taken} | reserved_ports()
+    candidates = (port for port in range(20000, 30000) if port not in excluded)
+    for name in ["web", *settings["nodes"]]:
+        current = ports[name]
+        nets = transports(name)
+        if all(not (net == "tcp" and current == challenge) and free(net, current) for net in nets):
+            continue
+        if name in fixed:
+            raise RuntimeError(f"指定的 {name} 端口 {current} 已占用或用于证书验证。"
+                               "去掉该 --port 参数即可自动选择。")
+        replacement = next((port for port in candidates if all(free(net, port) for net in nets)), None)
+        if replacement is None:
+            raise RuntimeError(f"未找到 {name} 可用端口，请检查本机端口占用或用 --port 指定。")
+        ports[name] = replacement
+        print(f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+    bindings(settings)
 
 
 def verify_web(settings, token, documents):
@@ -182,6 +253,9 @@ def verify_web(settings, token, documents):
 def health(settings, token, directory=LIVE, seconds=15):
     deadline = time.monotonic() + seconds
     docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
+    for name in ("shadowrocket.txt", "shadowrocket.conf"):
+        if (directory / name).is_file():
+            docs[name] = (directory / name).read_text(encoding="utf-8")
     if "clash.yaml" not in docs:
         raise RuntimeError("缺少完整订阅。")
     while True:
