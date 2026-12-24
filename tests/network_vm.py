@@ -1,0 +1,182 @@
+"""Local-only HY2, device and UFW validation for a disposable onevpn.test guest."""
+import contextlib
+import hashlib
+import http.client
+import http.server
+import json
+from pathlib import Path
+import socket
+import ssl
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+
+import yaml
+from deployment_vm import app, check, cli, require_lab, snapshot, svc
+
+NS = "onevpn-test22"
+HOST = "10.88.18.1"
+CLIENT = "10.88.18.2"
+TARGET = "192.0.2.99"
+
+
+def run(*args):
+    return sp.check_output(args, text=True, timeout=35)
+
+
+def fetch(token, path, status=200):
+    cfg = app.read_state()[0]
+    conn = http.client.HTTPSConnection("onevpn.test", cfg["ports"]["web"], timeout=6)
+    try:
+        conn.request("GET", f"/s/{token}/{path}")
+        response = conn.getresponse()
+        assert response.status == status, (status, response.status)
+        return response.read()
+    finally:
+        conn.close()
+
+
+def peer(name):
+    return app.read_state()[1]["devices"][name]["token"]
+
+
+class Echo(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+def transfer():
+    """The netns has only one connected route. No public DNS, probes or traffic."""
+    check()
+    cfg, cred = app.read_state()
+    assert cfg["hy2_hop"] == [23000, 23007] and cfg["egress"] == "ipv4"
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        run("ip", "netns", "add", NS)
+        stack.callback(run, "ip", "netns", "del", NS)
+        run("ip", "link", "add", "ov22s", "type", "veth", "peer", "name", "ov22c", "netns", NS)
+        run("ip", "addr", "add", HOST + "/24", "dev", "ov22s")
+        run("ip", "link", "set", "ov22s", "up")
+        run("ip", "addr", "add", TARGET + "/32", "dev", "lo")
+        stack.callback(run, "ip", "addr", "del", TARGET + "/32", "dev", "lo")
+        run("ip", "-n", NS, "addr", "add", CLIENT + "/24", "dev", "ov22c")
+        for dev in ("ov22c", "lo"):
+            run("ip", "-n", NS, "link", "set", dev, "up")
+        assert not run("ip", "-n", NS, "route", "show", "default")
+        httpd = http.server.ThreadingHTTPServer((TARGET, 0), Echo)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        stack.callback(httpd.server_close)
+        stack.callback(httpd.shutdown)
+        fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(Path("/root/lab.crt").read_text())).hexdigest()
+        nodes, listeners = [], []
+        for label, token in (("primary", cred["token"]), ("phone", peer("phone"))):
+            for node in yaml.safe_load(fetch(token, "clash.yaml"))["proxies"]:
+                if node["type"] == "hysteria2":
+                    assert node["ports"] == f"{node['port']},23000-23007"
+                    assert node["hop-interval"] == 30
+                    if label == "phone":
+                        # Exclude the fixed port to make accidental direct success impossible.
+                        node.update({"ports": "23000-23007", "hop-interval": 5})
+                if node["type"] in ("hysteria2", "tuic", "http"):
+                    node["fingerprint"] = fingerprint
+                node.update(server=HOST, name=label+"-"+str(len(nodes)))
+                nodes.append(node)
+                listeners.append({"name": "test-"+str(len(nodes)), "type": "mixed", "listen": CLIENT,
+                                  "port": 15000+len(nodes), "proxy": node["name"]})
+        settings = {"proxies": nodes, "listeners": listeners, "rules": ["MATCH,REJECT"],
+                    "tls": {"custom-certifactes": [Path("/root/lab.crt").read_text()]}}
+        Path(tmp, "config.yaml").write_text(yaml.safe_dump(settings))
+        mihomo = sp.Popen(["ip", "netns", "exec", NS, "mihomo", "-d", tmp],
+                          stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        stack.callback(mihomo.wait, timeout=6)
+        stack.callback(mihomo.terminate)
+        for _ in range(50):
+            assert mihomo.poll() is None, "Mihomo rejected config"
+            try:
+                socket.create_connection((CLIENT, 15001), timeout=.1).close()
+                break
+            except OSError:
+                time.sleep(.1)
+        for node, listener in zip(nodes, listeners):
+            conn = http.client.HTTPConnection(CLIENT, listener["port"], timeout=6)
+            conn.set_tunnel(TARGET, httpd.server_port)
+            with contextlib.closing(conn):
+                hopping = node["name"].startswith("phone-") and node["type"] == "hysteria2"
+                first = None
+                for i in range(13 if hopping else 1):
+                    if i:
+                        time.sleep(1)
+                    conn.request("GET", "/")
+                    res = conn.getresponse()
+                    assert res.status == 200 and res.read() == b"ok", node["name"]
+                    if i == 0:
+                        first = conn.sock
+                    assert first and conn.sock is first
+                print("PASS", node["name"], node["type"], "two hop intervals" if hopping else "tunnel", flush=True)
+
+
+def devices():
+    current, original = app.read_state()
+    token = peer("phone")
+    same = fetch(peer("laptop"), "clash.yaml")
+    before = fetch(token, "clash.yaml")
+    cli("device", "rotate", "phone")
+    assert peer("phone") != token and fetch(peer("phone"), "clash.yaml") != before
+    fetch(token, "clash.yaml", 404)
+    assert same == fetch(peer("laptop"), "clash.yaml")
+    cli("rotate-node", "ss")
+    cfg, creds = app.read_state()
+    assert cfg == current and creds["ss"] != original["ss"]
+    assert creds["token"] == original["token"] and creds["uuid"] == original["uuid"]
+    for name in ("phone", "laptop"):
+        token = peer(name)
+        cli("device", "remove", name)
+        fetch(token, "clash.yaml", 404)
+    check()
+    print("PASS isolated device rotation, removal and one-node rotation")
+
+
+def rollback():
+    check()
+    before = snapshot()
+    active = sorted(run("ufw", "show", "added").splitlines())
+    nft = run("nft", "-nn", "list", "table", "inet", "onevpn_hy2")
+    assert "lab-manual" in str(active) and "OneVPN-" in str(active)
+
+    def fault(*args, **kwargs):
+        assert "onevpn_hy2" not in run("nft", "list", "tables")
+        assert len(run("ufw", "show", "added").splitlines()) < len(active)
+        raise RuntimeError("after firewall change")
+
+    with patch.object(sys, "argv", ["onevpn", "install", "--mode", "lite", "--no-hy2-hop",
+                                     "--no-bbr", "--cache", "/root/cache"]), patch.object(svc, "health", fault):
+        try:
+            app.main()
+        except RuntimeError as exc:
+            assert "after firewall change" in str(exc), str(exc)
+        else:
+            raise AssertionError("candidate committed")
+    check(before)
+    assert active == sorted(run("ufw", "show", "added").splitlines())
+    assert nft == run("nft", "-nn", "list", "table", "inet", "onevpn_hy2")
+    print("PASS UFW and nft rollback")
+
+
+if __name__ == "__main__":
+    require_lab()
+    if sys.argv[2:] == ["rollback"]:
+        rollback()
+    elif sys.argv[2:] == ["devices"]:
+        devices()
+    else:
+        transfer()

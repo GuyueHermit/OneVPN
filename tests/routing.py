@@ -207,7 +207,8 @@ def main(root, stack):
     cfg["dns"]["fake-ip-filter"].extend((*DOWNLOADS, *SERVICES))
     cfg["tls"] = {"custom-certifactes": [ca.read_text()]}
     cfg["log-level"] = "info"
-    cfg["proxy-groups"][-1]["url"] = f"http://{IP}:{origin}/generate_204"
+    for group in cfg["proxy-groups"][1:]:
+        group["url"] = f"http://{IP}:{origin}/generate_204"
     cache = {}
     for name, spec in cfg["rule-providers"].items():
         if spec["type"] == "inline":

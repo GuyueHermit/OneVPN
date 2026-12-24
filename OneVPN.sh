@@ -62,7 +62,7 @@ if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>
 fi
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(mktemp -d /tmp/onevpn.XXXXXXXX)
-trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
+trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
@@ -95,6 +95,10 @@ NODES = {
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("hy2", "reality", "snell", "ss")
+RECOMMENDED = ("reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss")
+# Keep the original PSKs and OpenVPN identity private. Device subscriptions
+# require independent authentication without breaking legacy clients or adding ports.
+DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
 COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
@@ -285,7 +289,31 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
             cred["wg_psk"] = random_key()
         elif name == "ovpn" and name not in cred:
             cred["ovpn"] = ovpn_identity(host, openssl)
+    for item in cred.get("devices", {}).values():
+        # Server keys are shared by reference only during rendering.
+        for k in ("reality", "short_id", "wg_server"):
+            if k in cred:
+                item[k] = cred[k]
+        if "wg" in nodes and "wg_client" not in item:
+            item["wg_client"] = keypair(binary, "wg")
+            item["wg_psk"] = random_key()
+        credentials(host, binary, openssl, nodes=[n for n in nodes if n in DEVICE_NODES], existing=item)
+        for k in ("reality", "short_id", "wg_server"):
+            item.pop(k, None)
     return cred
+
+
+def new_device(slot):
+    return {"slot": slot, "token": secrets.token_urlsafe(32), "pw": {}, "uuid": {}}
+
+
+def forget_node(cred, name):
+    for obj in (cred, *cred.get("devices", {}).values()):
+        obj["pw"].pop(name, None)
+        obj["uuid"].pop(name, None)
+        for field in {"reality": ("reality", "short_id"), "ss": ("ss",), "ovpn": ("ovpn",),
+                      "wg": ("wg_server", "wg_client", "wg_psk")}.get(name, ()):
+            obj.pop(field, None)
 
 
 def server_and_clients(settings, cred, cert, key):
@@ -464,7 +492,15 @@ def base_profile(nodes, *, inline, family="dual"):
     names = [p["name"] for p in nodes]
     # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
     candidates = [p["name"] for p in nodes if p.get("udp")] or names
-    groups = [{"name": "OneVPN", "type": "select", "proxies": ["自动优选", *names, "DIRECT"]},
+    # Keep the old latency group addressable, including saved explicit choices.
+    rank = {NODES[k][2]: i for i, k in enumerate(RECOMMENDED)}
+    def priority(name):
+        return next((index for suffix, index in rank.items() if name.endswith(suffix)), len(rank))
+    ordered = sorted(candidates, key=priority)
+    groups = [{"name": "OneVPN", "type": "select", "proxies": ["稳定优先", "自动优选", *names, "DIRECT"]},
+              {"name": "稳定优先", "type": "fallback", "proxies": ordered,
+               "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
+               "interval": 60, "timeout": 4000, "lazy": False, "max-failed-times": 2},
               {"name": "自动优选", "type": "url-test", "proxies": candidates,
                "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
                "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
@@ -539,11 +575,12 @@ def shadowrocket_profile(proxies, prefix, family="dual"):
     if not nodes:
         return None
     cfg = base_profile(nodes, inline=False, family=family)
-    # Target the speed test group directly. A previous manual selection in a
-    # different profile should not change the default for this configuration.
-    auto = cfg["proxy-groups"][1]
-    auto["name"] = "OneVPN"
-    cfg["proxy-groups"] = [auto]
+    # Scope both automatic groups to this installation on mobile.
+    manual, stable, fast = cfg["proxy-groups"]
+    for group in (stable, fast):
+        new = prefix + " " + group["name"]
+        manual["proxies"][manual["proxies"].index(group["name"])] = new
+        group["name"] = new
     # Use a YAML domain list and the app's own GeoIP database, without MRS.
     cfg["rule-providers"] = {CN_SITE: {
         "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
@@ -580,14 +617,17 @@ def shadowrocket_docs(proxies, family="dual"):
     return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
 
 
-def subscriptions(proxies, family="dual"):
+def subscriptions(proxies, family="dual", hop=None):
     nodes = list(proxies.values())
+    if hop:
+        # Fixed-port compatibility and iOS exports must not inherit this option.
+        nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
+                 if k == "hy2" else v for k, v in proxies.items()]
     docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
-        larger = {**proxies["hy2"], "max-stream-receive-window": 32 << 20,
-                  "max-connection-receive-window": 80 << 20}
-        optional = [larger if k == "hy2" else v for k, v in proxies.items()]
+        optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
+                    if n["type"] == "hysteria2" else n for n in nodes]
         docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family))
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
@@ -698,10 +738,46 @@ def web_config(settings, token, cert, key, docs):
                      "http": {"servers": {"subscription": web}}}}
 
 
+def device_profiles(settings, cred, cert, key, config, proxies):
+    nodes = [n for n in settings["nodes"] if n in DEVICE_NODES]
+    if not nodes:
+        return
+    cfg = {**settings, "nodes": nodes}
+    inbound = {i["tag"]: i for i in config["inbounds"] + config["endpoints"]}
+    for name, item in cred.get("devices", {}).items():
+        identity = {**item, **{k: cred[k] for k in ("reality", "short_id", "wg_server") if k in cred}}
+        other, client = server_and_clients(cfg, identity, cert, key)
+        for obj in other["inbounds"] + other["endpoints"]:
+            k = obj["tag"]
+            if k == "wg":
+                n = item["slot"]
+                ip, ip6 = f"10.72.0.{n}", f"fd33:72::{n:x}"
+                peer = obj["peers"][0]
+                peer["allowed_ips"] = [ip + "/32", ip6 + "/128"]
+                inbound[k]["peers"].append(peer)
+                client[k].update(ip=ip, ipv6=ip6)
+                continue
+            user = obj["users"][0]
+            if k == "https":
+                user["username"] = client[k]["username"] = "device-" + name
+            else:
+                user["name"] = "device-" + name
+            if k in ("vmess", "vless"):
+                client[k]["ws-opts"] = proxies[k]["ws-opts"]
+            inbound[k]["users"].append(user)
+        yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"))
+
+
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
-    docs = subscriptions(proxies, settings.get("egress", "dual"))
+    docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"))
     web = web_config(settings, cred["token"], cert, key, docs)
+    routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
+    for cfg, token, extra in device_profiles(settings, cred, cert, key, config, proxies):
+        other = web_config(cfg, token, cert, key, extra)
+        routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
+    if len(json.dumps(web).encode()) > 1024 * 1024:
+        raise ValueError("设备订阅超出 systemd 单服务凭据容量，请减少设备或协议。")
     return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
             **docs, **native_files(settings, cred)}
 ONEVPN_PROFILES_END
@@ -793,6 +869,7 @@ cat > "$src/services.py" <<'ONEVPN_SERVICES_END'
 import errno
 import http.client
 import os
+import random
 import socket
 import ssl
 import subprocess
@@ -824,8 +901,8 @@ def service(which):
     return f"""{MARKER}
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
-After=network-online.target{"" if web else " " + WEB}
-Wants=network-online.target
+After=network-online.target{"" if web else " " + WEB + " onevpn-hop.service"}
+Wants=network-online.target{"" if web else " onevpn-hop.service"}
 
 [Service]
 Type=simple
@@ -861,7 +938,23 @@ WantedBy=multi-user.target
 
 
 def service_files():
-    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
+    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE),
+            "onevpn-hop.service": f"""{MARKER}
+[Unit]
+Description=Restore optional OneVPN Hysteria 2 UDP redirects
+After=network-online.target nftables.service ufw.service
+ConditionPathExists={LIVE}/hop.json
+ConditionPathExists=!{DATA}/.transaction/pending.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB {APP}/exposure.py
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+""", RENEW: f"""{MARKER}
 [Unit]
 Description=Check OneVPN TLS certificate and activate renewed certificate
 After=network-online.target
@@ -984,6 +1077,33 @@ def pending_nodes(settings, previous, fixed):
     return set(settings["nodes"]).difference(previous["nodes"], fixed)
 
 
+def ephemeral():
+    try:
+        lo, hi = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    except (OSError, ValueError):
+        lo, hi = 32768, 60999
+    return range(lo, hi + 1)
+
+
+def port_order():
+    # Linux chooses a fresh random boot ID. Preview never writes a seed to disk.
+    # Persist actual choices in state.json. Ports are public, never credentials.
+    values = list(range(10000, 30000))
+    try:
+        seed = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        seed = None
+    random.Random(seed or None).shuffle(values)
+    return values
+
+
+def random_nodes(settings, previous, fixed):
+    fresh = set(settings["nodes"]).difference(fixed, ("hy2",))
+    if previous:
+        fresh.difference_update(previous["nodes"])
+    return fresh
+
+
 def preflight(settings, previous, fixed=()):
     """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
@@ -1015,15 +1135,28 @@ def preflight(settings, previous, fixed=()):
         challenge = None
 
     # Preserve all later defaults, including TCP/UDP pairs that share a number.
-    excluded = set(ports.values()) | {port for _, port in taken} | reserved_ports()
-    candidates = (port for port in range(20000, 30000) if port not in excluded)
+    reserved = reserved_ports()
+    dynamic = ephemeral()
+    extras = set()
+    fresh = random_nodes(settings, previous, fixed)
+    if settings.get("hy2_hop"):
+        lo, hi = settings["hy2_hop"]
+        extras.update(range(lo, hi + 1))
+        for port in sorted(extras):
+            if (port in reserved or port in dynamic or any(
+                    ports[k] == port for k in ["web", *settings["nodes"]] if k not in fresh)
+                    or not free("udp", port, allow_own=False)):
+                raise RuntimeError(f"跳跃端口 {port} 与当前服务、保留端口或临时端口范围冲突。")
+    excluded = set(ports.values()) | {port for _, port in taken} | reserved | extras
+    candidates = (port for port in port_order() if port not in excluded and port not in dynamic)
     pending = pending_nodes(settings, previous, fixed)
     assigned = set()
-    for name in ["web", *sorted(settings["nodes"], key=lambda n: n in pending)]:
+    for name in ["web", *sorted(settings["nodes"], key=lambda n: (n in fresh, n in pending))]:
         current = ports[name]
         nets = transports(name)
-        if all((net, current) not in assigned and not (net == "tcp" and current == challenge)
-               and free(net, current) for net in nets):
+        if name not in fresh and current not in extras and all(
+                (net, current) not in assigned and not (net == "tcp" and current == challenge)
+                and free(net, current) for net in nets):
             assigned.update((net, current) for net in nets)
             continue
         if name in fixed:
@@ -1034,7 +1167,8 @@ def preflight(settings, previous, fixed=()):
             raise RuntimeError(f"未找到 {name} 可用端口，请检查本机端口占用或用 --port 指定。")
         ports[name] = replacement
         assigned.update((net, replacement) for net in nets)
-        print(f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+        print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
+              f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
     bindings(settings)
 
 
@@ -2114,7 +2248,11 @@ def prepare(candidate, files, udp):
             os.link(target, backup)
         sync(d)
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
-    for name in ("deployment.py", "performance.py"):
+    import exposure
+    network = [exposure.load(LIVE), exposure.load(candidate)]
+    if any(network):
+        log["network"] = network
+    for name in ("deployment.py", "performance.py", "exposure.py"):
         atomic(TX / name, Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sync(candidate)
     sync(DATA)
@@ -2178,6 +2316,9 @@ def rollback():
     if log["udp"]:
         import performance
         performance.undo(log["udp"], log.get("udp_id"))
+    if log.get("network"):
+        import exposure
+        exposure.transition(*reversed(log["network"]))
     switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:
@@ -2722,6 +2863,185 @@ def diagnose(cfg, seconds):
                 print(f"[无法确认] {p} 无数据报活动，建议在有流量时复测。")
     print("统计包含其他应用，InErrors 可能与子项重叠。计数不代表公网丢包率或 OneVPN 独占丢包。")
 ONEVPN_PERFORMANCE_END
+cat > "$src/exposure.py" <<'ONEVPN_EXPOSURE_END'
+"""Least-privilege host rules. Only act on known, unmodified OneVPN objects."""
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+
+LIVE = Path("/var/lib/onevpn/current")
+NFT = "onevpn_hy2"
+
+
+def parse_range(spec):
+    m = re.fullmatch(r"([1-9][0-9]{3,4})-([1-9][0-9]{3,4})", spec)
+    if m:
+        a, b = map(int, m.groups())
+        if 1024 <= a < b <= 65535 and b - a < 64:
+            return [a, b]
+    raise ValueError("请指定 2–64 个连续 UDP 端口，例如 --hy2-hop 23000-23007，范围 1024–65535。")
+
+
+def load(folder):
+    result = {}
+    for name in ("ufw", "hop"):
+        path = folder / (name + ".json")
+        if path.is_symlink():
+            raise RuntimeError("拒绝读取重定向的防火墙记录。")
+        if path.exists():
+            result[name] = json.loads(path.read_text())
+    return result
+
+
+def run(*args, text=None):
+    return subprocess.run(args, input=text, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, check=True, timeout=45, env={**os.environ, "LC_ALL": "C"}).stdout
+
+
+def nft_body(hop):
+    lo, hi = parse_range("%d-%d" % tuple(hop["range"]))
+    dst = int(hop["port"])
+    tag = hop["tag"]
+    if not re.fullmatch("OneVPN-[a-f0-9]{16}", tag) or not 1 <= dst <= 65535 or lo <= dst <= hi:
+        raise ValueError("跳跃配置无效。")
+    return f"""create table inet {NFT}
+add chain inet {NFT} inbound {{ type nat hook prerouting priority -100; policy accept; }}
+add rule inet {NFT} inbound fib daddr type local udp dport {lo}-{hi} redirect to :{dst} comment "{tag}"
+"""
+
+
+def nft_present():
+    if not shutil.which("nft"):
+        raise RuntimeError("跳跃需要 nftables。请先安装 nftables 并确认允许使用网络管理权限。")
+    return "table inet " + NFT in run("nft", "list", "tables").splitlines()
+
+
+def nft_owned(hop):
+    if not hop:
+        return False
+    nft_body(hop)
+    text = " ".join(run("nft", "-nn", "list", "table", "inet", NFT).split())
+    rule = nft_body(hop).split(" inbound fib ", 1)[1].strip()
+    expected = ('table inet ' + NFT + ' { chain inbound { type nat hook prerouting priority -100; '
+                'policy accept; fib ' + rule + ' } }')
+    return text.replace("priority dstnat;", "priority -100;").replace("fib daddr type 2 ", "fib daddr type local ") == expected
+
+
+def redirect(old, new, preview=False):
+    if not (old or new):
+        return
+    remove = ""
+    if nft_present():
+        if nft_owned(new):
+            return
+        if not nft_owned(old):
+            raise RuntimeError("同名 nft 表不属于本次安装或已被修改，保留现状。")
+        remove = f"delete table inet {NFT}\n"
+    text = remove + (nft_body(new) if new else "")
+    if text:
+        run("nft", "-c", "-f", "-", text=text)
+        if not preview:
+            run("nft", "-f", "-", text=text)
+            if new and not nft_owned(new):
+                raise RuntimeError("无法确认跳跃规则。")
+
+
+def ufw_state():
+    if not shutil.which("ufw"):
+        raise RuntimeError("未找到 UFW，无法确认放行规则。")
+    if not run("ufw", "status").startswith("Status: active"):
+        raise RuntimeError("UFW 未启用，无法确认放行规则。")
+    return run("ufw", "show", "added").splitlines()
+
+
+def matches(lines, key):
+    # Protect unannotated and pre-existing rules, including generic allows.
+    port, proto = key.split("/")
+    return [line.strip() for line in lines if re.search(
+        rf"(?<![\d.]){port}(?:/{proto})?(?![\d/])", line.partition(" comment ")[0])]
+
+
+def owned(lines, key, tag):
+    return matches(lines, key) in ([f"ufw allow {key} comment '{tag}'"], [f"ufw allow {key} comment {tag}"])
+
+
+def allow_diff(before, after):
+    if before == after:
+        return
+    for key in sorted(set(before) | set(after)):
+        if before.get(key) == after.get(key):
+            continue
+        lines = ufw_state()
+        tag = after.get(key) or before[key]
+        if not re.fullmatch("[0-9]{1,5}/(tcp|udp)", key) or not re.fullmatch("OneVPN-[0-9a-f]{16}", tag):
+            raise RuntimeError("无法识别 UFW 归属记录。")
+        args = ("allow", key, "comment", tag)
+        if key in after:
+            if owned(lines, key, tag):
+                continue
+            if matches(lines, key):
+                raise RuntimeError("UFW 规则已变化，停止添加 " + key)
+            run("ufw", *args)
+            if not owned(ufw_state(), key, tag):
+                raise RuntimeError("无法核验新增 UFW 规则 " + key)
+        elif owned(lines, key, tag):
+            run("ufw", "--force", "delete", *args)
+            if owned(ufw_state(), key, tag):
+                raise RuntimeError("UFW 规则清理失败 " + key)
+        elif matches(lines, key):
+            print("保留外部修改的 UFW 规则", key)
+
+
+def plan(cfg, ports, add=False, preview=False):
+    old = load(LIVE)
+    result = {}
+    if cfg.get("hy2_hop"):
+        result["hop"] = {"port": cfg["ports"]["hy2"], "range": cfg["hy2_hop"],
+                         "tag": (old.get("hop") or {}).get("tag") or "OneVPN-" + secrets.token_hex(8)}
+    redirect(old.get("hop"), result.get("hop"), preview=True)
+    rules = old.get("ufw", {})
+    desired = {f"{port}/{net}" for net, port in ports}
+    keep = {k: v for k, v in rules.items() if k in desired}
+    if add or rules != keep:
+        lines = ufw_state()
+        if add:
+            for key in sorted(desired - keep.keys()):
+                if matches(lines, key):
+                    print("保留已有 UFW 规则，请自行核对", key)
+                else:
+                    keep[key] = "OneVPN-" + secrets.token_hex(8)
+        print("UFW 新增", ", ".join(sorted(keep.keys() - rules.keys())) or "无",
+              "，停用时核对并删除", ", ".join(sorted(rules.keys() - keep.keys())) or "无")
+    if keep:
+        result["ufw"] = keep
+    if preview:
+        return {}
+    return {name + ".json": json.dumps(value, sort_keys=True) for name, value in result.items()}
+
+
+def transition(old, new):
+    redirect(old.get("hop"), new.get("hop"))
+    allow_diff(old.get("ufw", {}), new.get("ufw", {}))
+
+
+def verify():
+    data = load(LIVE)
+    if data.get("hop") and not (nft_present() and nft_owned(data["hop"])):
+        raise RuntimeError("HY2 跳跃规则缺失或已修改，请运行安装器核对。")
+    if data.get("ufw"):
+        lines = ufw_state()
+        if any(not owned(lines, k, v) for k, v in data["ufw"].items()):
+            raise RuntimeError("UFW 受管规则不匹配，请核对 ufw show added。")
+
+
+if __name__ == "__main__":
+    # The dedicated oneshot owns no listener and runs only on opted-in systems.
+    redirect(None, load(LIVE).get("hop"))
+ONEVPN_EXPOSURE_END
 cat > "$src/onevpn.py" <<'ONEVPN_ONEVPN_END'
 #!/usr/bin/env python3
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
@@ -2747,6 +3067,7 @@ import tempfile
 import bbr
 import certs
 import deployment
+import exposure
 import kernel
 import performance
 import profiles as p
@@ -2755,9 +3076,9 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.1.1"
+VERSION = "v2.2.0"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -2774,11 +3095,14 @@ def parser():
     deploy.add_argument("--cert", help="自备 PEM 证书完整链的绝对路径，需同时传入 --key")
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
-    deploy.add_argument("--mode", choices=("lite", "full", "custom"),
-                        help="精简、完整或自定义。新装默认精简，升级回车保留当前协议")
+    deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
+                        help="新装推荐 7 个，lite 精简 4 个，full 全部 12 个。升级默认保留当前协议")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
-                        help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
+                        help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅和 HY2 优先 443")
+    hop = deploy.add_mutually_exclusive_group()
+    hop.add_argument("--hy2-hop", metavar="START-END", help="为 Mihomo 启用额外的 HY2 跳跃端口，需 nft 和云端放行")
+    hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
@@ -2800,6 +3124,11 @@ def parser():
     perf.add_argument("--plan", action="store_true", help="只读预览，不执行恢复。restore 可重试中断的恢复")
     diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
+    node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
+    node.add_argument("node", choices=p.NODES)
+    device = cmds.add_parser("device", help="独立设备订阅，不增开端口")
+    device.add_argument("operation", choices=("list", "add", "url", "rotate", "remove"))
+    device.add_argument("name", nargs="?")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
                       ("status", "查看运行状态"), ("check", "核验配置、监听端口、证书及订阅"),
                       ("renew", "检查证书，仅在变更后重启"), ("rotate-link", "只更换订阅 URL"),
@@ -2838,6 +3167,7 @@ def ask_address():
 
 def mode_summary(nodes):
     label = ("精简" if set(nodes) == set(p.LITE) else
+             "推荐" if set(nodes) == set(p.RECOMMENDED) else
              "完整" if set(nodes) == set(p.NODES) else "自定义")
     return f"{label}模式（{len(nodes)} 个节点）"
 
@@ -2858,23 +3188,23 @@ def ask_custom():
 
 def select_nodes(args, old):
     if args.only is not None:
-        if args.mode in ("lite", "full") or (args.mode == "custom" and args.only == "all"):
-            raise ValueError("请单独使用 --mode lite、--mode full 或 --only 协议列表。")
+        if args.mode in ("lite", "full", "recommended") or (args.mode == "custom" and args.only == "all"):
+            raise ValueError("请单独使用 --mode 或 --only 协议列表。")
         return list(p.NODES) if args.only == "all" else [n.strip() for n in args.only.split(",")]
     mode = args.mode
     interactive = not args.plan and sys.stdin.isatty()
     if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme):
-        choices = {"1": "lite", "2": "full", "3": "custom"}
+        choices = {"1": "lite", "2": "recommended", "3": "custom"}
         print("\n选择安装模式")
-        print("  1  精简" + ("" if old else "（默认）") + " " + "、".join(p.NODES[name][2] for name in p.LITE))
-        print(f"  2  完整   全部 {len(p.NODES)} 个节点")
-        print("  3  自定义 自选一个或多个协议")
+        print("  1  精简 " + "、".join(p.NODES[name][2] for name in p.LITE))
+        print("  2  推荐" + ("" if old else "（默认）") + " " + "、".join(p.NODES[name][2] for name in p.RECOMMENDED))
+        print(f"  3  自定义 从全部 {len(p.NODES)} 个协议中选择")
         if old:
             print("  4  保留当前协议（默认）  " + mode_summary(old["nodes"]) + "  " + "、".join(old["nodes"]))
             choices["4"] = None
         while True:
-            hint = "保留当前协议" if old else "使用精简模式"
-            answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "1")
+            hint = "保留当前协议" if old else "使用推荐模式"
+            answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
             if answer in choices:
                 mode = choices[answer]
                 break
@@ -2885,8 +3215,10 @@ def select_nodes(args, old):
         return ask_custom()
     if mode == "full":
         return list(p.NODES)
-    if mode == "lite" or not old:
+    if mode == "lite":
         return list(p.LITE)
+    if mode == "recommended" or not old:
+        return list(p.RECOMMENDED)
     return list(old["nodes"])
 
 
@@ -3062,6 +3394,12 @@ def check_params(args, old):
     cfg = copy.deepcopy(old or {"ports": p.PORTS})
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
+    if args.hy2_hop is not None:
+        if "hy2" not in cfg["nodes"]:
+            raise ValueError("端口跳跃需要启用 hy2。")
+        cfg["hy2_hop"] = exposure.parse_range(args.hy2_hop)
+    elif args.no_hy2_hop or "hy2" not in cfg["nodes"]:
+        cfg.pop("hy2_hop", None)
     for item in args.port:
         name, eq, port = item.partition("=")
         if name not in p.PORTS or not eq or not port.isdecimal():
@@ -3078,7 +3416,8 @@ def check_params(args, old):
     if args.acme:
         cfg.pop("cert", None)
         cfg.pop("key", None)
-    p.bindings(cfg, svc.pending_nodes(cfg, old, fixed_ports(args)))
+    fixed = fixed_ports(args)
+    p.bindings(cfg, svc.pending_nodes(cfg, old, fixed) | svc.random_nodes(cfg, old, fixed))
     if not args.plan or args.host:
         cfg["host"] = p.clean_host(args.host or cfg.get("host") or ask_address())
     if not args.plan and not cfg.get("cert"):
@@ -3098,6 +3437,8 @@ def show_ports(cfg):
     print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
+    if cfg.get("hy2_hop"):
+        print("额外放行 UDP 跳跃端口（云安全组）", "%d-%d" % tuple(cfg["hy2_hop"]))
     for (net, port), name in svc.ports_for(cfg).items():
         method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
         label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
@@ -3108,7 +3449,7 @@ def show_ports(cfg):
 def urls(cfg, cred, brief=False):
     base = p.subscription_base(cfg, cred["token"])
     if brief:
-        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「自动优选」。")
+        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「稳定优先」。")
         if (LIVE / "shadowrocket.yaml").is_file():
             print("小火箭请用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」并确认使用。")
         print(base + "clash.yaml")
@@ -3127,6 +3468,45 @@ def urls(cfg, cred, brief=False):
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
             print("原生客户端配置  " + str(LIVE / name))
+
+
+def device(args, cfg, cred):
+    devices = cred.setdefault("devices", {})
+    name = args.name
+    op = args.operation
+    if op == "list":
+        if name:
+            raise ValueError("device list 不接受设备名。")
+        print("设备", "、".join(sorted(devices)) or "无")
+        return
+    if not name or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", name):
+        raise ValueError("请指定 1–32 位英文字母、数字、下划线或短横线作为设备名。")
+    nodes = [n for n in cfg["nodes"] if n in p.DEVICE_NODES]
+    if op != "remove" and not nodes:
+        raise ValueError("当前协议不支持独立设备身份。请先启用推荐模式或 WireGuard 等协议。")
+    if op == "add":
+        if name in devices:
+            raise ValueError("设备名已存在。")
+        slots = set(range(3, 35)) - {v["slot"] for v in devices.values()}
+        if not slots:
+            raise ValueError("已达到 32 台额外设备的上限。")
+        devices[name] = p.new_device(min(slots))
+    elif name not in devices:
+        raise ValueError("设备不存在。")
+    elif op == "remove":
+        del devices[name]
+    elif op == "rotate":
+        devices[name] = p.new_device(devices[name]["slot"])
+    if op != "url":
+        pem = live_pem()
+        p.credentials(cfg["host"], BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
+        activate(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]))
+    if op == "remove":
+        print("已撤销设备链接和凭据", name)
+    else:
+        print("设备", name, "独立节点", "、".join(nodes))
+        print("私密订阅，请勿分享")
+        print(p.subscription_base(cfg, devices[name]["token"]) + "clash.yaml")
 
 
 def check_owned():
@@ -3199,6 +3579,10 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
              binaries=BIN, udp=None):
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
     try:
+        if not install:
+            for name in ("hop.json", "ufw.json"):
+                if (LIVE / name).exists():
+                    files[name] = (LIVE / name).read_text()
         for name, body in files.items():
             deployment.atomic(candidate / name, body)
         state = json.dumps({"settings": cfg, "credentials": cred}, indent=2)
@@ -3208,6 +3592,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             print("候选程序及配置校验通过，正在准备更新…", flush=True)
         log = deployment.prepare(candidate, install_files(binaries) if install else [], udp)
         deployment.publish(log)
+        if "network" in log:
+            exposure.transition(*log["network"])
         if udp:
             performance.apply(udp, log["udp_id"])
         deployment.switch_to(candidate)
@@ -3217,6 +3603,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         if install:
             print("正在自检本机端口和 HTTPS 订阅…", flush=True)
         svc.health(cfg, cred["token"], retired=retired)
+        if cred.get("devices"):
+            verify_devices(cfg, cred)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
             svc.ctl("restart", TIMER)
@@ -3236,21 +3624,25 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         bbr.enable()
 
 
-def firewall(ports):
-    if not shutil.which("ufw"):
-        raise RuntimeError("没有找到 UFW。请去掉 --ufw，并自行检查主机防火墙。")
-    status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
-    if "Status: active" not in status:
-        print("UFW 未启用，未添加规则。")
-        return
-    for net, port in sorted(ports):
-        subprocess.run(["ufw", "allow", f"{port}/{net}", "comment", "OneVPN"], check=True)
+def verify_devices(cfg, cred):
+    pem = live_pem()
+    config, proxies = p.server_and_clients(cfg, cred, pem["certificate"], pem["key"])
+    for _, token, docs in p.device_profiles(cfg, cred, pem["certificate"], pem["key"], config, proxies):
+        svc.verify_web(cfg, token, docs)
+
+
+def firewall(cfg, ports):
+    # Prepare intent only. Mutations happen under the deployment journal.
+    return exposure.plan(cfg, ports, add=True)
 
 
 def uninstall():
     kernel.check_uninstall()
     check_owned()
     managed_files()
+    exposure.transition(exposure.load(LIVE), {})
+    for name in ("hop.json", "ufw.json"):
+        (LIVE / name).unlink(missing_ok=True)
     performance.restore()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
@@ -3357,6 +3749,8 @@ def install_plan(args, previous, limited=False):
             raise ValueError(f"{decision.reason}，已停止安装或升级，保留原配置。")
     else:
         svc.preflight(cfg, previous, fixed_ports(args))
+        if args.plan:
+            exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
         if args.plan and not trial:
             if deployment.JOURNAL.exists():
                 print("软件更新尚未提交，须先恢复上次部署。")
@@ -3385,9 +3779,17 @@ def execute_command(args, resources):
     udp = {}
     if op == "install":
         cfg, interactive = install_plan(args, previous, limited)
+        if cred and cred.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
+            raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
         if args.plan:
             if not limited:
                 performance.notice()
+            if limited:
+                print(mode_summary(cfg["nodes"]))
+                print("随机端口须在目标服务器以 root 预览。订阅和 HY2 优先 443，保留证书验证端口。")
+                print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
+                print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else "优先 BBRv3，换核需要确认")
+                return
             show_ports(cfg)
             changes(args, previous, cfg)
             return
@@ -3404,25 +3806,26 @@ def execute_command(args, resources):
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
+        add = args.ufw
+        if not add and ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
+            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
+            if status.startswith("Status: active"):
+                prompt = "检测到 UFW，允许放行当前所需端口 " + svc.format_ports(ports) + "？[y/N] "
+                add = input(prompt).strip().lower() in ("y", "yes", "是")
+        network_docs = firewall(cfg, ports) if add else exposure.plan(cfg, ports)
         protected = set()
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
         binaries = Path(resources.enter_context(staging()))
         release.install_bins(binaries, args.cache, reuse=BIN)
-        if args.ufw:
-            firewall(ports)
-        elif ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
-            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
-            if "Status: active" in status:
-                prompt = "检测到 UFW，允许放行新增端口 " + svc.format_ports(ports - old_ports) + "？[y/N] "
-                if input(prompt).strip().lower() in ("y", "yes", "是"):
-                    firewall(ports - old_ports)
     elif not previous:
         raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
     else:
         cfg = previous
 
-    if op == "egress":
+    if op == "device":
+        device(args, cfg, cred)
+    elif op == "egress":
         if args.family is None:
             network_status()
             print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
@@ -3452,11 +3855,14 @@ def execute_command(args, resources):
         if op != "status":
             svc.validate(LIVE)
             svc.health(cfg, cred["token"])
+            exposure.verify()
+            if cred.get("devices"):
+                verify_devices(cfg, cred)
             if not svc.active(TIMER):
                 raise RuntimeError("证书定时器未运行，请检查 onevpn-renew.timer。")
             print("本机检查通过，包含配置、端口归属、TLS 证书、订阅内容与无效令牌。")
     else:
-        if op in ("rotate-all", "rotate-link"):
+        if op in ("rotate-all", "rotate-link", "rotate-node"):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
@@ -3464,7 +3870,12 @@ def execute_command(args, resources):
             if op == "install":
                 print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if op == "rotate-all":
+            devices = {name: p.new_device(item["slot"]) for name, item in cred.get("devices", {}).items()}
             cred = None
+        if op == "rotate-node":
+            if args.node not in cfg["nodes"]:
+                raise ValueError("该节点未启用。")
+            p.forget_node(cred, args.node)
         if op == "rotate-link":
             cred["token"] = secrets.token_urlsafe(32)
         if cred and previous["host"] != cfg["host"]:
@@ -3472,12 +3883,18 @@ def execute_command(args, resources):
             cred.pop("ovpn", None)
             if "ovpn" in cfg["nodes"]:
                 print("域名或 IP 变更，正在重新生成 OpenVPN 专用证书。")
-        elif (cred and op != "rotate-link" and "ovpn" in cfg["nodes"] and "ovpn" in cred
+        elif (cred and op not in ("rotate-link", "rotate-node") and "ovpn" in cfg["nodes"] and "ovpn" in cred
               and certs.ovpn_due(cred["ovpn"])):
             cred["ovpn"] = p.ovpn_identity(cfg["host"])
             print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
         cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
+        if op == "rotate-all" and devices:
+            cred["devices"] = devices
+            p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
+            print("设备链接也已更新。请运行 onevpn device url 设备名。")
         files = p.render(cfg, cred, cert, key)
+        if op == "install":
+            files.update(network_docs)
         if op == "renew" and all((LIVE / name).is_file() and
                                  (LIVE / name).read_text(encoding="utf-8") == body
                                  for name, body in files.items()):
@@ -3488,6 +3905,8 @@ def execute_command(args, resources):
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
+            if cfg.get("hy2_hop"):
+                print("另需放行 UDP %d-%d。固定端口兼容订阅仍可用。" % tuple(cfg["hy2_hop"]))
             if retired:
                 print("OneVPN 已不再使用  " + svc.format_ports(retired))
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
@@ -3504,7 +3923,8 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if (args.action in ("diagnose", "status") or (args.action == "performance" and (args.plan or args.operation == "status"))
+    if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
+            or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
         execute(args)
         return

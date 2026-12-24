@@ -72,8 +72,10 @@ def main(folder):
         if not cfg["rule-providers"]:
             del cfg["rule-providers"]
         cfg["rules"] = [*profiles.priority_rules(inline=not mobile), "MATCH,OneVPN"]
-        auto = cfg["proxy-groups"][-1]
-        auto.update(interval=1, url="http://192.0.2.1/generate_204")
+        manual, stable, fast = cfg["proxy-groups"]
+        for group in (stable, fast):
+            group.update(interval=1, url="http://192.0.2.1/generate_204")
+        auto = stable
         api, mixed = free_port(), free_port()
         while mixed == api:
             mixed = free_port()
@@ -111,7 +113,7 @@ def main(folder):
                             raise RuntimeError("Mihomo startup failed")
                         try:
                             expected = "Test " + target if mobile else target
-                            if (mobile or selected("OneVPN") == auto["name"]) and selected(auto["name"]) == expected:
+                            if selected("OneVPN") == auto["name"] and selected(auto["name"]) == expected:
                                 if routed("192.0.2.1", target) and routed("store.steampowered.com", target):
                                     print("Default and Steam routes selected", target, flush=True)
                                     return
@@ -120,6 +122,17 @@ def main(folder):
                         time.sleep(.3)
                     raise RuntimeError("Automatic routing did not switch to " + target)
 
+                wait("A")
+                servers[0].delay = None
+                wait("B")
+                servers[0].delay = .13
+                wait("A")
+                conn = http.client.HTTPConnection(IP, api, timeout=3)
+                conn.request("PUT", "/proxies/OneVPN", json.dumps({"name": fast["name"]}),
+                             {"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
+                assert conn.getresponse().status == 204
+                conn.close()
+                auto = fast
                 wait("B")
                 servers[1].delay = None
                 wait("A")

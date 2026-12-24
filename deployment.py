@@ -164,7 +164,11 @@ def prepare(candidate, files, udp):
             os.link(target, backup)
         sync(d)
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
-    for name in ("deployment.py", "performance.py"):
+    import exposure
+    network = [exposure.load(LIVE), exposure.load(candidate)]
+    if any(network):
+        log["network"] = network
+    for name in ("deployment.py", "performance.py", "exposure.py"):
         atomic(TX / name, Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sync(candidate)
     sync(DATA)
@@ -228,6 +232,9 @@ def rollback():
     if log["udp"]:
         import performance
         performance.undo(log["udp"], log.get("udp_id"))
+    if log.get("network"):
+        import exposure
+        exposure.transition(*reversed(log["network"]))
     switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:

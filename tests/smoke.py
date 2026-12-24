@@ -121,7 +121,8 @@ def main(root):
     os.chdir(root)
     used = set()
     ports = {"web": pick(used), **{k: pick(used, v[1]) for k, v in p.NODES.items()}}
-    settings = {"host": HOST, "nodes": list(p.LITE if "--lite" in sys.argv else p.NODES), "ports": ports}
+    chosen = p.LITE if "--lite" in sys.argv else p.RECOMMENDED if "--recommended" in sys.argv else p.NODES
+    settings = {"host": HOST, "nodes": list(chosen), "ports": ports}
     credentials = p.credentials(HOST, SB, OPENSSL, nodes=settings["nodes"])
     test_certificates(root, HOST)
     cert, key = Path("cert.pem").read_text(), Path("key.pem").read_text()

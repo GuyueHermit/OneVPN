@@ -1,8 +1,39 @@
 # OneVPN 测试说明
 
-## v2.1.1 候选版验证
+## v2.2.0 验收
 
-本轮已停止。下面包含已执行的组件检查与供复现的步骤。最终候选的 Ubuntu 实机或虚拟机安装、升级及完整发行验证尚未完成。请勿将本节作为已发布的声明。
+本版从 v2.1.0 升级，包含原计划在 v2.1.1 修复的两项可靠性问题。v2.1.1 没有单独发布。测试使用一次性 QEMU 虚拟机和本地服务，不需要生产订阅。
+
+| 平台 | 实际检查 |
+| --- | --- |
+| Ubuntu 22.04.5、24.04.5、26.04.1 LTS 和 26.10 | x86_64、WHPX。四套系统分别通过 158 项测试。各自从源码重新生成的安装包与发布包逐字节相同。使用真实 systemd、自备测试证书、离线校验包及自定义订阅端口，验证 v2.1.0 升级保留协议、凭据和端口。验证单栈冲突与无可用出口的终端交互 |
+| Ubuntu 26.04.1 | Linux 7.0.0-48-generic、Python 3.14.4。另验全新安装的 7 节点默认值、端口预览、独立设备的 5 条线路、UFW 规则、端口跳跃、失败回滚、卸载和再次新装。真实 UDP 调整覆盖 16 个强制中断点及跨重启恢复 |
+| Ubuntu 24.04.5 | 完整模式 12 个主节点和 9 个独立设备节点分别通过真实隧道请求，包括不同的 WireGuard 身份。另验开机恢复跳跃规则、切换模式、关闭跳跃与保留手工规则 |
+| Ubuntu 22.04.5 与 26.10 | 前者额外验证升级菜单、回车、预览和非交互的一致性。后者额外验证双栈 DNS 容错、服务替换故障和跨重启的联合恢复 |
+| Windows x86_64 | Python 3.9.25、3.14.8 各执行 158 项，157 项通过，跳过 1 项仅适用于 POSIX 的 SIGKILL 测试。另有 24 组命令全部通过，覆盖 Mihomo、FlClash 的 Concord 核心、分流、两种自动选线的故障切换、Shadowrocket YAML、分享链接、多客户端和本地 Pebble 证书流程 |
+
+在隔离虚拟机使用测试网卡和本机域名映射，外部 DNS 与公网不可用。部分 Ubuntu 云镜像启动时等待网络就绪，计时不用于评估实际云服务器。证书测试使用测试 CA。没有在 iOS、Android 真机或 arm64 上验证本版本，没有在主机上测试换核。端口跳跃测试验证本机转发和连接连续性，不能保证特定运营商或云安全组放行。未追加长时间性能实验，历史结果仅保留[汇总与图表](docs/performance-v2.1.1.md)。
+
+### 端口和设备隔离
+
+在下方准备好的可丢弃 Ubuntu 虚拟机中，以 root 运行。需要 iproute2、UFW、nftables 和 Mihomo。先确认测试机使用 TCP 22 管理，有本地控制台且没有其他防火墙策略。以下命令会启用测试机的防火墙并改变节点，仅用于 `onevpn.test` 测试实例。
+
+```bash
+ufw allow 22/tcp comment lab-ssh
+ufw allow 443/tcp comment lab-manual
+ufw --force enable
+bash OneVPN.sh --mode recommended --cache /root/cache --egress ipv4 --no-bbr --ufw --hy2-hop 23000-23007
+onevpn device add laptop >/dev/null
+onevpn device add phone >/dev/null
+python3 -B tests/network_vm.py --disposable-qemu
+python3 -B tests/network_vm.py --disposable-qemu rollback
+python3 -B tests/network_vm.py --disposable-qemu devices
+onevpn check
+```
+
+把 `recommended` 换成 `full` 可复验完整模式。客户端运行在无默认路由的命名空间中，使用真实导出的两套订阅，目标是本地 HTTP 服务。主订阅核对默认的 30 秒跳跃间隔，测试设备移除固定端口并把间隔缩短到 5 秒，同一条连接每秒发一次请求，持续 12 秒。回滚用例在防火墙规则已变化后触发失败，核对旧服务与 UFW、nftables 内容。设备用例轮换手机后验证旧链接返回 404、笔记本的配置保持一致，随后单独轮换 SS，撤销两个临时设备。
+
+### 修复基线
 
 基线为 v2.1.0 的 `853eb097a778649f98f21bda9b1d9f9b49df5d3b`。修改前 114 项单元测试全部通过，另行复现了两个缺陷。原脚本在严格单栈与网卡能力相反时回车返回 `dual`。旧调整只写入原始参数后中断时，后续操作无法确认记录归属。
 
@@ -33,7 +64,7 @@
 
 ### 复现实验
 
-按下方[隔离机说明](#隔离机复现)准备一次性 Debian 客户机，以 v2.1.0 安装 `onevpn.test` 完整模式。只在该客户机进入本版源码目录，使用 root 执行。下列操作包括中断服务、修改内核参数和卸载测试实例。
+按下方[隔离机说明](#隔离机复现)准备一次性 Ubuntu 或 Debian 客户机，以 v2.1.0 安装 `onevpn.test` 完整模式。只在该客户机进入本版源码目录，使用 root 执行。下列操作包括中断服务、修改内核参数和卸载测试实例。
 
 ```bash
 python3 -B -m unittest discover -s tests -v
@@ -75,7 +106,7 @@ python3 -B tests/deployment_vm.py --disposable-qemu
 
 程序和校验戳、Python 模块、CLI、受管 unit、当前配置目录及本次申请的 UDP 调整共同提交。安装器在替换前用候选程序校验配置，在各目标文件系统准备私有备份和临时文件，用同一把锁和持久化记录控制逐文件原子替换。服务、端口归属、TLS、订阅正文、无效令牌、定时器和启用状态通过后才删除未提交记录。回滚用恢复后的程序重新加载、启动并自检。平时只保留当前配置，凭据撤销后没有可供下一次普通更新回滚的旧身份。续期只切换配置。待确认的内核试启动阻止软件升级。
 
-恢复服务只在事务期间启用，等待安装锁，进程中断后或下次启动时检查待恢复记录。系统依赖包、已签发证书、ACME 账户、UFW 和云安全组及独立的内核事务均在范围外。普通升级失败不换核，不重启主机。
+v2.1.0 的恢复服务只在事务期间启用，等待安装锁，进程中断后或下次启动时检查待恢复记录。系统依赖包、已签发证书、ACME 账户、UFW 和云安全组及独立的内核事务均在范围外。v2.2.0 额外纳入本次安装管理的 UFW 与 HY2 转发规则。普通升级失败不换核，不重启主机。
 
 若提示联合回滚失败，保留 `/var/lib/onevpn/.transaction`、`set-*` 及各目录里的 `.onevpn-swap-*`。先核对空间、服务、占用端口和外部文件变动。排除故障后可按以下顺序重试。不要公开配置、私钥或原始错误日志。
 
@@ -90,7 +121,7 @@ sudo onevpn check
 
 ### 隔离机复现
 
-仅在可丢弃的 QEMU Debian 虚拟机中运行以下测试。准备 `onevpn.test` 的临时证书和私钥，加入虚拟机信任库并将该名称解析到环回。准备 `/root/cache` 中对应架构的三个校验包。启用测试用的双栈虚拟出口，禁止外网。通过 v2.0.1 的 `OneVPN.sh --mode full --port web=7443 --host onevpn.test --cert /root/lab.crt --key /root/lab.key --cache /root/cache --bbr system` 安装。切到本版源码目录，重新运行安装包后执行下列命令。故障测试会替换虚拟机内受管文件并轮换测试凭据。
+仅在可丢弃的 QEMU Debian 或 Ubuntu 虚拟机中运行以下测试。准备 `onevpn.test` 的临时证书和私钥，加入虚拟机信任库并将该名称解析到环回。准备 `/root/cache` 中对应架构的三个校验包。启用测试用的双栈虚拟出口，禁止外网。通过 v2.0.1 的 `OneVPN.sh --mode full --port web=7443 --host onevpn.test --cert /root/lab.crt --key /root/lab.key --cache /root/cache --bbr system` 安装。切到本版源码目录，重新运行安装包后执行下列命令。故障测试会替换虚拟机内受管文件并轮换测试凭据。
 
 ```bash
 sudo bash OneVPN.sh --cache /root/cache --no-bbr

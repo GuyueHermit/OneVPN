@@ -164,6 +164,7 @@ class Tests(unittest.TestCase):
         stack.enter_context(patch.object(onevpn.kernel, "offer"))
         stack.enter_context(patch.object(onevpn, "staging", return_value=contextlib.nullcontext("candidate")))
         stack.enter_context(patch.object(onevpn, "LIVE", Path(stack.enter_context(tempfile.TemporaryDirectory()))))
+        stack.enter_context(patch.object(onevpn.exposure, "LIVE", onevpn.LIVE))
         stack.enter_context(patch.object(onevpn.kernel, "read_state", return_value={}))
         stack.enter_context(patch.object(bbr, "current", return_value="cubic"))
         self.cfg = config("--mode", "full")
@@ -300,9 +301,9 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config("--only", nodes)
 
-    def test_lite_default_filters_every_output(self):
-        cfg = config()
-        self.assertEqual(cfg, config("--mode", "lite"))
+    def test_lite_filters_every_output(self):
+        cfg = config("--mode", "lite")
+        self.assertEqual(cfg, config("--only", "hy2,reality,snell,ss"))
         self.assertEqual(cfg["nodes"], ["hy2", "reality", "snell", "ss"])
         self.assertEqual(services.port_summary(cfg), "TCP 80,443,8388,8443,13443  UDP 443,8388")
         with patch.object(profiles, "keypair", side_effect=example_keys) as generate, \
@@ -348,7 +349,7 @@ class Tests(unittest.TestCase):
                     config(*opts)
         with patch.object(sys.stdin, "isatty", return_value=True), \
              patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
-            self.assertEqual(config()["nodes"], list(profiles.LITE))
+            self.assertEqual(config()["nodes"], list(profiles.RECOMMENDED))
             args = onevpn.parser().parse_args(["install", "--plan", "--mode", "full"])
             self.assertEqual(onevpn.check_params(args, None)["nodes"], list(profiles.NODES))
 
@@ -373,7 +374,7 @@ class Tests(unittest.TestCase):
 
     def test_mode_menu_and_invalid_choices(self):
         args = onevpn.parser().parse_args(["install"])
-        for replies, expected in [(["1"], list(profiles.LITE)), (["invalid", "2"], list(profiles.NODES)),
+        for replies, expected in [(["1"], list(profiles.LITE)), (["invalid", "2"], list(profiles.RECOMMENDED)),
                                   (["3", "", "0 99", "1,1", "1，2 4"], ["hy2", "reality", "ss"]),
                                   (["3", "3,9"], ["trojan", "snell"]),
                                   (["3", "12"], ["ovpn"])]:
@@ -394,7 +395,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(cfg, old)
             self.assertIn("回车保留当前协议", ask.call_args.args[0])
             self.assertIn("Snell v6", out.getvalue())
-            self.assertNotIn("Trojan TLS", out.getvalue())
+            self.assertIn("Trojan TLS", out.getvalue().split("2  推荐")[1])
+            self.assertNotIn("Trojan TLS", out.getvalue().split("2  推荐")[0])
             self.assertIn("保留当前协议", out.getvalue())
 
     def test_legacy_lite_upgrade_replaces_only_trojan(self):
@@ -469,12 +471,13 @@ class Tests(unittest.TestCase):
              patch.object(services, "bindable", return_value=True), contextlib.redirect_stdout(io.StringIO()):
             services.preflight(cfg, old)
         self.assertEqual(cfg["ports"]["ss"], 13443)
-        self.assertEqual(cfg["ports"]["snell"], 20000)
+        self.assertIn(cfg["ports"]["snell"], range(10000, 30000))
+        self.assertNotIn(cfg["ports"]["snell"], (13443, cfg["ports"]["reality"]))
         self.assertEqual(profiles.bindings(cfg)["tcp", 13443], "ss")
         self.assertEqual(old["nodes"], ["ss"])
 
     def test_health_checks_retired_ports_by_owner(self):
-        cfg = config()
+        cfg = config("--mode", "lite")
         table = {k: {v} for k, v in profiles.bindings(cfg).items()}
         table["udp", 8443] = {"other"}
         with tempfile.TemporaryDirectory() as temp, patch.object(services, "verify_web"), \
@@ -487,19 +490,27 @@ class Tests(unittest.TestCase):
                 services.health(cfg, "test", Path(temp), -1, {("udp", 8443)})
 
     def test_ufw_only_receives_active_ports(self):
-        cfg = config()
+        cfg = config("--mode", "lite")
         args = onevpn.parser().parse_args(["install", "--mode", "lite", "--ufw"])
         with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
              patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
              patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \
-             patch.object(onevpn, "activate"), patch.object(shutil, "which", return_value="ufw"), \
+             patch.object(onevpn, "activate") as activated, \
+             patch.object(onevpn.exposure, "ufw_state", return_value=[]), \
              patch.object(onevpn, "network_status", return_value={"ipv4": True, "ipv6": True}), \
-             patch.object(subprocess, "check_output", return_value="Status: active\n"), \
-             patch.object(subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+             patch.object(onevpn.exposure, "run") as run, contextlib.redirect_stdout(io.StringIO()):
             onevpn.execute(args)
-        expected = [["ufw", "allow", f"{port}/{net}", "comment", "OneVPN"]
-                    for net, port in sorted(profiles.bindings(cfg))]
-        self.assertEqual([call.args[0] for call in run.call_args_list], expected)
+            run.assert_not_called()
+        rules = json.loads(activated.call_args.args[2]["ufw.json"])
+        self.assertEqual(set(rules), {f"{port}/{net}" for net, port in profiles.bindings(cfg)})
+        lines, calls = [], []
+        def execute(*args):
+            calls.append(args)
+            lines.append(" ".join(args))
+        with patch.object(onevpn.exposure, "ufw_state", return_value=lines), \
+             patch.object(onevpn.exposure, "run", side_effect=execute):
+            onevpn.exposure.allow_diff({}, rules)
+        self.assertEqual(calls, [("ufw", "allow", key, "comment", rules[key]) for key in sorted(rules)])
 
     def test_rotate_all_drops_dormant_identities(self):
         cfg = config("--only", "ss")
@@ -515,9 +526,12 @@ class Tests(unittest.TestCase):
 
     def test_unique_ports_per_transport(self):
         self.assertEqual(len(services.ports_for(self.cfg)), 15)
-        for item in ("web=8388", "hy2=8443", "web=80", "wg=0", "ss=65536", "bogus=101"):
+        for item in ("web=80", "wg=0", "ss=65536", "bogus=101"):
             with self.assertRaises(ValueError):
                 config("--mode", "full", "--port", item)
+        for a, b in (("web=8388", "ss=8388"), ("hy2=8443", "tuic=8443")):
+            with self.assertRaises(ValueError):
+                config("--mode", "full", "--port", a, "--port", b)
         self.assertEqual(443, config("--port", "hy2=443")["ports"]["hy2"])
 
     def allocate(self, busy, cfg=None, own=(), fixed=(), blocked=()):
@@ -525,9 +539,10 @@ class Tests(unittest.TestCase):
         with patch.object(services, "proc_ports", return_value=busy), \
              patch.object(services, "service_sockets", return_value=set(own)), \
              patch.object(services, "reserved_ports", return_value={20000}), \
+             patch.object(services, "port_order", return_value=range(20000, 30000)), \
              patch.object(services, "bindable", side_effect=lambda net, port: (net, port) not in blocked), \
              contextlib.redirect_stdout(io.StringIO()):
-            services.preflight(cfg, cfg if own else None, fixed)
+            services.preflight(cfg, cfg, fixed)
         return cfg
 
     def test_free_ports_and_subscription(self):
@@ -584,10 +599,15 @@ class Tests(unittest.TestCase):
             onevpn.execute(args)
         enable.assert_not_called()
         self.assertIn("BBR", log.getvalue())
-        self.assertIn("HTTP-01", log.getvalue())
-        self.assertIn("精简模式（4 个节点）", log.getvalue())
-        self.assertIn("13443/tcp", log.getvalue())
-        self.assertNotIn("9443/tcp", log.getvalue())
+        if "权限受限" in log.getvalue():
+            self.assertIn("随机端口", log.getvalue())
+            self.assertIn("Snell v6", log.getvalue())
+            self.assertIn("Trojan TLS", log.getvalue())
+        else:
+            self.assertIn("HTTP-01", log.getvalue())
+            self.assertIn("13443/tcp", log.getvalue())
+            self.assertIn("9443/tcp", log.getvalue())
+        self.assertIn("推荐模式（7 个节点）", log.getvalue())
         self.assertNotIn("1194/udp", log.getvalue())
         install.assert_not_called()
         obtain.assert_not_called()
@@ -640,8 +660,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(wg["preshared-key"], self.cred["wg_psk"])
         self.assertEqual(wg["ip"], profiles.WG_V4 + "/32")
         self.assertEqual(wg["ipv6"], profiles.WG_V6 + "/128")
-        auto, = data["proxy-groups"]
-        self.assertEqual((auto["name"], auto["type"], auto["interval"]), ("OneVPN", "url-test", 60))
+        manual, stable, auto = data["proxy-groups"]
+        self.assertEqual((manual["name"], manual["type"]), ("OneVPN", "select"))
+        self.assertEqual(manual["proxies"][:2], [stable["name"], auto["name"]])
+        self.assertEqual((stable["type"], auto["type"], auto["interval"]), ("fallback", "url-test", 60))
         self.assertEqual(set(auto["proxies"]), {node["name"] for node in nodes if node["udp"]})
         self.assertEqual(data["rules"][-3:], ["RULE-SET,onevpn-geosite-cn,DIRECT", "GEOIP,CN,DIRECT",
                                              "MATCH,OneVPN"])
@@ -658,7 +680,8 @@ class Tests(unittest.TestCase):
                 profile = yaml.safe_load(docs["shadowrocket.yaml"])
                 node, = profile["proxies"]
                 self.assertEqual(node["port"], 28888)
-                self.assertEqual(profile["proxy-groups"][0]["proxies"], [node["name"]])
+                for group in profile["proxy-groups"][1:]:
+                    self.assertEqual(group["proxies"], [node["name"]])
         only = profiles.render(config("--only", "ovpn"), self.cred, "crt", "key")
         self.assertNotIn("shadowrocket.yaml", only)
         self.assertNotIn("shadowrocket://", only["web.json"])
@@ -707,8 +730,10 @@ class Tests(unittest.TestCase):
     def test_default_auto_selection_and_tcp_only(self):
         for name in ("clash.yaml", "compat.yaml"):
             cfg = yaml.safe_load(self.files[name])
-            manual, auto = cfg["proxy-groups"]
-            self.assertEqual(auto["name"], manual["proxies"][0])
+            manual, stable, auto = cfg["proxy-groups"]
+            self.assertEqual([stable["name"], auto["name"]], manual["proxies"][:2])
+            self.assertEqual(stable["type"], "fallback")
+            self.assertEqual(set(stable["proxies"]), set(auto["proxies"]))
             self.assertEqual(auto["type"], "url-test")
             self.assertEqual(set(auto["proxies"]), {n["name"] for n in cfg["proxies"] if n["udp"]})
             self.assertNotIn("DIRECT", auto["proxies"])
@@ -855,7 +880,7 @@ class Tests(unittest.TestCase):
             settings = onevpn.check_params(args, None)
         self.assertEqual(ask.call_count, 3)
         self.assertEqual(settings["host"], "1.1.1.1")
-        self.assertEqual(settings["nodes"], ["hy2", "reality", "snell", "ss"])
+        self.assertEqual(settings["nodes"], ["reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss"])
         self.assertNotIn("保留当前协议", out.getvalue())
         self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
         self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))
@@ -1021,6 +1046,9 @@ class Tests(unittest.TestCase):
                             "/CN=near-expiry", "-keyout", "key.pem", "-out", "cert.pem"],
                            check=True, capture_output=True, cwd=tmp)
             identity["client.crt"] = (Path(tmp) / "cert.pem").read_text(encoding="ascii")
+            # Avoid the exact 86400-second boundary. OpenSSL 4 treats equality
+            # as still valid, while older versions can report due immediately.
+            time.sleep(1.1)
             self.assertTrue(certs.ovpn_due(identity, openssl))
             identity["client.crt"] = "invalid"
             with self.assertRaises(subprocess.CalledProcessError):

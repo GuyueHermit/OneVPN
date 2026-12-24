@@ -24,6 +24,7 @@ class Journal(unittest.TestCase):
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (self.root/"fixture").touch()
         stack.enter_context(simulated(self.root))
+        stack.enter_context(patch.object(onevpn.exposure, "LIVE", self.root / "current"))
         self.out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.original = dict(rmem_max=196608, wmem_max=212992)
         for k, v in pf.knobs().items():

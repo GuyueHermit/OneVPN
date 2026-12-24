@@ -22,6 +22,7 @@ import tempfile
 import bbr
 import certs
 import deployment
+import exposure
 import kernel
 import performance
 import profiles as p
@@ -30,9 +31,9 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.1.1"
+VERSION = "v2.2.0"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -49,11 +50,14 @@ def parser():
     deploy.add_argument("--cert", help="自备 PEM 证书完整链的绝对路径，需同时传入 --key")
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
-    deploy.add_argument("--mode", choices=("lite", "full", "custom"),
-                        help="精简、完整或自定义。新装默认精简，升级回车保留当前协议")
+    deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
+                        help="新装推荐 7 个，lite 精简 4 个，full 全部 12 个。升级默认保留当前协议")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
-                        help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
+                        help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅和 HY2 优先 443")
+    hop = deploy.add_mutually_exclusive_group()
+    hop.add_argument("--hy2-hop", metavar="START-END", help="为 Mihomo 启用额外的 HY2 跳跃端口，需 nft 和云端放行")
+    hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
@@ -75,6 +79,11 @@ def parser():
     perf.add_argument("--plan", action="store_true", help="只读预览，不执行恢复。restore 可重试中断的恢复")
     diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
+    node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
+    node.add_argument("node", choices=p.NODES)
+    device = cmds.add_parser("device", help="独立设备订阅，不增开端口")
+    device.add_argument("operation", choices=("list", "add", "url", "rotate", "remove"))
+    device.add_argument("name", nargs="?")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
                       ("status", "查看运行状态"), ("check", "核验配置、监听端口、证书及订阅"),
                       ("renew", "检查证书，仅在变更后重启"), ("rotate-link", "只更换订阅 URL"),
@@ -113,6 +122,7 @@ def ask_address():
 
 def mode_summary(nodes):
     label = ("精简" if set(nodes) == set(p.LITE) else
+             "推荐" if set(nodes) == set(p.RECOMMENDED) else
              "完整" if set(nodes) == set(p.NODES) else "自定义")
     return f"{label}模式（{len(nodes)} 个节点）"
 
@@ -133,23 +143,23 @@ def ask_custom():
 
 def select_nodes(args, old):
     if args.only is not None:
-        if args.mode in ("lite", "full") or (args.mode == "custom" and args.only == "all"):
-            raise ValueError("请单独使用 --mode lite、--mode full 或 --only 协议列表。")
+        if args.mode in ("lite", "full", "recommended") or (args.mode == "custom" and args.only == "all"):
+            raise ValueError("请单独使用 --mode 或 --only 协议列表。")
         return list(p.NODES) if args.only == "all" else [n.strip() for n in args.only.split(",")]
     mode = args.mode
     interactive = not args.plan and sys.stdin.isatty()
     if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme):
-        choices = {"1": "lite", "2": "full", "3": "custom"}
+        choices = {"1": "lite", "2": "recommended", "3": "custom"}
         print("\n选择安装模式")
-        print("  1  精简" + ("" if old else "（默认）") + " " + "、".join(p.NODES[name][2] for name in p.LITE))
-        print(f"  2  完整   全部 {len(p.NODES)} 个节点")
-        print("  3  自定义 自选一个或多个协议")
+        print("  1  精简 " + "、".join(p.NODES[name][2] for name in p.LITE))
+        print("  2  推荐" + ("" if old else "（默认）") + " " + "、".join(p.NODES[name][2] for name in p.RECOMMENDED))
+        print(f"  3  自定义 从全部 {len(p.NODES)} 个协议中选择")
         if old:
             print("  4  保留当前协议（默认）  " + mode_summary(old["nodes"]) + "  " + "、".join(old["nodes"]))
             choices["4"] = None
         while True:
-            hint = "保留当前协议" if old else "使用精简模式"
-            answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "1")
+            hint = "保留当前协议" if old else "使用推荐模式"
+            answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
             if answer in choices:
                 mode = choices[answer]
                 break
@@ -160,8 +170,10 @@ def select_nodes(args, old):
         return ask_custom()
     if mode == "full":
         return list(p.NODES)
-    if mode == "lite" or not old:
+    if mode == "lite":
         return list(p.LITE)
+    if mode == "recommended" or not old:
+        return list(p.RECOMMENDED)
     return list(old["nodes"])
 
 
@@ -337,6 +349,12 @@ def check_params(args, old):
     cfg = copy.deepcopy(old or {"ports": p.PORTS})
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
+    if args.hy2_hop is not None:
+        if "hy2" not in cfg["nodes"]:
+            raise ValueError("端口跳跃需要启用 hy2。")
+        cfg["hy2_hop"] = exposure.parse_range(args.hy2_hop)
+    elif args.no_hy2_hop or "hy2" not in cfg["nodes"]:
+        cfg.pop("hy2_hop", None)
     for item in args.port:
         name, eq, port = item.partition("=")
         if name not in p.PORTS or not eq or not port.isdecimal():
@@ -353,7 +371,8 @@ def check_params(args, old):
     if args.acme:
         cfg.pop("cert", None)
         cfg.pop("key", None)
-    p.bindings(cfg, svc.pending_nodes(cfg, old, fixed_ports(args)))
+    fixed = fixed_ports(args)
+    p.bindings(cfg, svc.pending_nodes(cfg, old, fixed) | svc.random_nodes(cfg, old, fixed))
     if not args.plan or args.host:
         cfg["host"] = p.clean_host(args.host or cfg.get("host") or ask_address())
     if not args.plan and not cfg.get("cert"):
@@ -373,6 +392,8 @@ def show_ports(cfg):
     print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
+    if cfg.get("hy2_hop"):
+        print("额外放行 UDP 跳跃端口（云安全组）", "%d-%d" % tuple(cfg["hy2_hop"]))
     for (net, port), name in svc.ports_for(cfg).items():
         method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
         label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
@@ -383,7 +404,7 @@ def show_ports(cfg):
 def urls(cfg, cred, brief=False):
     base = p.subscription_base(cfg, cred["token"])
     if brief:
-        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「自动优选」。")
+        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「稳定优先」。")
         if (LIVE / "shadowrocket.yaml").is_file():
             print("小火箭请用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」并确认使用。")
         print(base + "clash.yaml")
@@ -402,6 +423,45 @@ def urls(cfg, cred, brief=False):
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
             print("原生客户端配置  " + str(LIVE / name))
+
+
+def device(args, cfg, cred):
+    devices = cred.setdefault("devices", {})
+    name = args.name
+    op = args.operation
+    if op == "list":
+        if name:
+            raise ValueError("device list 不接受设备名。")
+        print("设备", "、".join(sorted(devices)) or "无")
+        return
+    if not name or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", name):
+        raise ValueError("请指定 1–32 位英文字母、数字、下划线或短横线作为设备名。")
+    nodes = [n for n in cfg["nodes"] if n in p.DEVICE_NODES]
+    if op != "remove" and not nodes:
+        raise ValueError("当前协议不支持独立设备身份。请先启用推荐模式或 WireGuard 等协议。")
+    if op == "add":
+        if name in devices:
+            raise ValueError("设备名已存在。")
+        slots = set(range(3, 35)) - {v["slot"] for v in devices.values()}
+        if not slots:
+            raise ValueError("已达到 32 台额外设备的上限。")
+        devices[name] = p.new_device(min(slots))
+    elif name not in devices:
+        raise ValueError("设备不存在。")
+    elif op == "remove":
+        del devices[name]
+    elif op == "rotate":
+        devices[name] = p.new_device(devices[name]["slot"])
+    if op != "url":
+        pem = live_pem()
+        p.credentials(cfg["host"], BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
+        activate(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]))
+    if op == "remove":
+        print("已撤销设备链接和凭据", name)
+    else:
+        print("设备", name, "独立节点", "、".join(nodes))
+        print("私密订阅，请勿分享")
+        print(p.subscription_base(cfg, devices[name]["token"]) + "clash.yaml")
 
 
 def check_owned():
@@ -474,6 +534,10 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
              binaries=BIN, udp=None):
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
     try:
+        if not install:
+            for name in ("hop.json", "ufw.json"):
+                if (LIVE / name).exists():
+                    files[name] = (LIVE / name).read_text()
         for name, body in files.items():
             deployment.atomic(candidate / name, body)
         state = json.dumps({"settings": cfg, "credentials": cred}, indent=2)
@@ -483,6 +547,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             print("候选程序及配置校验通过，正在准备更新…", flush=True)
         log = deployment.prepare(candidate, install_files(binaries) if install else [], udp)
         deployment.publish(log)
+        if "network" in log:
+            exposure.transition(*log["network"])
         if udp:
             performance.apply(udp, log["udp_id"])
         deployment.switch_to(candidate)
@@ -492,6 +558,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         if install:
             print("正在自检本机端口和 HTTPS 订阅…", flush=True)
         svc.health(cfg, cred["token"], retired=retired)
+        if cred.get("devices"):
+            verify_devices(cfg, cred)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
             svc.ctl("restart", TIMER)
@@ -511,21 +579,25 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         bbr.enable()
 
 
-def firewall(ports):
-    if not shutil.which("ufw"):
-        raise RuntimeError("没有找到 UFW。请去掉 --ufw，并自行检查主机防火墙。")
-    status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
-    if "Status: active" not in status:
-        print("UFW 未启用，未添加规则。")
-        return
-    for net, port in sorted(ports):
-        subprocess.run(["ufw", "allow", f"{port}/{net}", "comment", "OneVPN"], check=True)
+def verify_devices(cfg, cred):
+    pem = live_pem()
+    config, proxies = p.server_and_clients(cfg, cred, pem["certificate"], pem["key"])
+    for _, token, docs in p.device_profiles(cfg, cred, pem["certificate"], pem["key"], config, proxies):
+        svc.verify_web(cfg, token, docs)
+
+
+def firewall(cfg, ports):
+    # Prepare intent only. Mutations happen under the deployment journal.
+    return exposure.plan(cfg, ports, add=True)
 
 
 def uninstall():
     kernel.check_uninstall()
     check_owned()
     managed_files()
+    exposure.transition(exposure.load(LIVE), {})
+    for name in ("hop.json", "ufw.json"):
+        (LIVE / name).unlink(missing_ok=True)
     performance.restore()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
@@ -632,6 +704,8 @@ def install_plan(args, previous, limited=False):
             raise ValueError(f"{decision.reason}，已停止安装或升级，保留原配置。")
     else:
         svc.preflight(cfg, previous, fixed_ports(args))
+        if args.plan:
+            exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
         if args.plan and not trial:
             if deployment.JOURNAL.exists():
                 print("软件更新尚未提交，须先恢复上次部署。")
@@ -660,9 +734,17 @@ def execute_command(args, resources):
     udp = {}
     if op == "install":
         cfg, interactive = install_plan(args, previous, limited)
+        if cred and cred.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
+            raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
         if args.plan:
             if not limited:
                 performance.notice()
+            if limited:
+                print(mode_summary(cfg["nodes"]))
+                print("随机端口须在目标服务器以 root 预览。订阅和 HY2 优先 443，保留证书验证端口。")
+                print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
+                print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else "优先 BBRv3，换核需要确认")
+                return
             show_ports(cfg)
             changes(args, previous, cfg)
             return
@@ -679,25 +761,26 @@ def execute_command(args, resources):
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
+        add = args.ufw
+        if not add and ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
+            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
+            if status.startswith("Status: active"):
+                prompt = "检测到 UFW，允许放行当前所需端口 " + svc.format_ports(ports) + "？[y/N] "
+                add = input(prompt).strip().lower() in ("y", "yes", "是")
+        network_docs = firewall(cfg, ports) if add else exposure.plan(cfg, ports)
         protected = set()
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
         binaries = Path(resources.enter_context(staging()))
         release.install_bins(binaries, args.cache, reuse=BIN)
-        if args.ufw:
-            firewall(ports)
-        elif ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
-            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
-            if "Status: active" in status:
-                prompt = "检测到 UFW，允许放行新增端口 " + svc.format_ports(ports - old_ports) + "？[y/N] "
-                if input(prompt).strip().lower() in ("y", "yes", "是"):
-                    firewall(ports - old_ports)
     elif not previous:
         raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
     else:
         cfg = previous
 
-    if op == "egress":
+    if op == "device":
+        device(args, cfg, cred)
+    elif op == "egress":
         if args.family is None:
             network_status()
             print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
@@ -727,11 +810,14 @@ def execute_command(args, resources):
         if op != "status":
             svc.validate(LIVE)
             svc.health(cfg, cred["token"])
+            exposure.verify()
+            if cred.get("devices"):
+                verify_devices(cfg, cred)
             if not svc.active(TIMER):
                 raise RuntimeError("证书定时器未运行，请检查 onevpn-renew.timer。")
             print("本机检查通过，包含配置、端口归属、TLS 证书、订阅内容与无效令牌。")
     else:
-        if op in ("rotate-all", "rotate-link"):
+        if op in ("rotate-all", "rotate-link", "rotate-node"):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
@@ -739,7 +825,12 @@ def execute_command(args, resources):
             if op == "install":
                 print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if op == "rotate-all":
+            devices = {name: p.new_device(item["slot"]) for name, item in cred.get("devices", {}).items()}
             cred = None
+        if op == "rotate-node":
+            if args.node not in cfg["nodes"]:
+                raise ValueError("该节点未启用。")
+            p.forget_node(cred, args.node)
         if op == "rotate-link":
             cred["token"] = secrets.token_urlsafe(32)
         if cred and previous["host"] != cfg["host"]:
@@ -747,12 +838,18 @@ def execute_command(args, resources):
             cred.pop("ovpn", None)
             if "ovpn" in cfg["nodes"]:
                 print("域名或 IP 变更，正在重新生成 OpenVPN 专用证书。")
-        elif (cred and op != "rotate-link" and "ovpn" in cfg["nodes"] and "ovpn" in cred
+        elif (cred and op not in ("rotate-link", "rotate-node") and "ovpn" in cfg["nodes"] and "ovpn" in cred
               and certs.ovpn_due(cred["ovpn"])):
             cred["ovpn"] = p.ovpn_identity(cfg["host"])
             print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
         cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
+        if op == "rotate-all" and devices:
+            cred["devices"] = devices
+            p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
+            print("设备链接也已更新。请运行 onevpn device url 设备名。")
         files = p.render(cfg, cred, cert, key)
+        if op == "install":
+            files.update(network_docs)
         if op == "renew" and all((LIVE / name).is_file() and
                                  (LIVE / name).read_text(encoding="utf-8") == body
                                  for name, body in files.items()):
@@ -763,6 +860,8 @@ def execute_command(args, resources):
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
+            if cfg.get("hy2_hop"):
+                print("另需放行 UDP %d-%d。固定端口兼容订阅仍可用。" % tuple(cfg["hy2_hop"]))
             if retired:
                 print("OneVPN 已不再使用  " + svc.format_ports(retired))
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
@@ -779,7 +878,8 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if (args.action in ("diagnose", "status") or (args.action == "performance" and (args.plan or args.operation == "status"))
+    if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
+            or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
         execute(args)
         return

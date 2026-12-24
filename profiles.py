@@ -29,6 +29,10 @@ NODES = {
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("hy2", "reality", "snell", "ss")
+RECOMMENDED = ("reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss")
+# Keep the original PSKs and OpenVPN identity private. Device subscriptions
+# require independent authentication without breaking legacy clients or adding ports.
+DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
 COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
@@ -219,7 +223,31 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
             cred["wg_psk"] = random_key()
         elif name == "ovpn" and name not in cred:
             cred["ovpn"] = ovpn_identity(host, openssl)
+    for item in cred.get("devices", {}).values():
+        # Server keys are shared by reference only during rendering.
+        for k in ("reality", "short_id", "wg_server"):
+            if k in cred:
+                item[k] = cred[k]
+        if "wg" in nodes and "wg_client" not in item:
+            item["wg_client"] = keypair(binary, "wg")
+            item["wg_psk"] = random_key()
+        credentials(host, binary, openssl, nodes=[n for n in nodes if n in DEVICE_NODES], existing=item)
+        for k in ("reality", "short_id", "wg_server"):
+            item.pop(k, None)
     return cred
+
+
+def new_device(slot):
+    return {"slot": slot, "token": secrets.token_urlsafe(32), "pw": {}, "uuid": {}}
+
+
+def forget_node(cred, name):
+    for obj in (cred, *cred.get("devices", {}).values()):
+        obj["pw"].pop(name, None)
+        obj["uuid"].pop(name, None)
+        for field in {"reality": ("reality", "short_id"), "ss": ("ss",), "ovpn": ("ovpn",),
+                      "wg": ("wg_server", "wg_client", "wg_psk")}.get(name, ()):
+            obj.pop(field, None)
 
 
 def server_and_clients(settings, cred, cert, key):
@@ -398,7 +426,15 @@ def base_profile(nodes, *, inline, family="dual"):
     names = [p["name"] for p in nodes]
     # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
     candidates = [p["name"] for p in nodes if p.get("udp")] or names
-    groups = [{"name": "OneVPN", "type": "select", "proxies": ["自动优选", *names, "DIRECT"]},
+    # Keep the old latency group addressable, including saved explicit choices.
+    rank = {NODES[k][2]: i for i, k in enumerate(RECOMMENDED)}
+    def priority(name):
+        return next((index for suffix, index in rank.items() if name.endswith(suffix)), len(rank))
+    ordered = sorted(candidates, key=priority)
+    groups = [{"name": "OneVPN", "type": "select", "proxies": ["稳定优先", "自动优选", *names, "DIRECT"]},
+              {"name": "稳定优先", "type": "fallback", "proxies": ordered,
+               "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
+               "interval": 60, "timeout": 4000, "lazy": False, "max-failed-times": 2},
               {"name": "自动优选", "type": "url-test", "proxies": candidates,
                "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
                "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
@@ -473,11 +509,12 @@ def shadowrocket_profile(proxies, prefix, family="dual"):
     if not nodes:
         return None
     cfg = base_profile(nodes, inline=False, family=family)
-    # Target the speed test group directly. A previous manual selection in a
-    # different profile should not change the default for this configuration.
-    auto = cfg["proxy-groups"][1]
-    auto["name"] = "OneVPN"
-    cfg["proxy-groups"] = [auto]
+    # Scope both automatic groups to this installation on mobile.
+    manual, stable, fast = cfg["proxy-groups"]
+    for group in (stable, fast):
+        new = prefix + " " + group["name"]
+        manual["proxies"][manual["proxies"].index(group["name"])] = new
+        group["name"] = new
     # Use a YAML domain list and the app's own GeoIP database, without MRS.
     cfg["rule-providers"] = {CN_SITE: {
         "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
@@ -514,14 +551,17 @@ def shadowrocket_docs(proxies, family="dual"):
     return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
 
 
-def subscriptions(proxies, family="dual"):
+def subscriptions(proxies, family="dual", hop=None):
     nodes = list(proxies.values())
+    if hop:
+        # Fixed-port compatibility and iOS exports must not inherit this option.
+        nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
+                 if k == "hy2" else v for k, v in proxies.items()]
     docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
-        larger = {**proxies["hy2"], "max-stream-receive-window": 32 << 20,
-                  "max-connection-receive-window": 80 << 20}
-        optional = [larger if k == "hy2" else v for k, v in proxies.items()]
+        optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
+                    if n["type"] == "hysteria2" else n for n in nodes]
         docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family))
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
@@ -632,9 +672,45 @@ def web_config(settings, token, cert, key, docs):
                      "http": {"servers": {"subscription": web}}}}
 
 
+def device_profiles(settings, cred, cert, key, config, proxies):
+    nodes = [n for n in settings["nodes"] if n in DEVICE_NODES]
+    if not nodes:
+        return
+    cfg = {**settings, "nodes": nodes}
+    inbound = {i["tag"]: i for i in config["inbounds"] + config["endpoints"]}
+    for name, item in cred.get("devices", {}).items():
+        identity = {**item, **{k: cred[k] for k in ("reality", "short_id", "wg_server") if k in cred}}
+        other, client = server_and_clients(cfg, identity, cert, key)
+        for obj in other["inbounds"] + other["endpoints"]:
+            k = obj["tag"]
+            if k == "wg":
+                n = item["slot"]
+                ip, ip6 = f"10.72.0.{n}", f"fd33:72::{n:x}"
+                peer = obj["peers"][0]
+                peer["allowed_ips"] = [ip + "/32", ip6 + "/128"]
+                inbound[k]["peers"].append(peer)
+                client[k].update(ip=ip, ipv6=ip6)
+                continue
+            user = obj["users"][0]
+            if k == "https":
+                user["username"] = client[k]["username"] = "device-" + name
+            else:
+                user["name"] = "device-" + name
+            if k in ("vmess", "vless"):
+                client[k]["ws-opts"] = proxies[k]["ws-opts"]
+            inbound[k]["users"].append(user)
+        yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"))
+
+
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
-    docs = subscriptions(proxies, settings.get("egress", "dual"))
+    docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"))
     web = web_config(settings, cred["token"], cert, key, docs)
+    routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
+    for cfg, token, extra in device_profiles(settings, cred, cert, key, config, proxies):
+        other = web_config(cfg, token, cert, key, extra)
+        routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
+    if len(json.dumps(web).encode()) > 1024 * 1024:
+        raise ValueError("设备订阅超出 systemd 单服务凭据容量，请减少设备或协议。")
     return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
             **docs, **native_files(settings, cred)}

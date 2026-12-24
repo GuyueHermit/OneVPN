@@ -2,6 +2,7 @@
 import errno
 import http.client
 import os
+import random
 import socket
 import ssl
 import subprocess
@@ -33,8 +34,8 @@ def service(which):
     return f"""{MARKER}
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
-After=network-online.target{"" if web else " " + WEB}
-Wants=network-online.target
+After=network-online.target{"" if web else " " + WEB + " onevpn-hop.service"}
+Wants=network-online.target{"" if web else " onevpn-hop.service"}
 
 [Service]
 Type=simple
@@ -70,7 +71,23 @@ WantedBy=multi-user.target
 
 
 def service_files():
-    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
+    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE),
+            "onevpn-hop.service": f"""{MARKER}
+[Unit]
+Description=Restore optional OneVPN Hysteria 2 UDP redirects
+After=network-online.target nftables.service ufw.service
+ConditionPathExists={LIVE}/hop.json
+ConditionPathExists=!{DATA}/.transaction/pending.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB {APP}/exposure.py
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+""", RENEW: f"""{MARKER}
 [Unit]
 Description=Check OneVPN TLS certificate and activate renewed certificate
 After=network-online.target
@@ -193,6 +210,33 @@ def pending_nodes(settings, previous, fixed):
     return set(settings["nodes"]).difference(previous["nodes"], fixed)
 
 
+def ephemeral():
+    try:
+        lo, hi = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    except (OSError, ValueError):
+        lo, hi = 32768, 60999
+    return range(lo, hi + 1)
+
+
+def port_order():
+    # Linux chooses a fresh random boot ID. Preview never writes a seed to disk.
+    # Persist actual choices in state.json. Ports are public, never credentials.
+    values = list(range(10000, 30000))
+    try:
+        seed = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        seed = None
+    random.Random(seed or None).shuffle(values)
+    return values
+
+
+def random_nodes(settings, previous, fixed):
+    fresh = set(settings["nodes"]).difference(fixed, ("hy2",))
+    if previous:
+        fresh.difference_update(previous["nodes"])
+    return fresh
+
+
 def preflight(settings, previous, fixed=()):
     """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
@@ -224,15 +268,28 @@ def preflight(settings, previous, fixed=()):
         challenge = None
 
     # Preserve all later defaults, including TCP/UDP pairs that share a number.
-    excluded = set(ports.values()) | {port for _, port in taken} | reserved_ports()
-    candidates = (port for port in range(20000, 30000) if port not in excluded)
+    reserved = reserved_ports()
+    dynamic = ephemeral()
+    extras = set()
+    fresh = random_nodes(settings, previous, fixed)
+    if settings.get("hy2_hop"):
+        lo, hi = settings["hy2_hop"]
+        extras.update(range(lo, hi + 1))
+        for port in sorted(extras):
+            if (port in reserved or port in dynamic or any(
+                    ports[k] == port for k in ["web", *settings["nodes"]] if k not in fresh)
+                    or not free("udp", port, allow_own=False)):
+                raise RuntimeError(f"跳跃端口 {port} 与当前服务、保留端口或临时端口范围冲突。")
+    excluded = set(ports.values()) | {port for _, port in taken} | reserved | extras
+    candidates = (port for port in port_order() if port not in excluded and port not in dynamic)
     pending = pending_nodes(settings, previous, fixed)
     assigned = set()
-    for name in ["web", *sorted(settings["nodes"], key=lambda n: n in pending)]:
+    for name in ["web", *sorted(settings["nodes"], key=lambda n: (n in fresh, n in pending))]:
         current = ports[name]
         nets = transports(name)
-        if all((net, current) not in assigned and not (net == "tcp" and current == challenge)
-               and free(net, current) for net in nets):
+        if name not in fresh and current not in extras and all(
+                (net, current) not in assigned and not (net == "tcp" and current == challenge)
+                and free(net, current) for net in nets):
             assigned.update((net, current) for net in nets)
             continue
         if name in fixed:
@@ -243,7 +300,8 @@ def preflight(settings, previous, fixed=()):
             raise RuntimeError(f"未找到 {name} 可用端口，请检查本机端口占用或用 --port 指定。")
         ports[name] = replacement
         assigned.update((net, replacement) for net in nets)
-        print(f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+        print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
+              f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
     bindings(settings)
 
 
