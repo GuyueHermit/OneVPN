@@ -44,15 +44,20 @@ def sync(path):
         os.close(fd)
 
 
-def atomic(path, text, mode=0o600):
+def atomic(path, text, mode=0o600, exclusive=False):
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
             f.flush()
             os.fchmod(fd, mode)
             os.fsync(fd)
-        os.replace(name, path)
+        if exclusive:
+            # An administrator can create the path after our ownership check.
+            os.link(name, path)
+            os.unlink(name)
+        else:
+            os.replace(name, path)
         sync(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -134,7 +139,8 @@ def close():
 def prepare(candidate, files, udp):
     guard_owned()
     TX.mkdir(mode=0o700)
-    log = dict(old=current(), new=candidate.name, files=[], udp=udp, installed=Path("/opt/onevpn/onevpn.py").is_file())
+    log = dict(old=current(), new=candidate.name, files=[], udp=udp, udp_id=secrets.token_hex(16) if udp else None,
+               installed=Path("/opt/onevpn/onevpn.py").is_file())
     scratch = {}
     for target, source, mode in files:
         before = fingerprint(target)
@@ -221,7 +227,7 @@ def rollback():
         sync(target.parent)
     if log["udp"]:
         import performance
-        performance.undo(log["udp"])
+        performance.undo(log["udp"], log.get("udp_id"))
     switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:

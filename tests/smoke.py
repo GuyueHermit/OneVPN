@@ -171,7 +171,8 @@ def main(root):
                     assert not warnings, (file, warnings)
         print("Production config checks passed.", flush=True)
 
-        origin = http.server.ThreadingHTTPServer((IP, 0), Handler)
+        # The HTTPS origin and UDP echo must share a port available to both transports.
+        origin = http.server.ThreadingHTTPServer((IP, pick(used, "tcp udp")), Handler)
         origin_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         origin_tls.load_cert_chain("cert.pem", "key.pem")
         origin.socket = origin_tls.wrap_socket(origin.socket, server_side=True)

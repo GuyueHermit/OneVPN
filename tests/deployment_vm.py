@@ -147,6 +147,16 @@ def inject(case):
                 mock(d, "old_health", fail)
         elif case in ("kill", "boot"):
             mock(svc, "health", kill)
+        elif case == "kill-udp":
+            set_value = perf.set_value
+
+            def partial(key, value):
+                set_value(key, value)
+                if value == perf.LIMIT:
+                    assert perf.record()["armed"] == [key]
+                    kill()
+
+            mock(perf, "set_value", partial)
         else:
             assert case in ("download", "checksum")
 
@@ -178,7 +188,7 @@ def fault(case):
     result = sp.run([sys.executable, "-B", __file__, "--disposable-qemu", "child", case],
                     capture_output=True, timeout=180)
     try:
-        if case == "kill":
+        if case in ("kill", "kill-udp"):
             assert result.returncode == -signal.SIGKILL
         else:
             assert result.returncode == 0 and b"expected exception" in result.stdout
@@ -201,7 +211,7 @@ def suite():
     check()
     assert not perf.saved()
     for case in ("download", "checksum", "invalid", "disk", "systemd", "incompatible",
-                 "caddy", "sing-box", "subscription", "kill", "rollback"):
+                 "caddy", "sing-box", "subscription", "kill", "kill-udp", "rollback"):
         fault(case)
         time.sleep(2)
     for _ in range(3):

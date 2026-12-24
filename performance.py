@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
+import stat
 import subprocess
 import time
 
@@ -58,21 +60,95 @@ def memory():
     return total
 
 
-def body(values):
-    return "# OneVPN managed file\n" + "".join(f"net.core.{k} = {LIMIT}\n" for k in KEYS if k in values)
+def body(values, nonce=""):
+    marker = f"# transaction {nonce}\n" if nonce else ""
+    return "# OneVPN managed file\n" + marker + "".join(f"net.core.{k} = {LIMIT}\n" for k in KEYS if k in values)
+
+
+def boot_id():
+    return read(PROC / "sys/kernel/random/boot_id")
+
+
+def present(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"拒绝处理软链接或非常规文件 {path}")
+    return True
+
+
+def originals(values):
+    return (type(values) is dict and bool(values) and
+            all(k in KEYS and type(v) is int and 0 < v < LIMIT for k, v in values.items()))
+
+
+def record():
+    """Read and validate the journal without repairing or acquiring a write lock."""
+    if not present(STATE):
+        if present(CONF):
+            raise ValueError("只有同名配置，缺少原始参数记录")
+        return None
+    data = json.loads(STATE.read_text(encoding="utf-8"))
+    if originals(data):
+        # A flat 2.1.0 record has no intent marker. Require the exact legacy file.
+        data = dict(schema=2, phase="legacy", before=data, armed=list(data), boot="", nonce="")
+    elif (not isinstance(data, dict) or set(data) != {"schema", "phase", "before", "armed", "boot", "nonce"}
+          or data["schema"] != 2 or not originals(data["before"]) or not isinstance(data["boot"], str)
+          or not isinstance(data["nonce"], str) or not isinstance(data["armed"], list)
+          or data["phase"] not in ("pending", "applying", "committed", "restoring", "unlinking")
+          or data["armed"] != list(data["before"])[:len(data["armed"])]
+          or (data["phase"] == "pending" and data["armed"])
+          or (data["phase"] == "committed" and data["armed"] != list(data["before"]))
+          or not (re.fullmatch("[0-9a-f]{32}", data["nonce"]) or
+                  (not data["nonce"] and data["phase"] in ("restoring", "unlinking")))):
+        raise ValueError("无法识别 UDP 记录")
+    if present(CONF):
+        if CONF.read_bytes() != body(data["before"], data["nonce"]).encode():
+            raise ValueError("持久化配置被修改或不属于该事务")
+    elif data["phase"] not in ("pending", "unlinking"):
+        raise ValueError("持久化配置缺失，无法区分手工删除和旧版中断")
+    return data
+
+
+def incomplete(data):
+    return bool(data and data["phase"] not in ("legacy", "committed"))
+
+
+def guidance(data):
+    changed = data["boot"] and data["boot"] != boot_id()
+    return (f"UDP 调整未完成（{data['phase']}" + ("，曾重启" if changed else "") +
+            "）。请运行 sudo onevpn performance restore 恢复，或运行 apply 恢复后重新评估。")
+
+
+def conflict(exc):
+    return f"保留现场，无法确认归属（{exc}）。请核对 {CONF} 和 {STATE}。"
+
+
+def notice(deployment_only=False):
+    import deployment
+    try:
+        if deployment.JOURNAL.exists():
+            print("软件部署事务尚未完成，相关 UDP 调整须随部署恢复。请检查 onevpn-recover.service。")
+        if deployment_only:
+            return
+        data = record()
+    except PermissionError:
+        print("权限不足，无法核对部署和 UDP 调整记录。请用 sudo 复查。")
+        return
+    except (ValueError, OSError) as exc:
+        print(conflict(exc))
+        return
+    if incomplete(data):
+        print(guidance(data))
 
 
 def saved():
-    if STATE.is_symlink() or CONF.is_symlink():
-        raise ValueError("发现软链接")
-    if not STATE.exists() and not CONF.exists():
-        return {}
-    values = json.loads(STATE.read_text())
-    if (not isinstance(values, dict) or not values or
-            any(k not in KEYS or type(v) is not int or not 0 < v < LIMIT for k, v in values.items())
-            or CONF.read_bytes() != body(values).encode()):
-        raise ValueError("受管配置已变更")
-    return values
+    data = record()
+    if incomplete(data):
+        raise ValueError(guidance(data))
+    return data["before"] if data else {}
 
 
 def custom(key):
@@ -84,14 +160,17 @@ def custom(key):
                for p in paths)
 
 
-def plan(cfg):
+def plan(cfg, protected=()):
+    try:
+        data = record()
+        if incomplete(data):
+            return {}, guidance(data)
+        if data:
+            return {}, "已有受管配置，保留实时值"
+    except (ValueError, OSError) as exc:
+        return {}, conflict(exc)
     if not set(cfg.get("nodes", ())).intersection(("hy2", "tuic")):
         return {}, "未启用 Hysteria 2 或 TUIC"
-    try:
-        if saved():
-            return {}, "已有受管配置，保留实时值"
-    except (ValueError, OSError):
-        return {}, "同名文件或记录已变化，保留原状"
     values = limits()
     if None in values.values():
         return {}, "无法读取完整参数"
@@ -105,7 +184,7 @@ def plan(cfg):
             return {}, "容器环境或隔离状态未知"
         if any(not os.access(path, os.W_OK) or os.statvfs(path).f_flag & os.ST_RDONLY for path in knobs().values()):
             return {}, "只读或权限不足"
-        delta = {k: v for k, v in values.items() if 0 < v < LIMIT and not custom(k)}
+        delta = {k: v for k, v in values.items() if k not in protected and 0 < v < LIMIT and not custom(k)}
     except (OSError, subprocess.SubprocessError, AttributeError):
         return {}, "系统不支持或权限不足"
     return delta, "、".join(f"{k} {v} → {LIMIT}" for k, v in delta.items()) or "已存在用户配置"
@@ -118,39 +197,121 @@ def set_value(key, value):
         raise OSError(f"无法确认 net.core.{key}")
 
 
-def undo(values):
-    """Conditional undo is also safe to repeat after a crash."""
-    if not values or not STATE.exists():
-        return
-    if (STATE.is_symlink() or CONF.is_symlink() or json.loads(STATE.read_text()) != values or
-            (CONF.exists() and CONF.read_bytes() != body(values).encode())):
-        raise RuntimeError("UDP 配置已被修改，保留现场。")
-    for k, old in values.items():
-        if number(read(knobs()[k])) == LIMIT:
-            set_value(k, old)
-    CONF.unlink(missing_ok=True)
-    STATE.unlink()
+def save(data, phase):
+    import deployment
+    data["phase"] = phase
+    deployment.atomic(STATE, json.dumps(data), 0o600, phase == "pending")
 
 
-def apply(values):
+def remove(path):
+    import deployment
+    path.unlink()
+    if os.name == "posix":
+        deployment.sync(path.parent)
+
+
+def rollback_keys(data):
+    # sysctl.d may have loaded *all* managed parameters on a subsequent boot.
+    if not present(CONF):
+        return ()
+    if data["boot"] != boot_id():
+        return tuple(data["before"])
+    return tuple(data["armed"])
+
+
+def revert(data):
+    """Called under the same lock as deployment. Keep a retryable state until both unlinks."""
+    if data != record():
+        raise ValueError("恢复期间记录已变化")
+    if present(CONF):
+        armed = rollback_keys(data)
+        if data["phase"] != "unlinking" or data["boot"] != boot_id():
+            save(data, "restoring")
+            for key in armed:
+                if record() != data:
+                    raise ValueError("恢复期间配置已变化")
+                now = limits()[key]
+                if now is None:
+                    raise OSError(f"无法核对 net.core.{key}，暂缓恢复")
+                if now == LIMIT:
+                    set_value(key, data["before"][key])
+                elif now != data["before"][key]:
+                    print(f"{key} 实时值已变化，保留 {now}。")
+            if data != record():
+                raise ValueError("恢复期间配置已变化")
+            save(data, "unlinking")
+        if data != record():
+            raise ValueError("清理期间记录已变化")
+        remove(CONF)
+    if data != record() or present(CONF):
+        raise ValueError("清理期间出现其他配置")
+    remove(STATE)
+
+
+def undo(values, nonce=None):
+    """Roll back only the adjustment made by this installation, including legacy logs."""
+    try:
+        data = record()
+        if data and values:
+            if data["before"] != values or (nonce is not None and data["nonce"] != nonce):
+                raise ValueError("回滚事务与现存记录不匹配")
+            revert(data)
+    except ValueError as exc:
+        # Never prevent a software rollback just because the admin edited sysctl.d.
+        print(conflict(exc))
+
+
+def recover(protected=None):
+    """Finish interrupted standalone operations before planning a new write."""
+    try:
+        data = record()
+        if incomplete(data):
+            print(guidance(data))
+            revert(data)
+            # A new apply in the same command must not immediately raise a value
+            # we just left untouched because another writer changed it.
+            if protected is not None:
+                current = limits()
+                protected.update(k for k, v in data["before"].items() if current[k] != v)
+                if protected:
+                    print("本次跳过外部变更的参数", "、".join(sorted(protected)))
+            print("已撤销上次未完成的 UDP 调整。")
+    except ValueError as exc:
+        print(conflict(exc))
+        return False
+    return True
+
+
+def apply(values, nonce=None):
     if not values:
         return False
     import deployment
+    if not originals(values):
+        raise ValueError("原始参数无效")
+    data = dict(schema=2, phase="pending", before=values, armed=[], boot=boot_id(),
+                nonce=nonce or secrets.token_hex(16))
     try:
-        if saved() or any(limits()[k] != v or custom(k) for k, v in values.items()):
+        if record() or any(limits()[k] != v or custom(k) for k, v in values.items()):
             print("UDP 参数已变更，跳过。")
             return False
-        deployment.atomic(STATE, json.dumps(values))
-        deployment.atomic(CONF, body(values), 0o644)
+        save(data, "pending")
+        deployment.atomic(CONF, body(values, data["nonce"]), 0o644, True)
         for k in values:
-            if limits()[k] != values[k]:
-                raise OSError("应用期间参数已改变")
+            if limits()[k] != values[k] or custom(k) or data != record():
+                raise OSError("应用期间参数或文件已改变")
+            data["armed"].append(k)
+            save(data, "applying")
+            if limits()[k] != values[k] or data != record():
+                raise OSError("写入前参数或文件已改变")
             set_value(k, LIMIT)
+        if data != record() or any(limits()[k] != LIMIT for k in values):
+            raise OSError("提交前 UDP 配置校验失败")
+        save(data, "committed")
     except BaseException as exc:
-        undo(values)
+        undo(values, data["nonce"])
         if not isinstance(exc, (OSError, ValueError)):
             raise
-        print(f"UDP 上限未应用，已撤销本次修改。{exc}")
+        print(f"UDP 上限未应用。{exc}")
         return False
     print("已提高 Socket 上限。仅对新申请的缓冲区生效。")
     return True
@@ -158,18 +319,22 @@ def apply(values):
 
 def restore(preview=False):
     try:
-        values = saved()
-    except (ValueError, OSError):
-        print(f"已保留用户修改或无法确认归属的文件，请核对 {CONF} 和 {STATE}。")
-        return
-    if not values:
-        print("没有受管 UDP 参数。")
-        return
-    for k, v in values.items():
-        print(k, f"{LIMIT} → {v}" if limits()[k] == LIMIT else "保留实时值（已变更或不可读）")
-    if not preview:
-        undo(values)
-        print("已移除受管 UDP 配置，保留其他系统设置。")
+        data = record()
+        if not data:
+            print("没有受管 UDP 参数。")
+            return
+        if incomplete(data):
+            print(guidance(data))
+        for k in rollback_keys(data):
+            v = data["before"][k]
+            print(k, f"{LIMIT} → {v}" if limits()[k] == LIMIT else "保留实时值（已变更或不可读）")
+        if not preview:
+            revert(data)
+            print("已移除受管 UDP 配置，保留其他系统设置。")
+    except (ValueError, OSError) as exc:
+        print(conflict(exc))
+        if not preview and isinstance(exc, OSError):
+            raise
 
 
 def counters():

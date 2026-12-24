@@ -1964,15 +1964,20 @@ def sync(path):
         os.close(fd)
 
 
-def atomic(path, text, mode=0o600):
+def atomic(path, text, mode=0o600, exclusive=False):
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
             f.flush()
             os.fchmod(fd, mode)
             os.fsync(fd)
-        os.replace(name, path)
+        if exclusive:
+            # An administrator can create the path after our ownership check.
+            os.link(name, path)
+            os.unlink(name)
+        else:
+            os.replace(name, path)
         sync(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -2054,7 +2059,8 @@ def close():
 def prepare(candidate, files, udp):
     guard_owned()
     TX.mkdir(mode=0o700)
-    log = dict(old=current(), new=candidate.name, files=[], udp=udp, installed=Path("/opt/onevpn/onevpn.py").is_file())
+    log = dict(old=current(), new=candidate.name, files=[], udp=udp, udp_id=secrets.token_hex(16) if udp else None,
+               installed=Path("/opt/onevpn/onevpn.py").is_file())
     scratch = {}
     for target, source, mode in files:
         before = fingerprint(target)
@@ -2141,7 +2147,7 @@ def rollback():
         sync(target.parent)
     if log["udp"]:
         import performance
-        performance.undo(log["udp"])
+        performance.undo(log["udp"], log.get("udp_id"))
     switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:
@@ -2176,6 +2182,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
+import stat
 import subprocess
 import time
 
@@ -2230,21 +2238,95 @@ def memory():
     return total
 
 
-def body(values):
-    return "# OneVPN managed file\n" + "".join(f"net.core.{k} = {LIMIT}\n" for k in KEYS if k in values)
+def body(values, nonce=""):
+    marker = f"# transaction {nonce}\n" if nonce else ""
+    return "# OneVPN managed file\n" + marker + "".join(f"net.core.{k} = {LIMIT}\n" for k in KEYS if k in values)
+
+
+def boot_id():
+    return read(PROC / "sys/kernel/random/boot_id")
+
+
+def present(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"拒绝处理软链接或非常规文件 {path}")
+    return True
+
+
+def originals(values):
+    return (type(values) is dict and bool(values) and
+            all(k in KEYS and type(v) is int and 0 < v < LIMIT for k, v in values.items()))
+
+
+def record():
+    """Read and validate the journal without repairing or acquiring a write lock."""
+    if not present(STATE):
+        if present(CONF):
+            raise ValueError("只有同名配置，缺少原始参数记录")
+        return None
+    data = json.loads(STATE.read_text(encoding="utf-8"))
+    if originals(data):
+        # A flat 2.1.0 record has no intent marker. Require the exact legacy file.
+        data = dict(schema=2, phase="legacy", before=data, armed=list(data), boot="", nonce="")
+    elif (not isinstance(data, dict) or set(data) != {"schema", "phase", "before", "armed", "boot", "nonce"}
+          or data["schema"] != 2 or not originals(data["before"]) or not isinstance(data["boot"], str)
+          or not isinstance(data["nonce"], str) or not isinstance(data["armed"], list)
+          or data["phase"] not in ("pending", "applying", "committed", "restoring", "unlinking")
+          or data["armed"] != list(data["before"])[:len(data["armed"])]
+          or (data["phase"] == "pending" and data["armed"])
+          or (data["phase"] == "committed" and data["armed"] != list(data["before"]))
+          or not (re.fullmatch("[0-9a-f]{32}", data["nonce"]) or
+                  (not data["nonce"] and data["phase"] in ("restoring", "unlinking")))):
+        raise ValueError("无法识别 UDP 记录")
+    if present(CONF):
+        if CONF.read_bytes() != body(data["before"], data["nonce"]).encode():
+            raise ValueError("持久化配置被修改或不属于该事务")
+    elif data["phase"] not in ("pending", "unlinking"):
+        raise ValueError("持久化配置缺失，无法区分手工删除和旧版中断")
+    return data
+
+
+def incomplete(data):
+    return bool(data and data["phase"] not in ("legacy", "committed"))
+
+
+def guidance(data):
+    changed = data["boot"] and data["boot"] != boot_id()
+    return (f"UDP 调整未完成（{data['phase']}" + ("，曾重启" if changed else "") +
+            "）。请运行 sudo onevpn performance restore 恢复，或运行 apply 恢复后重新评估。")
+
+
+def conflict(exc):
+    return f"保留现场，无法确认归属（{exc}）。请核对 {CONF} 和 {STATE}。"
+
+
+def notice(deployment_only=False):
+    import deployment
+    try:
+        if deployment.JOURNAL.exists():
+            print("软件部署事务尚未完成，相关 UDP 调整须随部署恢复。请检查 onevpn-recover.service。")
+        if deployment_only:
+            return
+        data = record()
+    except PermissionError:
+        print("权限不足，无法核对部署和 UDP 调整记录。请用 sudo 复查。")
+        return
+    except (ValueError, OSError) as exc:
+        print(conflict(exc))
+        return
+    if incomplete(data):
+        print(guidance(data))
 
 
 def saved():
-    if STATE.is_symlink() or CONF.is_symlink():
-        raise ValueError("发现软链接")
-    if not STATE.exists() and not CONF.exists():
-        return {}
-    values = json.loads(STATE.read_text())
-    if (not isinstance(values, dict) or not values or
-            any(k not in KEYS or type(v) is not int or not 0 < v < LIMIT for k, v in values.items())
-            or CONF.read_bytes() != body(values).encode()):
-        raise ValueError("受管配置已变更")
-    return values
+    data = record()
+    if incomplete(data):
+        raise ValueError(guidance(data))
+    return data["before"] if data else {}
 
 
 def custom(key):
@@ -2256,14 +2338,17 @@ def custom(key):
                for p in paths)
 
 
-def plan(cfg):
+def plan(cfg, protected=()):
+    try:
+        data = record()
+        if incomplete(data):
+            return {}, guidance(data)
+        if data:
+            return {}, "已有受管配置，保留实时值"
+    except (ValueError, OSError) as exc:
+        return {}, conflict(exc)
     if not set(cfg.get("nodes", ())).intersection(("hy2", "tuic")):
         return {}, "未启用 Hysteria 2 或 TUIC"
-    try:
-        if saved():
-            return {}, "已有受管配置，保留实时值"
-    except (ValueError, OSError):
-        return {}, "同名文件或记录已变化，保留原状"
     values = limits()
     if None in values.values():
         return {}, "无法读取完整参数"
@@ -2277,7 +2362,7 @@ def plan(cfg):
             return {}, "容器环境或隔离状态未知"
         if any(not os.access(path, os.W_OK) or os.statvfs(path).f_flag & os.ST_RDONLY for path in knobs().values()):
             return {}, "只读或权限不足"
-        delta = {k: v for k, v in values.items() if 0 < v < LIMIT and not custom(k)}
+        delta = {k: v for k, v in values.items() if k not in protected and 0 < v < LIMIT and not custom(k)}
     except (OSError, subprocess.SubprocessError, AttributeError):
         return {}, "系统不支持或权限不足"
     return delta, "、".join(f"{k} {v} → {LIMIT}" for k, v in delta.items()) or "已存在用户配置"
@@ -2290,39 +2375,121 @@ def set_value(key, value):
         raise OSError(f"无法确认 net.core.{key}")
 
 
-def undo(values):
-    """Conditional undo is also safe to repeat after a crash."""
-    if not values or not STATE.exists():
-        return
-    if (STATE.is_symlink() or CONF.is_symlink() or json.loads(STATE.read_text()) != values or
-            (CONF.exists() and CONF.read_bytes() != body(values).encode())):
-        raise RuntimeError("UDP 配置已被修改，保留现场。")
-    for k, old in values.items():
-        if number(read(knobs()[k])) == LIMIT:
-            set_value(k, old)
-    CONF.unlink(missing_ok=True)
-    STATE.unlink()
+def save(data, phase):
+    import deployment
+    data["phase"] = phase
+    deployment.atomic(STATE, json.dumps(data), 0o600, phase == "pending")
 
 
-def apply(values):
+def remove(path):
+    import deployment
+    path.unlink()
+    if os.name == "posix":
+        deployment.sync(path.parent)
+
+
+def rollback_keys(data):
+    # sysctl.d may have loaded *all* managed parameters on a subsequent boot.
+    if not present(CONF):
+        return ()
+    if data["boot"] != boot_id():
+        return tuple(data["before"])
+    return tuple(data["armed"])
+
+
+def revert(data):
+    """Called under the same lock as deployment. Keep a retryable state until both unlinks."""
+    if data != record():
+        raise ValueError("恢复期间记录已变化")
+    if present(CONF):
+        armed = rollback_keys(data)
+        if data["phase"] != "unlinking" or data["boot"] != boot_id():
+            save(data, "restoring")
+            for key in armed:
+                if record() != data:
+                    raise ValueError("恢复期间配置已变化")
+                now = limits()[key]
+                if now is None:
+                    raise OSError(f"无法核对 net.core.{key}，暂缓恢复")
+                if now == LIMIT:
+                    set_value(key, data["before"][key])
+                elif now != data["before"][key]:
+                    print(f"{key} 实时值已变化，保留 {now}。")
+            if data != record():
+                raise ValueError("恢复期间配置已变化")
+            save(data, "unlinking")
+        if data != record():
+            raise ValueError("清理期间记录已变化")
+        remove(CONF)
+    if data != record() or present(CONF):
+        raise ValueError("清理期间出现其他配置")
+    remove(STATE)
+
+
+def undo(values, nonce=None):
+    """Roll back only the adjustment made by this installation, including legacy logs."""
+    try:
+        data = record()
+        if data and values:
+            if data["before"] != values or (nonce is not None and data["nonce"] != nonce):
+                raise ValueError("回滚事务与现存记录不匹配")
+            revert(data)
+    except ValueError as exc:
+        # Never prevent a software rollback just because the admin edited sysctl.d.
+        print(conflict(exc))
+
+
+def recover(protected=None):
+    """Finish interrupted standalone operations before planning a new write."""
+    try:
+        data = record()
+        if incomplete(data):
+            print(guidance(data))
+            revert(data)
+            # A new apply in the same command must not immediately raise a value
+            # we just left untouched because another writer changed it.
+            if protected is not None:
+                current = limits()
+                protected.update(k for k, v in data["before"].items() if current[k] != v)
+                if protected:
+                    print("本次跳过外部变更的参数", "、".join(sorted(protected)))
+            print("已撤销上次未完成的 UDP 调整。")
+    except ValueError as exc:
+        print(conflict(exc))
+        return False
+    return True
+
+
+def apply(values, nonce=None):
     if not values:
         return False
     import deployment
+    if not originals(values):
+        raise ValueError("原始参数无效")
+    data = dict(schema=2, phase="pending", before=values, armed=[], boot=boot_id(),
+                nonce=nonce or secrets.token_hex(16))
     try:
-        if saved() or any(limits()[k] != v or custom(k) for k, v in values.items()):
+        if record() or any(limits()[k] != v or custom(k) for k, v in values.items()):
             print("UDP 参数已变更，跳过。")
             return False
-        deployment.atomic(STATE, json.dumps(values))
-        deployment.atomic(CONF, body(values), 0o644)
+        save(data, "pending")
+        deployment.atomic(CONF, body(values, data["nonce"]), 0o644, True)
         for k in values:
-            if limits()[k] != values[k]:
-                raise OSError("应用期间参数已改变")
+            if limits()[k] != values[k] or custom(k) or data != record():
+                raise OSError("应用期间参数或文件已改变")
+            data["armed"].append(k)
+            save(data, "applying")
+            if limits()[k] != values[k] or data != record():
+                raise OSError("写入前参数或文件已改变")
             set_value(k, LIMIT)
+        if data != record() or any(limits()[k] != LIMIT for k in values):
+            raise OSError("提交前 UDP 配置校验失败")
+        save(data, "committed")
     except BaseException as exc:
-        undo(values)
+        undo(values, data["nonce"])
         if not isinstance(exc, (OSError, ValueError)):
             raise
-        print(f"UDP 上限未应用，已撤销本次修改。{exc}")
+        print(f"UDP 上限未应用。{exc}")
         return False
     print("已提高 Socket 上限。仅对新申请的缓冲区生效。")
     return True
@@ -2330,18 +2497,22 @@ def apply(values):
 
 def restore(preview=False):
     try:
-        values = saved()
-    except (ValueError, OSError):
-        print(f"已保留用户修改或无法确认归属的文件，请核对 {CONF} 和 {STATE}。")
-        return
-    if not values:
-        print("没有受管 UDP 参数。")
-        return
-    for k, v in values.items():
-        print(k, f"{LIMIT} → {v}" if limits()[k] == LIMIT else "保留实时值（已变更或不可读）")
-    if not preview:
-        undo(values)
-        print("已移除受管 UDP 配置，保留其他系统设置。")
+        data = record()
+        if not data:
+            print("没有受管 UDP 参数。")
+            return
+        if incomplete(data):
+            print(guidance(data))
+        for k in rollback_keys(data):
+            v = data["before"][k]
+            print(k, f"{LIMIT} → {v}" if limits()[k] == LIMIT else "保留实时值（已变更或不可读）")
+        if not preview:
+            revert(data)
+            print("已移除受管 UDP 配置，保留其他系统设置。")
+    except (ValueError, OSError) as exc:
+        print(conflict(exc))
+        if not preview and isinstance(exc, OSError):
+            raise
 
 
 def counters():
@@ -2505,12 +2676,16 @@ cat > "$src/onevpn.py" <<'ONEVPN_ONEVPN_END'
 #!/usr/bin/env python3
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
 import argparse
+import contextlib
 import copy
+from dataclasses import dataclass
+import errno
 import ipaddress
 import json
 import os
 import platform
 from pathlib import Path
+from typing import Optional
 import re
 import secrets
 import shutil
@@ -2530,7 +2705,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.1.0"
+VERSION = "v2.1.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -2555,7 +2730,7 @@ def parser():
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
-    deploy.add_argument("--egress", choices=p.EGRESS, help="代理出口。dual 双栈，ipv4 仅 IPv4，ipv6 仅 IPv6")
+    deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
     tuning.add_argument("--no-bbr", action="store_true", help="本次不调整 TCP 和内核")
     tuning.add_argument("--bbr", choices=("auto", "system", "v3"), default="auto",
@@ -2570,9 +2745,9 @@ def parser():
     udp.add_argument("--udp-tuning", action="store_true", help="显式尝试提高不足的 UDP Socket 上限")
     udp.add_argument("--no-udp-tuning", action="store_false", dest="udp_tuning", help="保留现有上限（默认）")
     deploy.set_defaults(udp_tuning=False)
-    perf = cmds.add_parser("performance", help="性能状态与可选 UDP 调整")
+    perf = cmds.add_parser("performance", help="查看性能状态、调整 UDP 上限或恢复未完成的调整")
     perf.add_argument("operation", choices=("apply", "restore", "status"), default="status", nargs="?")
-    perf.add_argument("--plan", action="store_true", help="仅预览修改")
+    perf.add_argument("--plan", action="store_true", help="只读预览，不执行恢复。restore 可重试中断的恢复")
     diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
@@ -2701,6 +2876,7 @@ def family_probe(family, addresses):
                                  or not Path("/proc/net/if_inet6").exists()):
             return False, "系统已禁用或不支持 IPv6"
         return False, "已启用的网卡没有可用地址"
+    uncertain = False
     for target in p.resolvers(family):
         try:
             with socket.socket(version, socket.SOCK_DGRAM) as sock:
@@ -2712,8 +2888,11 @@ def family_probe(family, addresses):
                 return True, "有本地路由，无法核对网卡"
             if addr in addresses:
                 return True, addresses[addr] + " 有可用地址与路由"
-        except OSError:
-            continue
+        except OSError as exc:
+            if exc.errno not in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                uncertain = True
+    if uncertain:
+        return None, "无法确认出口路由，请核对权限与网卡"
     return False, "未检测到可用出口路由"
 
 
@@ -2728,11 +2907,58 @@ def network_status():
     return result
 
 
+@dataclass(frozen=True)
+class EgressPlan:
+    previous: Optional[str]
+    target: str
+    detected: tuple
+    unknown: tuple
+    effective: tuple
+    reason: str
+    needs_choice: bool
+
+
+def egress_plan(previous, override, available):
+    """Only an explicit override may change an existing restriction."""
+    target = override or previous or "dual"
+    if target not in p.EGRESS or (previous is not None and previous not in p.EGRESS):
+        raise ValueError("无法识别代理出口，请先核对原配置。")
+    families = ("ipv4", "ipv6")
+    detected = tuple(k for k in families if available.get(k) is True)
+    unknown = tuple(k for k in families if available.get(k) is None)
+    effective = tuple(k for k in detected if target in ("dual", k))
+    reason = ""
+    if not effective:
+        if target == "dual":
+            reason = "无法确认任何可用出口" if unknown else "IPv4 和 IPv6 出口均不可用"
+        else:
+            reason = p.EGRESS[target] + ("，路由未确认" if target in unknown else "，当前没有可用出口路由")
+    needs_choice = bool(reason and detected and not override and previous in families)
+    return EgressPlan(previous, target, detected, unknown, effective, reason, needs_choice)
+
+
+def describe_egress(plan):
+    def labels(items):
+        return "、".join(k.replace("ip", "IP") for k in items) or "无"
+    print("原出口策略", plan.previous or "未安装", "  目标策略", plan.target)
+    print("当前网卡可用", labels(plan.detected), "  未确认", labels(plan.unknown),
+          "  策略允许且当前可用", labels(plan.effective))
+    if plan.reason:
+        print("出口检查未通过，本次不能继续。", plan.reason, "。保留原配置。", sep="")
+        if plan.needs_choice:
+            print(f"请恢复原路由，或明确选择 --egress {plan.detected[0]} 或 --egress dual。")
+        else:
+            print("请先核对网卡、出口路由或显式指定的 --egress。")
+    else:
+        print("出口检查通过，无需重新选择。")
+
+
 def choose_egress(default, available=None):
     if available is None:
         available = network_status()
     print("\n选择代理访问网站时使用的出口。保留 SSH、订阅与节点入口。")
-    usable = [name for name in ("ipv4", "ipv6") if available[name]]
+    plan = egress_plan(default, None, available)
+    usable = plan.detected
     if not usable:
         print("未检测到可用出口。请检查网卡与路由，保留当前出口设置。")
         return default
@@ -2740,8 +2966,18 @@ def choose_egress(default, available=None):
         only = usable[0]
         good, other = ("IPv4", "IPv6") if only == "ipv4" else ("IPv6", "IPv4")
         restrict = default == only
-        if default not in (only, "dual"):
-            print("原单栈出口不可用。可选择当前可用出口或恢复双栈。")
+        if plan.needs_choice:
+            print(f"原出口 {default} 当前不可用或未确认。")
+            print("  1  保留原策略并取消本次升级（默认）")
+            print(f"  2  明确切换至仅 {good}")
+            print("  3  恢复双栈策略，允许两种地址族")
+            while True:
+                answer = input("输入 1、2、3，回车取消升级 > ").strip()
+                if answer in ("", "1"):
+                    return default
+                if answer in ("2", "3"):
+                    return only if answer == "2" else "dual"
+                print("请输入有效编号。")
         print(f"仅检测到 {good} 出口。双栈允许日后恢复的 {other}，单栈会持续限制代理出口。")
         while True:
             prompt = "[Y/n]" if restrict else "[y/N]"
@@ -2855,8 +3091,11 @@ def check_owned():
 def setup_dirs():
     for root in (APP, DATA):
         root.mkdir(mode=0o700, exist_ok=True, parents=True)
-        root.chmod(0o755 if root == APP else 0o700)
-        (root / ".onevpn").touch(mode=0o600, exist_ok=True)
+        mode = 0o755 if root == APP else 0o700
+        if root.stat().st_mode & 0o7777 != mode:
+            root.chmod(mode)
+        if not (root / ".onevpn").is_file():
+            (root / ".onevpn").touch(mode=0o600, exist_ok=False)
 
 
 def managed_files():
@@ -2920,7 +3159,7 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         log = deployment.prepare(candidate, install_files(binaries) if install else [], udp)
         deployment.publish(log)
         if udp:
-            performance.apply(udp)
+            performance.apply(udp, log["udp_id"])
         deployment.switch_to(candidate)
         svc.ctl("restart", WEB)
         if not web_only:
@@ -2962,12 +3201,12 @@ def uninstall():
     kernel.check_uninstall()
     check_owned()
     managed_files()
+    performance.restore()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
     for name in svc.service_files():
         (UNITS / name).unlink(missing_ok=True)
     svc.ctl("daemon-reload")
-    performance.restore()
     bbr.uninstall()
     CLI.unlink(missing_ok=True)
     for name in MODULES:
@@ -2978,7 +3217,7 @@ def uninstall():
     print(f"服务已移除，密钥和证书保留在 {DATA}。请检查云安全组和防火墙的旧规则。")
 
 
-def changes(args, previous, cfg):
+def changes(args, previous, cfg, protected=()):
     before = set(previous["nodes"]) if previous else set()
     after = set(cfg["nodes"])
     old_ports = set(svc.ports_for(previous)) if previous else set()
@@ -2994,12 +3233,16 @@ def changes(args, previous, cfg):
           "使用系统内核 BBR（保留自定义算法）" if args.bbr == "system" else
           "优先 BBRv3，换核需预检及确认，可选系统 BBR" if args.bbr == "v3" or not previous else
           "沿用当前内核，尝试将 CUBIC 调整为 BBR")
-    values, note = performance.plan(cfg) if args.udp_tuning else ({}, "保留系统设置")
+    values, note = performance.plan(cfg, protected) if args.udp_tuning else ({}, "保留系统设置")
     print("UDP Socket 上限", note)
     return values
 
 
 def inspect_performance(args):
+    if args.action == "diagnose" or args.operation == "status":
+        performance.notice()
+    elif args.plan:
+        performance.notice(deployment_only=True)
     try:
         cfg = read_state()[0] or {}
         state = kernel.read_state()
@@ -3018,9 +3261,14 @@ def inspect_performance(args):
     elif args.operation == "restore":
         performance.restore(args.plan)
     else:
-        values, note = performance.plan(cfg)
+        protected = set()
+        if not args.plan and not performance.recover(protected):
+            raise RuntimeError("无法安全应用 UDP 参数，未覆盖已有设置。")
+        values, note = performance.plan(cfg, protected)
         print("UDP Socket 上限", note)
-        if not args.plan and performance.apply(values):
+        if not args.plan and values:
+            if not performance.apply(values):
+                raise RuntimeError("UDP 调整没有提交，请核对当前状态。")
             print("现有连接不变。如需重新创建监听套接字，可在方便中断连接时运行 onevpn restart。")
 
 
@@ -3029,34 +3277,54 @@ def staging():
 
 
 def execute(args):
-    if args.action == "install" and not args.plan:
-        if kernel.read_state().get("phase") == "trial":
-            raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
-        with staging() as folder:
-            return execute_with_bins(args, Path(folder))
-    return execute_with_bins(args, BIN)
+    with contextlib.ExitStack() as resources:
+        return execute_command(args, resources)
 
 
-def execute_with_bins(args, binaries):
-    if args.action == "install" and args.plan:
-        admin = sys.platform.startswith("linux") and os.geteuid() == 0
-        if not admin:
-            print("权限受限，未读取已有安装。按全新安装预览，端口占用也可能不完整。请用 sudo bash OneVPN.sh --plan 核对升级。")
-        previous = read_state()[0] if admin else None
-        if admin and kernel.read_state().get("phase") == "trial":
-            print("内核试启动待确认，确认或回退之前无法升级。")
-        cfg = check_params(args, previous)
-        if admin:
-            svc.preflight(cfg, previous, fixed_ports(args))
-            network_status()
-        show_ports(cfg)
-        changes(args, previous, cfg)
-        return
+def install_plan(args, previous, limited=False):
+    trial = not limited and kernel.read_state().get("phase") == "trial"
+    if trial and not args.plan:
+        raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
+    cfg = check_params(args, previous)
+    interactive = not args.plan and sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
+    if limited:
+        print("权限受限，未读取已有安装。按全新安装预览，无法确认升级条件。请用 sudo bash OneVPN.sh --plan 核对升级。")
+        return cfg, interactive
+    previous_family = previous.get("egress", "dual") if previous else None
+    available = network_status()
+    decision = egress_plan(previous_family, args.egress, available)
+    if (not args.plan and not args.egress and sys.stdin.isatty() and
+            (decision.needs_choice or (interactive and args.mode is None and args.only is None))):
+        answer = choose_egress(decision.target, available)
+        if answer != decision.target:
+            decision = egress_plan(previous_family, answer, available)
+    cfg["egress"] = decision.target
+    describe_egress(decision)
+    if trial:
+        print("内核试启动待确认，确认或回退之前无法升级。")
+    if decision.reason:
+        if not args.plan:
+            raise ValueError(f"{decision.reason}，已停止安装或升级，保留原配置。")
+    else:
+        svc.preflight(cfg, previous, fixed_ports(args))
+        if args.plan and not trial:
+            if deployment.JOURNAL.exists():
+                print("软件更新尚未提交，须先恢复上次部署。")
+            else:
+                print("出口和端口预检通过，可以继续安装或升级。")
+    return cfg, interactive
+
+
+def execute_command(args, resources):
+    binaries = BIN
     if args.action in ("performance", "diagnose"):
         inspect_performance(args)
         return
-    previous, cred = read_state()
     op = args.action
+    if op == "status":
+        performance.notice()
+    limited = op == "install" and args.plan and (not sys.platform.startswith("linux") or os.geteuid() != 0)
+    previous, cred = (None, None) if limited else read_state()
     if op == "kernel":
         kernel.command(args.operation, previous is not None)
         return
@@ -3066,11 +3334,13 @@ def execute_with_bins(args, binaries):
     retired = set()
     udp = {}
     if op == "install":
-        cfg = check_params(args, previous)
-        interactive = sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
-        if args.egress is None and interactive and args.mode is None and args.only is None:
-            cfg["egress"] = choose_egress(cfg["egress"])
-        check_egress(cfg["egress"])
+        cfg, interactive = install_plan(args, previous, limited)
+        if args.plan:
+            if not limited:
+                performance.notice()
+            show_ports(cfg)
+            changes(args, previous, cfg)
+            return
         print("代理出口  " + p.EGRESS[cfg["egress"]])
         print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
         if not args.no_bbr:
@@ -3078,14 +3348,16 @@ def execute_with_bins(args, binaries):
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
-        svc.preflight(cfg, previous, fixed_ports(args))
         old_ports = set(svc.ports_for(previous)) if previous else set()
         ports = set(svc.ports_for(cfg))
         retired = old_ports - ports
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
-        udp = changes(args, previous, cfg)
+        protected = set()
+        performance.recover(protected)
+        udp = changes(args, previous, cfg, protected)
+        binaries = Path(resources.enter_context(staging()))
         release.install_bins(binaries, args.cache, reuse=BIN)
         if args.ufw:
             firewall(ports)
@@ -3182,7 +3454,7 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if (args.action == "diagnose" or (args.action == "performance" and (args.plan or args.operation == "status"))
+    if (args.action in ("diagnose", "status") or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
         execute(args)
         return

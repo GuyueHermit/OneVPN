@@ -493,6 +493,7 @@ class Tests(unittest.TestCase):
              patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
              patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \
              patch.object(onevpn, "activate"), patch.object(shutil, "which", return_value="ufw"), \
+             patch.object(onevpn, "network_status", return_value={"ipv4": True, "ipv6": True}), \
              patch.object(subprocess, "check_output", return_value="Status: active\n"), \
              patch.object(subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
             onevpn.execute(args)

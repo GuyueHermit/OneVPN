@@ -13,10 +13,10 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 1. **选择模式。** 首次安装回车使用精简模式。升级回车保留现有协议，包括旧版精简组合。想改用新版精简模式时输入 `1`。
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，新装回车启用 IPv4 + IPv6，升级保留原选择，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。只有一侧可用时，脚本会单独询问是否禁用另一侧。
+4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，新装回车启用 IPv4 + IPv6，升级保留原选择，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。原来限制的地址族不可用时，回车保留原选择并取消升级。详见[代理出口](#代理出口)。
 5. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本优先从 [v2.1.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.1.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.1.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.1.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
@@ -143,11 +143,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.0/OneVPN.sh -o OneVPN.sh
-echo '7024ee8cfacfad5289ba6036994dd00688fce0353848d5e7504dad7517b20280  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.1/OneVPN.sh -o OneVPN.sh
+echo 'f4571146e0fc32d975278fd0f8dc2643d042a17334de6995379e2d5e0144f16c  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -177,7 +177,7 @@ sudo bash OneVPN.sh --host vpn.example.com \
 
 ### 重新部署或换端口
 
-重复运行安装脚本会沿用上次的主机、证书模式、可用端口和凭据。**升级直接回车保留当前协议**。无交互终端或使用 `--accept-tos`、`--cert`、`--port`、`--acme`、`--plan` 跳过菜单时，未指定 `--mode` 或 `--only` 则新装默认精简，升级保留当前协议。指定 `--mode full` 或旧参数 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
+重复运行安装脚本会沿用上次的主机、证书模式、可用端口和凭据。**升级直接回车保留当前协议**。无交互终端或使用 `--accept-tos`、`--cert`、`--port`、`--acme`、`--plan` 跳过协议菜单时，未指定 `--mode` 或 `--only` 则新装默认精简，升级保留当前协议。指定 `--mode full` 或旧参数 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
 
 ```bash
 sudo onevpn install --mode full --port reality=9444
@@ -205,7 +205,11 @@ sudo bash OneVPN.sh --cache /opt/packages
 
 交互安装先查看已启用网卡上的地址，排除环回、链路本地、尚未就绪和失效地址。随后用本地套接字检查到上游 DNS 的选路和源地址，不发送探测数据包。系统缺少 `ip` 工具时会提示无法核对网卡，改用本地选路结果。配置在 NAT 后的私网 IPv4 也可用。
 
-仅检测到 IPv4 时，输入 `y` 就能禁用 IPv6 代理出口。仅检测到 IPv6 时则询问是否禁用 IPv4 出口。输入 `n` 保持双栈策略，日后网卡新增地址和路由时可自动使用。新装回车默认双栈，升级回车保留仍可用的原选择。两侧均未检测到出口时显示提示，不推荐单栈。使用 `sudo onevpn egress` 可随时查看检测结果。
+**网卡检测不会自动放宽出口策略。** 新装默认允许双栈。只有一侧可用时，输入 `y` 将代理限制在这一侧，输入 `n` 允许双栈。已有双栈策略回车仍允许双栈，目前只走有路由的一侧。已有单栈且该族可用时，回车保留限制。
+
+如果原来仅允许 IPv4，现在只检测到 IPv6，脚本会在下载候选程序、放行端口和切换服务前停止。反向情况同样处理。在这个冲突菜单中，回车或输入 `1` 保留原策略并取消升级，输入 `2` 显式切换到可用地址族，输入 `3` 允许双栈。没有检测到可用出口时，先修复路由再升级。
+
+无人值守升级不能满足原限制时会返回非零退出码。请先用 `sudo bash OneVPN.sh --plan` 查看原策略、检测结果、目标和当前有效地址族。需要改变策略时，在安装命令中明确指定 `--egress ipv4`、`--egress ipv6` 或 `--egress dual`。预览不会替你修改配置，也不会验证公网可达性。
 
 双栈可用时显示以下三个选项。
 
@@ -264,7 +268,9 @@ sudo onevpn performance apply --plan
 
 默认保留 Socket 缓冲区上限。若持续观察到本机缓冲区错误，可预览后用 `sudo onevpn performance apply` 尝试提高不足的上限。该设置影响整机，已打开的套接字可能需要等下次服务重启才有变化。方便断开连接时可运行 `sudo onevpn restart`。用 `sudo onevpn performance restore` 撤销受管调整。两条命令都不会换内核或重启服务器。
 
-高速、高延迟线路可用 `sudo onevpn url` 获取单独的 `mihomo-bdp.yaml`（需启用 Hysteria 2）。它只放宽 Mihomo 客户端的 Hysteria 2 接收窗口上限。部分线路下载更快，上行、延迟和内存表现可能变差。切回原链接即可恢复。
+发现 UDP 调整未完成时，先用 `sudo onevpn performance restore --plan` 预览，再用 `sudo onevpn performance restore` 恢复。直接执行 `apply` 会先恢复可确认的未完成调整，再决定是否需要提高上限。文件被修改或归属不明时，请先按[恢复说明](PERFORMANCE.md#中断恢复)核对。状态查询和预览不会修复或删除文件。
+
+高速、高延迟线路可用 `sudo onevpn url` 获取单独的 `mihomo-bdp.yaml`（需启用 Hysteria 2）。它只放宽 Mihomo 客户端的 Hysteria 2 接收窗口上限。在本次 30 秒独立下载中，500 Mbps / 150 ms 和 1 Gbps / 200 ms 的吞吐提高，负载时延、CPU 和内存开销也升高。独立上传没有重现此前短测的大幅降速。详见[实验报告](docs/performance-v2.1.1.md)。切回原链接即可恢复。
 
 安装参数 `--udp-tuning` 可在启动节点前应用上述调整，`--no-udp-tuning` 保留当前值（默认），与 `--no-bbr` 独立。参阅[适用条件、恢复方法与实测数据](PERFORMANCE.md)。
 
