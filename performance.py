@@ -378,8 +378,28 @@ def sockets(cfg):
             print(f"{proto} UDP/{port}  接收 {r}/{rb}  发送 {t}/{tb} 字节  累计 drops={drops}（按端口观察）")
 
 
+def network_startup():
+    """Inspect ifupdown and both Ubuntu Netplan backends, without reading private network files."""
+    units = ("networking.service", "systemd-networkd-wait-online.service", "NetworkManager-wait-online.service")
+    start, end = "ExecMainStartTimestampMonotonic", "ExecMainExitTimestampMonotonic"
+    details = run("systemctl", "show", "--no-pager", "-p", f"Id,LoadState,ActiveState,Result,{start},{end}", *units)
+    for block in details.split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        unit = fields.get("Id")
+        if unit not in units or fields.get("LoadState") != "loaded":
+            continue
+        a, b = number(fields.get(start, "")), number(fields.get(end, ""))
+        elapsed = (b-a)/1e6 if a and b and b >= a else None
+        failed = fields.get("ActiveState") == "failed" or fields.get("Result") == "timeout"
+        if elapsed is not None or failed:
+            print("最近一次网络启动任务", unit, f"{elapsed:.1f} 秒" if elapsed is not None else UNKNOWN)
+        if failed or (elapsed is not None and elapsed >= 30):
+            print("[建议关注] 网络启动失败或等待较长。请核对 DHCP、地址族和必需网卡。查看 journalctl -b -u", unit)
+
+
 def devices():
     print("虚拟化", run("systemd-detect-virt") or UNKNOWN)
+    network_startup()
     seen = set()
     for family in ("4", "6"):
         try:

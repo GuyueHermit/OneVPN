@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 入口脚本优先从 [v2.1.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.1.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
+**Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](TESTING.md#v211-验收)。
+
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。切换到新版精简模式后，请按安装器的提示为 Snell v6 放行端口（默认 TCP 13443）。既有凭据和仍可用的端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
@@ -147,7 +149,7 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.1/OneVPN.sh -o OneVPN.sh
-echo 'f4571146e0fc32d975278fd0f8dc2643d042a17334de6995379e2d5e0144f16c  OneVPN.sh' | sha256sum -c -
+echo '3eb403bf2f1b6c07be73603bfc4b247bc9b4b340fc75017be549c2aa16c036cf  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

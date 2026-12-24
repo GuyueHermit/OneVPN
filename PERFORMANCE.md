@@ -14,6 +14,8 @@ sudo onevpn performance apply --plan
 - `InErrors` 与其他子项可能重叠，避免相加。`NoPorts` 增加说明存在发往无监听端口的数据报。重启、计数倒退、IPv6 被禁用或缺字段按未知处理。softnet 丢弃覆盖多种协议。端口可能被复用，`ss` 的端口统计不证明进程归属。以上都不能直接推算公网丢包率。
 - 延迟测试只反映少量请求。下载还受路径拥塞、排队、丢包、服务器或客户端资源和拥塞控制影响。诊断没有观察到缓冲区错误时，优先比较固定节点的上下行和负载延迟。
 
+在 Ubuntu 使用 `sudo onevpn performance` 还会读取 systemd 记录的网络启动时间，包括 systemd-networkd、NetworkManager 等待网络就绪的任务和 ifupdown 的 `networking.service`。时间指最近一次运行。失败或达到 30 秒时会给出日志查询命令。检查 Netplan 中的必需网卡、DHCP 与地址族配置，避免远程操作时直接停用网络服务。看不到计时数据时不推断启动耗时。
+
 ## 可选的系统上限
 
 已有高值保持不变。默认安装等同于 `--no-udp-tuning`。确认存在需求后，可在安装时加 `--udp-tuning` 或单独执行下列命令。

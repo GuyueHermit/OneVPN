@@ -4,6 +4,43 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
+
+# Ubuntu cloud-init and unattended upgrades can still hold APT locks on first login.
+# Retry only a busy index lock. Keep the administrator's locks and service policy intact.
+onevpn_dependencies() (
+    local -a missing=()
+    if [[ ! -x /usr/bin/python3 ]]; then
+        missing+=(python3 python3-yaml)
+    elif ! /usr/bin/python3 -EsB -c 'import yaml' 2>/dev/null; then
+        missing+=(python3-yaml)
+    fi
+    [[ -x /usr/bin/curl ]] || missing+=(curl)
+    [[ -x /usr/bin/openssl ]] || missing+=(openssl)
+    [[ -s /etc/ssl/certs/ca-certificates.crt ]] || missing+=(ca-certificates)
+    (( ${#missing[@]} )) || return 0
+
+    echo "正在通过系统软件源补齐依赖：${missing[*]}"
+    local err attempt
+    err=$(mktemp /tmp/onevpn-apt.XXXXXXXX)
+    trap 'rm -f -- "$err"' EXIT
+    export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+    export NEEDRESTART_MODE="${NEEDRESTART_MODE:-l}"
+    umask 022
+    for ((attempt=0; ; attempt++)); do
+        if apt-get update 2>"$err"; then
+            cat "$err" >&2
+            break
+        fi
+        if (( attempt >= 12 )) || ! grep -Eq '(Could not get lock|Unable to lock directory) /var/lib/apt/lists' "$err"; then
+            cat "$err" >&2
+            return 1
+        fi
+        if (( attempt == 0 )); then echo "系统正在更新软件索引，最多等待 60 秒。"; fi
+        sleep 5
+    done
+    apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends "${missing[@]}"
+)
+
 preview=0
 for opt in "$@"; do
     case "$opt" in --version|--plan|--help|-h) preview=1 ;; esac
@@ -17,14 +54,7 @@ if (( ! preview )); then
         echo "需要使用 systemd 的 Debian 12+ 或 Ubuntu 22.04+ 服务器。" >&2
         exit 1
     fi
-    if [[ ! -x /usr/bin/python3 ]] || ! /usr/bin/python3 -EsB -c 'import yaml' 2>/dev/null ||
-        [[ ! -x /usr/bin/curl || ! -x /usr/bin/openssl || ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
-        echo "正在通过系统软件源安装依赖…"
-        (umask 022
-         export DEBIAN_FRONTEND=noninteractive
-         apt-get update
-         apt-get install -y --no-install-recommends python3 python3-yaml curl openssl ca-certificates)
-    fi
+    onevpn_dependencies
 fi
 if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>/dev/null; then
     echo "需要 Python 3.9 或更高版本。" >&2
@@ -2556,8 +2586,28 @@ def sockets(cfg):
             print(f"{proto} UDP/{port}  接收 {r}/{rb}  发送 {t}/{tb} 字节  累计 drops={drops}（按端口观察）")
 
 
+def network_startup():
+    """Inspect ifupdown and both Ubuntu Netplan backends, without reading private network files."""
+    units = ("networking.service", "systemd-networkd-wait-online.service", "NetworkManager-wait-online.service")
+    start, end = "ExecMainStartTimestampMonotonic", "ExecMainExitTimestampMonotonic"
+    details = run("systemctl", "show", "--no-pager", "-p", f"Id,LoadState,ActiveState,Result,{start},{end}", *units)
+    for block in details.split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        unit = fields.get("Id")
+        if unit not in units or fields.get("LoadState") != "loaded":
+            continue
+        a, b = number(fields.get(start, "")), number(fields.get(end, ""))
+        elapsed = (b-a)/1e6 if a and b and b >= a else None
+        failed = fields.get("ActiveState") == "failed" or fields.get("Result") == "timeout"
+        if elapsed is not None or failed:
+            print("最近一次网络启动任务", unit, f"{elapsed:.1f} 秒" if elapsed is not None else UNKNOWN)
+        if failed or (elapsed is not None and elapsed >= 30):
+            print("[建议关注] 网络启动失败或等待较长。请核对 DHCP、地址族和必需网卡。查看 journalctl -b -u", unit)
+
+
 def devices():
     print("虚拟化", run("systemd-detect-virt") or UNKNOWN)
+    network_startup()
     seen = set()
     for family in ("4", "6"):
         try:
