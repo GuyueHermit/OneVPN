@@ -58,13 +58,16 @@ def label(ax, title, unit, xlabel=""):
 
 
 def save(root, name, fig, *, preview=False):
-    fig.savefig(root/(name+".svg"), metadata={"Date": None})
+    svg = root / (name + ".svg")
+    fig.savefig(svg, metadata={"Date": None})
+    lines = svg.read_text(encoding="utf-8").splitlines()
+    svg.write_bytes("".join(line.rstrip() + "\n" for line in lines).encode("utf-8"))
     if preview:
         fig.savefig(root/(name+".png"), dpi=96)
     plt.close(fig)
 
 
-def plot(root, dest, preview):
+def plot(root, dest, preview, primary_only=False):
     table = read(root, "metrics")
     by = {(r["stage"], r["scene"], r["group"], r["mode"], r["direction"], int(r["flows"]),
            r["proto"], int(r["size"]), float(r["offered"]), r["metric"]): r for r in table}
@@ -103,24 +106,25 @@ def plot(root, dest, preview):
         label(ax, title, unit, "Link Mbps / idle target ms")
     save(dest, "independent", fig, preview=preview)
 
-    fig, axes = page("Where the larger window helps", "HY2 download   ·   Fixed RTT or bandwidth   ·   "+ERROR)
-    bw = ["B100", "S3", "B300", "B400", "S7", "B750", "B1000"]
-    delay = ["R20", "R50", "R100", "S7", "R200", "R250"]
-    for ax, scenarios, key, title, xlabel in (
-            (axes[0], bw, "rate", "Bandwidth sweep   /   150 ms", "Link Mbps"),
-            (axes[1], delay, "rtt", "RTT sweep   /   500 Mbps", "Target RTT (ms)"),
-            (axes[2], bw, "bdp_mib", "Bandwidth-delay product   /   150 ms", "Target BDP (MiB)")):
-        for g in "AC":
-            x = [float(by["main" if s in PRIMARY else "scan", s, g, "d", "d", 1, "hy2", 0, 0, "mbps"][key])
-                 for s in scenarios]
-            line(ax, x, [metric(s, g, stage="main" if s in PRIMARY else "scan") for s in scenarios], g)
-        label(ax, title, "Mbps", xlabel)
-    axes[2].axvline(8, ls="--", color="#6e8090", lw=1.2)
-    axes[2].text(8.3, .93, "8 MiB", transform=axes[2].get_xaxis_transform(), color="#526c82")
-    bars(axes[3], ["0%", "0.1%", "1%"], lambda g, i:
-         metric(["S3","S4","S5"][i], g, stage="other" if i else "main"))
-    label(axes[3], "Independent loss   /   200 Mbps, 150 ms", "Mbps", "Loss per direction")
-    save(dest, "paths", fig, preview=preview)
+    if not primary_only:
+        fig, axes = page("Where the larger window helps", "HY2 download   ·   Fixed RTT or bandwidth   ·   "+ERROR)
+        bw = ["B100", "S3", "B300", "B400", "S7", "B750", "B1000"]
+        delay = ["R20", "R50", "R100", "S7", "R200", "R250"]
+        for ax, scenarios, key, title, xlabel in (
+                (axes[0], bw, "rate", "Bandwidth sweep   /   150 ms", "Link Mbps"),
+                (axes[1], delay, "rtt", "RTT sweep   /   500 Mbps", "Target RTT (ms)"),
+                (axes[2], bw, "bdp_mib", "Bandwidth-delay product   /   150 ms", "Target BDP (MiB)")):
+            for g in "AC":
+                x = [float(by["main" if s in PRIMARY else "scan", s, g, "d", "d", 1, "hy2", 0, 0, "mbps"][key])
+                     for s in scenarios]
+                line(ax, x, [metric(s, g, stage="main" if s in PRIMARY else "scan") for s in scenarios], g)
+            label(ax, title, "Mbps", xlabel)
+        axes[2].axvline(8, ls="--", color="#6e8090", lw=1.2)
+        axes[2].text(8.3, .93, "8 MiB", transform=axes[2].get_xaxis_transform(), color="#526c82")
+        bars(axes[3], ["0%", "0.1%", "1%"], lambda g, i:
+             metric(["S3","S4","S5"][i], g, stage="other" if i else "main"))
+        label(axes[3], "Independent loss   /   200 Mbps, 150 ms", "Mbps", "Loss per direction")
+        save(dest, "paths", fig, preview=preview)
 
     fig, axes = page("Goodput over time", "Each point is a mean across 10 transfers. Shading shows 95% t intervals. The first 5 s are warm-up.")
     series = read(root, "series")
@@ -146,6 +150,8 @@ def plot(root, dest, preview):
             bars(ax, choices, pick)
             label(ax, ("Upload" if j == 0 else "Download")+"   /   "+LABELS[i], "Mbps")
     save(dest, "order", fig, preview=preview)
+    if primary_only:
+        return
 
     fig, axes = page("Download costs and concurrency", "CPU combines both engines, 100% = one vCPU. Memory is their summed RSS. Flow counts refer to CONNECT streams.")
     for g in "AC":
@@ -187,5 +193,6 @@ if __name__ == "__main__":
     parser.add_argument("--input", type=Path, default=Path(__file__).resolve().parent/"results/v2.1.1")
     parser.add_argument("--dest", type=Path, default=Path(__file__).resolve().parents[1]/"docs/figures-v2.1.1")
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--primary-only", action="store_true", help="Draw only the completed main and sequence panels")
     opts = parser.parse_args()
-    plot(opts.input, opts.dest, opts.preview)
+    plot(opts.input, opts.dest, opts.preview, opts.primary_only)

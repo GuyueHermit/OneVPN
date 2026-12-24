@@ -1,0 +1,139 @@
+{
+  "planned": 1570,
+  "completed": 1300,
+  "failed_attempts": 0,
+  "zero_delivery": 2,
+  "retries": 0,
+  "failures": [],
+  "start": "2026-12-24T13:17:14+00:00",
+  "finish": "2026-12-24T16:26:00+00:00",
+  "wall_s": 11325.97,
+  "trial_s": 66447.98,
+  "environment": {
+    "137cf31c4dfda0a3990e800aea577b418ff4d04d": {
+      "commit": "137cf31c4dfda0a3990e800aea577b418ff4d04d",
+      "baseline": "853eb097a778649f98f21bda9b1d9f9b49df5d3b",
+      "warm": 5,
+      "steady": 30,
+      "kernel": "6.1.0-59-cloud-amd64",
+      "debian": "12.15",
+      "cpu": "QEMU Virtual CPU version 2.5+",
+      "cores": 4,
+      "tcp": "cubic",
+      "cap": [
+        212992,
+        212992
+      ],
+      "mtu": 1500,
+      "tc": "tc utility, iproute2-6.1.0, libbpf 1.1.2",
+      "sing_box": "sing-box version 1.14.10",
+      "mihomo": "Mihomo Meta v1.19.35 linux amd64 with go1.26.12 Sat Dec 12 09:31:06 UTC 2026",
+      "engines": [
+        "ca4825ba317d5c3bdc0822e64216c0f103fa58e4d80e1b2ee38f4e6f073526d4",
+        "ad30edb02d7341fdadc7ec9d84e4a31206a001c6a6f99347bac3c3d1a18de39a"
+      ],
+      "harness": {
+        "longbench.py": "0364dd2877590aa46f8e471df46b8aa447be1316b27f169302961df7aa75226a",
+        "matrix.py": "272c0c9bea754be16b1c916d809a2028bc194954905879a685ba9d44ae9caf43",
+        "traffic.py": "65dcd5cad3a203debdaddca3c74693650a6c1e0667101db719ad3a226e1c95a6",
+        "instruments.py": "72b647bf04541b4aa6b3e704f1c8d58667744f527fed23eb9f06ff1fe67761c8",
+        "bench.py": "9d684f8b1821b729c606828ac71330abb8bff984b12c82a20d8ed958c107d92b"
+      },
+      "profile": "55fff8f77101d3ef56148bca76843570100f486245eaeed1a3abb96681324fbc"
+    },
+    "7f4a888dfc2e9a722cb6ec8a8fafe02e5beb6e57": {
+      "commit": "7f4a888dfc2e9a722cb6ec8a8fafe02e5beb6e57",
+      "baseline": "853eb097a778649f98f21bda9b1d9f9b49df5d3b",
+      "warm": 5,
+      "steady": 30,
+      "kernel": "6.1.0-59-cloud-amd64",
+      "debian": "12.15",
+      "cpu": "QEMU Virtual CPU version 2.5+",
+      "cores": 4,
+      "tcp": "cubic",
+      "cap": [
+        212992,
+        212992
+      ],
+      "mtu": 1500,
+      "tc": "tc utility, iproute2-6.1.0, libbpf 1.1.2",
+      "sing_box": "sing-box version 1.14.10",
+      "mihomo": "Mihomo Meta v1.19.35 linux amd64 with go1.26.12 Sat Dec 12 09:31:06 UTC 2026",
+      "engines": [
+        "ca4825ba317d5c3bdc0822e64216c0f103fa58e4d80e1b2ee38f4e6f073526d4",
+        "ad30edb02d7341fdadc7ec9d84e4a31206a001c6a6f99347bac3c3d1a18de39a"
+      ],
+      "harness": {
+        "longbench.py": "960b99a0250657b6e899d6097bafc995e70b8a9e82f30e798fb44b33935a158e",
+        "matrix.py": "272c0c9bea754be16b1c916d809a2028bc194954905879a685ba9d44ae9caf43",
+        "traffic.py": "65dcd5cad3a203debdaddca3c74693650a6c1e0667101db719ad3a226e1c95a6",
+        "instruments.py": "72b647bf04541b4aa6b3e704f1c8d58667744f527fed23eb9f06ff1fe67761c8",
+        "bench.py": "9d684f8b1821b729c606828ac71330abb8bff984b12c82a20d8ed958c107d92b"
+      },
+      "profile": "55fff8f77101d3ef56148bca76843570100f486245eaeed1a3abb96681324fbc"
+    }
+  },
+  "min_available_kib": 3691676,
+  "max_available_kib": 3706320,
+  "measured": {
+    "capacity": {
+      "planned": 20,
+      "complete": 20
+    },
+    "main": {
+      "planned": 240,
+      "complete": 240
+    },
+    "mid": {
+      "planned": 40,
+      "complete": 0
+    },
+    "multi": {
+      "planned": 60,
+      "complete": 0
+    },
+    "order": {
+      "planned": 180,
+      "complete": 180
+    },
+    "other": {
+      "planned": 200,
+      "complete": 200
+    },
+    "scan": {
+      "planned": 100,
+      "complete": 44
+    },
+    "separate": {
+      "planned": 10,
+      "complete": 0
+    },
+    "tuic-alias": {
+      "planned": 10,
+      "complete": 0
+    },
+    "tuic-rewrite": {
+      "planned": 20,
+      "complete": 0
+    },
+    "udp": {
+      "planned": 270,
+      "complete": 256
+    },
+    "version": {
+      "planned": 60,
+      "complete": 0
+    },
+    "wait": {
+      "planned": 360,
+      "complete": 360
+    }
+  },
+  "native_source": {
+    "udp_load.c": "aaddc5caddf6c10a88a8429bff8ee4574520a76605f965bf048e9c052a042939",
+    "udp_load.py": "72c1a4bb1c4019c0c90c4f3d902e9e85ea2168e063fe69d2acd9d8a7d4125315"
+  },
+  "native_binary": [
+    "a462781b0db947774d8bd8da7be8ceaef33cde8151b85645904850d8bef47482"
+  ]
+}
