@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+import bbr
 import certs
 import profiles as p
 import release
@@ -20,7 +21,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "onevpn.py")
+MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -41,6 +42,8 @@ def parser():
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
+    deploy.add_argument("--no-bbr", action="store_true",
+                        help="本次不调整系统 TCP 拥塞控制。默认在内核支持时将 CUBIC 切换为 BBR")
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
     deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
@@ -266,7 +269,7 @@ def switch_to(directory):
     link.replace(LIVE)
 
 
-def activate(cfg, cred, files, install=False, web_only=False, retired=()):
+def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable_bbr=False):
     """Stage all artifacts; keep previous configuration until both services are healthy."""
     old = LIVE.resolve(strict=True) if LIVE.exists() else None
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
@@ -303,6 +306,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=()):
         raise
     if old and old.parent == DATA and old.name.startswith("set-"):
         shutil.rmtree(old)
+    if install and enable_bbr:
+        bbr.enable()
 
 
 def firewall(ports):
@@ -323,6 +328,7 @@ def uninstall():
     for name in svc.service_files():
         (UNITS / name).unlink(missing_ok=True)
     svc.ctl("daemon-reload")
+    bbr.uninstall()
     CLI.unlink(missing_ok=True)
     for name in MODULES:
         (APP / name).unlink(missing_ok=True)
@@ -339,6 +345,7 @@ def execute(args):
         if sys.platform.startswith("linux"):
             svc.preflight(cfg, previous, fixed_ports(args))
         show_ports(cfg)
+        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else "内核支持时将系统默认 CUBIC 切换为 BBR"))
         return
     previous, cred = read_state()
     op = args.action
@@ -349,6 +356,8 @@ def execute(args):
     if op == "install":
         cfg = check_params(args, previous)
         print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
+        if not args.no_bbr:
+            print("自检通过后，如内核支持，将系统默认 TCP 拥塞控制从 CUBIC 切换为 BBR。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
@@ -381,6 +390,7 @@ def execute(args):
         if op == "restart":
             svc.ctl("restart", WEB, CORE)
         print(f"{cfg['host']}  ·  {mode_summary(cfg['nodes'])}")
+        print(f"系统默认 TCP 拥塞控制  {bbr.current()}")
         print(svc.port_summary(cfg))
         for unit in (CORE, WEB, TIMER):
             print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
@@ -421,7 +431,8 @@ def execute(args):
                                  for name, body in files.items()):
             print("运行配置未变，无需重启。")
             return
-        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired)
+        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
+                 enable_bbr=op == "install" and not args.no_bbr)
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))

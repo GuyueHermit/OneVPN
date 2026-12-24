@@ -15,7 +15,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 4. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本会从[固定提交](https://github.com/GuyueHermit/OneVPN/blob/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh)下载单文件安装程序，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v1.6.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.6.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+
+**系统 TCP 拥塞控制**　安装和升级通过自检后，脚本默认尝试将服务器的 CUBIC 切换为内核自带的 BBR。此项影响整台服务器的新 TCP 连接。要保留原设置，可在上面命令末尾将 `bash` 换成 `bash -s -- --no-bbr`。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。切换到新版精简模式后，请按安装器的提示为 Snell v6 放行端口（默认 TCP 13443）。既有凭据和仍可用的端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
 
@@ -140,11 +142,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://raw.githubusercontent.com/GuyueHermit/OneVPN/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.6.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://raw.githubusercontent.com/GuyueHermit/OneVPN/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh -o OneVPN.sh
-echo 'd913d11ceaffa7447266f61b1ccb4b49f642a1d4f84aac7bd8cc804c072a50f3  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.6.0/OneVPN.sh -o OneVPN.sh
+echo '89bd61c59cd830a2b336e5ade9e6e23a29708ff31379976cbff7379561cb43a0  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -198,12 +200,23 @@ sudo bash OneVPN.sh --cache /opt/packages
 
 本地包与在线下载均按 `release.py` 中的 SHA-256 校验。缺少系统依赖时仍需访问 APT。自动申请证书也需要公网验证。源代码目录中的 `sudo bash install.sh` 与单文件安装命令等效。
 
+## TCP 拥塞控制
+
+精简、完整和自定义模式共用相同策略。仅当当前算法为 `cubic` 时，安装器才会检查内核是否提供 `bbr`，必要时尝试加载 `tcp_bbr` 模块。已使用 BBR 或其他算法时保留现状。内核不支持、权限不足或发现同名非受管文件时会提示并继续完成安装。脚本不更换内核、不重启系统、不改变队列规则。BBR 版本由系统内核决定。Hysteria 2 的 QUIC 传输不使用此 TCP 参数。
+
+```bash
+sudo bash OneVPN.sh --no-bbr    # 仅本次跳过调整，已生效的 BBR 会保留
+sudo onevpn status              # 查看系统默认算法
+```
+
+OneVPN 通过 `/etc/modules-load.d/onevpn-bbr.conf` 和 `/etc/sysctl.d/99-onevpn-bbr.conf` 持久化自身的切换。卸载时只清理内容仍与安装器一致的受管文件。若受管 sysctl 文件仍在且当前算法仍是 BBR，卸载会恢复 CUBIC。原先已启用的 BBR 不由安装器接管。预览、证书续期和凭据轮换均不调整拥塞控制。
+
 ## 运维与安全
 
 | 命令 | 用途 |
 | --- | --- |
 | `sudo onevpn url` | 查看订阅链接和原生客户端配置路径 |
-| `sudo onevpn status` | 查看安装模式、服务状态、端口、证书到期时间 |
+| `sudo onevpn status` | 查看安装模式、系统默认 TCP 拥塞控制、服务状态、端口和证书到期时间 |
 | `sudo onevpn ports` | 查看运行配置对应的入站端口 |
 | `sudo onevpn check` | 验证服务端配置、各端口进程归属、证书、订阅正文和无效令牌 |
 | `sudo onevpn restart` | 重启服务并自检 |

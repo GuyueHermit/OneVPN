@@ -4,7 +4,7 @@
 
 | 层次 | 环境 | 结果 |
 | --- | --- | --- |
-| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 50 项测试通过，覆盖安装模式与菜单、UFW 放行参数、停用端口核验、分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
+| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 62 项测试通过，覆盖 BBR 检测、安装模式与菜单、UFW 放行参数、停用端口核验、分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
 | 分流与规则更新 | Mihomo 1.19.35、FlClash 0.9.7 内核、sing-box 1.14.10、MetaCubeX 中国规则集与本地 DoH 服务 | 验证节点域名解析、国内外 DNS 出口、局域网、GeoSite、IPv4 和 IPv6、未知域名解析到大陆地址、规则初次下载失败后恢复、更新失败沿用缓存、服务端主 DNS 返回 503 后切换到备用 DNS |
 | 公网规则和 DNS | 本机临时 Shadowsocks 2022 节点、真实 HTTPS 端点 | 另行用全新缓存验证两个规则文件通过 OneVPN 下载。百度和 Google 的域名均返回 DNS 结果，日志显示国内 DNS 直连，1.1.1.1 和 8.8.8.8 通过代理连接 |
 | 自动优选 | Mihomo 1.19.35、FlClash 0.9.7 内核、两个本地 HTTP 测试节点 | 首先选择低延迟节点 B，B 下线后切到 A，B 恢复后重新切回。每一步都发起新连接并核对实际响应来自哪个节点 |
@@ -17,6 +17,12 @@
 当前精简模式包含 Hysteria 2、VLESS REALITY Vision、Snell v6 和 Shadowsocks 2022。单元测试验证了新装和升级时菜单回车均选精简，升级时输入 `4` 或无交互升级保留原协议。旧版精简切换后，默认端口只移除 TCP 9443、新增 TCP 13443，订阅令牌和已有凭据保持不变。
 
 在 Windows x86_64 上使用 sing-box 1.14.10、Caddy 2.11.9 和 Mihomo 1.19.35 验证新版精简模式。以 localhost 和 127.0.0.1 分别测试，主订阅与小火箭完整配置的 4 个节点、旧版分享链接的 3 个节点均通过 HTTPS 和 UDP 回环测试。兼容订阅通过配置检查。小火箭配置使用 Mihomo 验证，未在 iOS 真机测试。
+
+### v1.6.0 的 TCP 拥塞控制
+
+BBR 自动化测试使用临时文件模拟内核参数和持久配置，模拟加载模块，不修改测试机网络。覆盖默认启用、跳过调整、安装自检失败、内核不支持、权限不足、重复执行、手工配置保护和卸载还原。预览安装计划不会尝试加载模块。
+
+在可恢复的 Linux 测试机上，可先记录 `sysctl -n net.ipv4.tcp_congestion_control` 的输出。若初始值为 `cubic` 且内核支持 BBR，安装并通过自检后应显示 `bbr`。新建 TCP 下载连接，用 `ss -tin` 核对实际算法。卸载后应恢复先前的 CUBIC。已自行启用 BBR 的机器应保留原配置。
 
 ### 历史版本验证
 
@@ -52,6 +58,7 @@ bash -n OneVPN.sh
 bash OneVPN.sh --plan
 bash OneVPN.sh --plan --mode full
 bash OneVPN.sh --plan --only hy2,reality
+bash OneVPN.sh --plan --no-bbr
 ```
 
 检查真实内核互通时，需让 `sing-box`、`caddy`、`mihomo`、`openssl` 位于 PATH 中，也可以通过环境变量 `SB`、`CADDY`、`MIHOMO`、`OPENSSL` 提供可执行文件的绝对路径。建议在隔离的测试环境中运行。

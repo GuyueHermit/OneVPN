@@ -4,8 +4,9 @@ set -euo pipefail
 umask 077
 
 onevpn_start() {
-    local wanted='d913d11ceaffa7447266f61b1ccb4b49f642a1d4f84aac7bd8cc804c072a50f3'
-    local url='https://raw.githubusercontent.com/GuyueHermit/OneVPN/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh'
+    local wanted='89bd61c59cd830a2b336e5ade9e6e23a29708ff31379976cbff7379561cb43a0'
+    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v1.6.0/OneVPN.sh'
+    local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/OneVPN.sh'
     local file='' script_dir='' option preview=0
     local -a run=(bash)
     for option in "$@"; do
@@ -29,7 +30,8 @@ onevpn_start() {
         ONEVPN_TMP=$(mktemp /tmp/onevpn-install.XXXXXXXX)
         trap 'rm -f -- "$ONEVPN_TMP"' EXIT
         file="$ONEVPN_TMP"
-        if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 90 "$url" -o "$file"; then
+        local -a fetch=(curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 90)
+        if ! "${fetch[@]}" "$url" -o "$file" && ! "${fetch[@]}" "$mirror" -o "$file"; then
             echo '无法从 GitHub 下载安装程序，请检查服务器网络后重试。' >&2
             return 1
         fi

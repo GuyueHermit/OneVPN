@@ -32,7 +32,7 @@ if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>
 fi
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(mktemp -d /tmp/onevpn.XXXXXXXX)
-trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
+trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
@@ -1169,6 +1169,102 @@ def obtain(settings, binary, folder):
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(crt), str(key), password="")
     return crt.read_text(encoding="ascii"), key.read_text(encoding="ascii")
 ONEVPN_CERTS_END
+cat > "$src/bbr.py" <<'ONEVPN_BBR_END'
+"""Optional host TCP tuning. Only take ownership of the CUBIC -> BBR change."""
+from pathlib import Path
+import subprocess
+import sys
+
+
+CURRENT = Path("/proc/sys/net/ipv4/tcp_congestion_control")
+AVAILABLE = CURRENT.with_name("tcp_available_congestion_control")
+MODULE = Path("/etc/modules-load.d/onevpn-bbr.conf")
+SYSCTL = Path("/etc/sysctl.d/99-onevpn-bbr.conf")
+MARKER = "# OneVPN managed file\n"
+MODULE_TEXT = MARKER + "tcp_bbr\n"
+SYSCTL_TEXT = MARKER + "net.ipv4.tcp_congestion_control = bbr\n"
+
+
+def current():
+    try:
+        return CURRENT.read_text(encoding="ascii").strip()
+    except OSError:
+        return "未知"
+
+
+def _set(algorithm):
+    CURRENT.write_text(algorithm + "\n", encoding="ascii")
+    if current() != algorithm:
+        raise OSError(f"内核未确认切换到 {algorithm}")
+
+
+def _owned(path, content):
+    return not path.is_symlink() and path.is_file() and path.read_bytes() == content.encode("ascii")
+
+
+def enable():
+    """Best effort, after a successful deployment. Never change the queue discipline."""
+    before = current()
+    if before != "cubic":
+        print(f"TCP 拥塞控制  {before}（保留系统设置）")
+        return
+
+    created = []
+    applied = False
+    switching = False
+    try:
+        files = ((MODULE, MODULE_TEXT), (SYSCTL, SYSCTL_TEXT))
+        for path, content in files:
+            if path.is_symlink() or (path.exists() and not _owned(path, content)):
+                raise OSError(f"保留已有文件 {path}")
+        if "bbr" not in AVAILABLE.read_text(encoding="ascii").split():
+            subprocess.run(["modprobe", "tcp_bbr"], capture_output=True, timeout=10, check=True)
+            if "bbr" not in AVAILABLE.read_text(encoding="ascii").split():
+                raise OSError("当前内核未提供 BBR")
+
+        for path, content in files:
+            if _owned(path, content):
+                continue
+            path.parent.mkdir(exist_ok=True)
+            with path.open("x", encoding="ascii", newline="\n") as f:
+                created.append(path)
+                f.write(content)
+            path.chmod(0o644)
+        if current() != before:
+            raise OSError("系统设置已发生变化")
+        switching = True
+        _set("bbr")
+        applied = True
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"未能启用 BBR，VPN 已安装。{exc}", file=sys.stderr)
+    finally:
+        if not applied:
+            if switching and current() == "bbr":
+                try:
+                    _set(before)
+                except OSError as exc:
+                    print(f"请检查系统 TCP 拥塞控制。{exc}", file=sys.stderr)
+            for path in reversed(created):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    print(f"请检查 {path}。{exc}", file=sys.stderr)
+    print(f"TCP 拥塞控制  {current()}")
+
+
+def uninstall():
+    """Leave pre-existing and subsequently edited settings in the administrator's hands."""
+    try:
+        if _owned(SYSCTL, SYSCTL_TEXT):
+            SYSCTL.unlink()
+            if current() == "bbr":
+                _set("cubic")
+                print("已恢复安装前的 TCP 拥塞控制 cubic。")
+        if _owned(MODULE, MODULE_TEXT):
+            MODULE.unlink()
+    except OSError as exc:
+        print(f"请检查系统 TCP 拥塞控制配置。{exc}", file=sys.stderr)
+ONEVPN_BBR_END
 cat > "$src/onevpn.py" <<'ONEVPN_ONEVPN_END'
 #!/usr/bin/env python3
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
@@ -1185,6 +1281,7 @@ import subprocess
 import sys
 import tempfile
 
+import bbr
 import certs
 import profiles as p
 import release
@@ -1192,7 +1289,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "onevpn.py")
+MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -1213,6 +1310,8 @@ def parser():
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
+    deploy.add_argument("--no-bbr", action="store_true",
+                        help="本次不调整系统 TCP 拥塞控制。默认在内核支持时将 CUBIC 切换为 BBR")
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
     deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
@@ -1438,7 +1537,7 @@ def switch_to(directory):
     link.replace(LIVE)
 
 
-def activate(cfg, cred, files, install=False, web_only=False, retired=()):
+def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable_bbr=False):
     """Stage all artifacts; keep previous configuration until both services are healthy."""
     old = LIVE.resolve(strict=True) if LIVE.exists() else None
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
@@ -1475,6 +1574,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=()):
         raise
     if old and old.parent == DATA and old.name.startswith("set-"):
         shutil.rmtree(old)
+    if install and enable_bbr:
+        bbr.enable()
 
 
 def firewall(ports):
@@ -1495,6 +1596,7 @@ def uninstall():
     for name in svc.service_files():
         (UNITS / name).unlink(missing_ok=True)
     svc.ctl("daemon-reload")
+    bbr.uninstall()
     CLI.unlink(missing_ok=True)
     for name in MODULES:
         (APP / name).unlink(missing_ok=True)
@@ -1511,6 +1613,7 @@ def execute(args):
         if sys.platform.startswith("linux"):
             svc.preflight(cfg, previous, fixed_ports(args))
         show_ports(cfg)
+        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else "内核支持时将系统默认 CUBIC 切换为 BBR"))
         return
     previous, cred = read_state()
     op = args.action
@@ -1521,6 +1624,8 @@ def execute(args):
     if op == "install":
         cfg = check_params(args, previous)
         print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
+        if not args.no_bbr:
+            print("自检通过后，如内核支持，将系统默认 TCP 拥塞控制从 CUBIC 切换为 BBR。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
@@ -1553,6 +1658,7 @@ def execute(args):
         if op == "restart":
             svc.ctl("restart", WEB, CORE)
         print(f"{cfg['host']}  ·  {mode_summary(cfg['nodes'])}")
+        print(f"系统默认 TCP 拥塞控制  {bbr.current()}")
         print(svc.port_summary(cfg))
         for unit in (CORE, WEB, TIMER):
             print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
@@ -1593,7 +1699,8 @@ def execute(args):
                                  for name, body in files.items()):
             print("运行配置未变，无需重启。")
             return
-        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired)
+        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
+                 enable_bbr=op == "install" and not args.no_bbr)
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))

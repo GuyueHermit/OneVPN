@@ -20,6 +20,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
+import bbr
 import certs
 import onevpn
 import profiles
@@ -35,6 +36,123 @@ def config(*opts):
 
 def example_keys(_, kind):
     return {"private": kind + "-private", "public": kind + "-public"}
+
+
+class BbrTests(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        for key in ("CURRENT", "AVAILABLE", "MODULE", "SYSCTL"):
+            stack.enter_context(patch.object(bbr, key, root / key))
+        bbr.CURRENT.write_text("cubic\n")
+        bbr.AVAILABLE.write_text("reno cubic bbr\n")
+        self.run = stack.enter_context(patch.object(subprocess, "run"))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        self.errors = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_enable_reinstall_uninstall(self):
+        bbr.enable()
+        bbr.enable()
+        self.assertEqual(bbr.current(), "bbr")
+        self.assertEqual(bbr.MODULE.read_bytes(), bbr.MODULE_TEXT.encode())
+        self.assertEqual(bbr.SYSCTL.read_bytes(), bbr.SYSCTL_TEXT.encode())
+        self.run.assert_not_called()
+        bbr.uninstall()
+        self.assert_untouched()
+
+    def assert_untouched(self):
+        self.assertEqual(bbr.current(), "cubic")
+        self.assertFalse(bbr.SYSCTL.exists())
+        self.assertFalse(bbr.MODULE.exists())
+
+    def test_load_module_when_missing(self):
+        bbr.AVAILABLE.write_text("reno cubic\n")
+        self.run.side_effect = lambda *a, **kw: bbr.AVAILABLE.write_text("reno cubic bbr\n")
+        bbr.enable()
+        self.assertEqual(self.run.call_args.args[0], ["modprobe", "tcp_bbr"])
+        self.assertEqual(bbr.current(), "bbr")
+
+    def test_unsupported_is_nonfatal(self):
+        bbr.AVAILABLE.write_text("reno cubic\n")
+        for error in (None, FileNotFoundError(), subprocess.CalledProcessError(1, "modprobe"),
+                      subprocess.TimeoutExpired("modprobe", 10)):
+            self.run.side_effect = error
+            bbr.enable()
+            self.assert_untouched()
+        self.assertIn("未能启用 BBR", self.errors.getvalue())
+
+    def test_read_only_sysctl_rolls_back_files(self):
+        with patch.object(bbr, "_set", side_effect=PermissionError()):
+            bbr.enable()
+        self.assert_untouched()
+
+    def test_failed_write_verification_restores_cubic(self):
+        real_set = bbr._set
+        def verify(name):
+            real_set(name)
+            if name == "bbr":
+                raise OSError("readback failed")
+        with patch.object(bbr, "_set", side_effect=verify):
+            bbr.enable()
+        self.assert_untouched()
+
+    def test_existing_algorithm_is_not_adopted(self):
+        for name in ("bbr", "reno", "dctcp"):
+            bbr.CURRENT.write_text(name)
+            bbr.enable()
+            bbr.uninstall()
+            self.assertEqual(bbr.current(), name)
+            self.assertFalse(bbr.SYSCTL.exists())
+        self.run.assert_not_called()
+
+    def test_preserve_foreign_and_edited_files(self):
+        bbr.SYSCTL.write_text("custom")
+        bbr.enable()
+        bbr.uninstall()
+        self.assertEqual(bbr.SYSCTL.read_text(), "custom")
+        self.assertEqual(bbr.current(), "cubic")
+        self.assertFalse(bbr.MODULE.exists())
+        bbr.SYSCTL.unlink()
+        bbr.enable()
+        bbr.SYSCTL.write_text(bbr.SYSCTL_TEXT + "# manual edit")
+        bbr.uninstall()
+        self.assertTrue(bbr.SYSCTL.exists())
+        self.assertEqual(bbr.current(), "bbr")
+
+    def test_do_not_override_later_runtime_change(self):
+        bbr.enable()
+        bbr.CURRENT.write_text("reno")
+        bbr.uninstall()
+        self.assertEqual(bbr.current(), "reno")
+        self.assertFalse(bbr.SYSCTL.exists())
+
+    def test_failed_health_check_does_not_tune_host(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(onevpn, "DATA", Path(tmp)), \
+             patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "switch_to"), \
+             patch.object(onevpn, "install_files"), patch.object(services, "ctl"), \
+             patch.object(services, "validate"), patch.object(services, "health", side_effect=RuntimeError("test")):
+            with self.assertRaisesRegex(RuntimeError, "test"):
+                onevpn.activate({}, {"token": "test"}, {}, install=True, enable_bbr=True)
+        self.assert_untouched()
+
+    def test_switch_only_after_successful_install(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(onevpn, "DATA", Path(tmp)), \
+             patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "switch_to"), \
+             patch.object(onevpn, "install_files"), patch.object(services, "ctl"), \
+             patch.object(services, "validate"), patch.object(services, "health") as check:
+            check.side_effect = lambda *a, **kw: self.assert_untouched()
+            for install, enabled in [(False, False), (True, False), (True, True)]:
+                onevpn.activate({}, {"token": "test"}, {}, install=install, enable_bbr=enabled)
+                self.assertEqual(bbr.current(), "bbr" if enabled else "cubic")
+        self.assertEqual(check.call_count, 3)
+
+    def test_missing_procfs_is_nonfatal(self):
+        bbr.CURRENT.unlink()
+        bbr.enable()
+        self.run.assert_not_called()
+        self.assertFalse(bbr.MODULE.exists())
+        self.assertFalse(bbr.SYSCTL.exists())
 
 
 class Tests(unittest.TestCase):
@@ -187,6 +305,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(cfg["ports"], self.cfg["ports"])
         removed = services.ports_for(self.cfg).keys() - services.ports_for(cfg).keys()
         self.assertEqual(activate.call_args.kwargs["retired"], removed)
+        self.assertTrue(activate.call_args.kwargs["enable_bbr"])
         self.assertIn(("udp", 8443), removed)
         self.assertNotIn(("tcp", 8443), removed)
         self.assertIn(("tcp", 9443), removed)
@@ -334,8 +453,11 @@ class Tests(unittest.TestCase):
         args = onevpn.parser().parse_args(["install", "--plan"])
         with patch.object(onevpn, "read_state", return_value=(None, None)), \
              patch.object(services, "preflight"), patch.object(release, "install_bins") as install, \
-             patch.object(certs, "obtain") as obtain, contextlib.redirect_stdout(io.StringIO()) as log:
+             patch.object(bbr, "enable") as enable, patch.object(certs, "obtain") as obtain, \
+             contextlib.redirect_stdout(io.StringIO()) as log:
             onevpn.execute(args)
+        enable.assert_not_called()
+        self.assertIn("BBR", log.getvalue())
         self.assertIn("HTTP-01", log.getvalue())
         self.assertIn("精简模式（4 个节点）", log.getvalue())
         self.assertIn("13443/tcp", log.getvalue())
@@ -343,6 +465,17 @@ class Tests(unittest.TestCase):
         self.assertNotIn("1194/udp", log.getvalue())
         install.assert_not_called()
         obtain.assert_not_called()
+
+    def test_bbr_default_and_opt_out(self):
+        for opts, enabled in (([], True), (["--no-bbr"], False)):
+            args = onevpn.parser().parse_args(["install", "--host", "vpn.example.org", "--accept-tos", *opts])
+            with patch.object(onevpn, "read_state", return_value=(None, None)), \
+                 patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
+                 patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt","key")), \
+                 patch.object(onevpn, "activate") as activate, patch.object(profiles, "keypair", example_keys), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                onevpn.execute(args)
+            self.assertEqual(activate.call_args.kwargs["enable_bbr"], enabled)
 
     def test_shadowrocket_subscription(self):
         nodes = base64.b64decode(self.files["shadowrocket.txt"], validate=True).decode().splitlines()
