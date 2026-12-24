@@ -258,6 +258,51 @@ class Tests(unittest.TestCase):
                 self.assertEqual((rule["type"], rule["format"], rule["behavior"]), ("http", "mrs", behavior))
                 self.assertEqual((rule["proxy"], rule["interval"]), ("OneVPN", 86400))
 
+    def test_steam_split_precedes_process_and_geo(self):
+        for name in ("clash.yaml", "compat.yaml"):
+            with self.subTest(name=name):
+                cfg = yaml.safe_load(self.files[name])
+                rules = cfg["rules"]
+                dl, sites = "onevpn-steam-download", "onevpn-steam"
+                order = ["IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+                         f"RULE-SET,{dl},DIRECT", f"RULE-SET,{sites},OneVPN",
+                         "PROCESS-NAME,steam.exe,OneVPN", "PROCESS-NAME,steamwebhelper.exe,OneVPN",
+                         "DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
+                         "RULE-SET,onevpn-geoip-cn,DIRECT"]
+                self.assertEqual([r for r in rules if r in order], order)
+                providers = cfg["rule-providers"]
+                policy = cfg["dns"]["nameserver-policy"]
+                for key, resolvers in [(dl, profiles.CN_DOH), (sites, cfg["dns"]["nameserver"])]:
+                    self.assertEqual(providers[key]["type"], "inline")
+                    self.assertEqual(providers[key]["behavior"], "domain")
+                    self.assertEqual(policy["rule-set:" + key], resolvers)
+                downloads = set(providers[dl]["payload"])
+                services = set(providers[sites]["payload"])
+                self.assertTrue({"+.steamcontent.com", "dl.steam.clngaa.com", "steampipe.akamaized.net",
+                                 "client-update.fastly.steamstatic.com"} <= downloads)
+                self.assertTrue({"+.steampowered.com", "+.steamcommunity.com", "+.steamserver.net",
+                                 "+.steamstatic.com", "+.steamusercontent.com", "+.steamchina.com"} <= services)
+                self.assertFalse(downloads & services)
+                self.assertFalse({"+.akamaihd.net", "+.akamaized.net", "+.windows.net"} & (downloads | services))
+
+    def test_steam_shadowrocket_matches_clash_without_process_rules(self):
+        desktop = yaml.safe_load(self.files["clash.yaml"])
+        mobile = yaml.safe_load(self.files["shadowrocket.yaml"])
+        legacy = self.files["shadowrocket.conf"].splitlines()
+        policy = mobile["dns"]["nameserver-policy"]
+        expected = []
+        for key, target in [("onevpn-steam-download", "DIRECT"), ("onevpn-steam", "OneVPN")]:
+            for pattern in desktop["rule-providers"][key]["payload"]:
+                kind = "DOMAIN-SUFFIX" if pattern.startswith("+.") else "DOMAIN"
+                expected.append(f"{kind},{pattern.removeprefix('+.')},{target}")
+                resolvers = profiles.CN_DOH if target == "DIRECT" else mobile["dns"]["nameserver"]
+                self.assertEqual(policy[pattern], resolvers)
+        for rules in (mobile["rules"], legacy):
+            self.assertFalse(any(r.startswith("PROCESS-") for r in rules))
+            end = rules.index("DOMAIN-SUFFIX,cn,DIRECT")
+            self.assertEqual(rules[end - len(expected):end], expected)
+            self.assertLess(end, rules.index("GEOIP,CN,DIRECT"))
+
     def test_dns_policy_and_bootstrap(self):
         for name in ("clash.yaml", "compat.yaml"):
             cfg = yaml.safe_load(self.files[name])
@@ -306,7 +351,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(current, cfg)
         self.assertEqual(json.dumps(cred, sort_keys=True), original)
         self.assertIn(url, log.getvalue())
-        self.assertEqual(len(yaml.safe_load(files["clash.yaml"])["rule-providers"]), 2)
+        providers = yaml.safe_load(files["clash.yaml"])["rule-providers"]
+        self.assertEqual(set(providers), {"onevpn-geosite-cn", "onevpn-geoip-cn",
+                                          "onevpn-steam-download", "onevpn-steam"})
 
     def test_first_install_public_ip_and_no_email(self):
         args = onevpn.parser().parse_args(["install"])

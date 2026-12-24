@@ -158,7 +158,15 @@ def main(root):
                 for extra in ([], ["--android"]):
                     result = subprocess.check_output([os.environ["CONCORD"], "-t", "-c", file, *extra],
                                                      cwd=root, timeout=15, stderr=out)
-                    assert not json.loads(result)["warnings"]
+                    warnings = json.loads(result)["warnings"]
+                    if file == "shadowrocket.yaml":
+                        # Shadowrocket uses aliases alongside the native Mihomo fields.
+                        # Only this dedicated iOS file may report these redundant keys.
+                        warnings = [w for w in warnings if not (
+                            w.get("level") == "info" and w.get("code") == "proxy_option"
+                            and w.get("key") in {"version", "preshared-key"}
+                            and w.get("message", "").endswith("is ignored: unknown key"))]
+                    assert not warnings, (file, warnings)
         print("Production config checks passed.", flush=True)
 
         origin = http.server.ThreadingHTTPServer((IP, 0), Handler)

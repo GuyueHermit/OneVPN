@@ -1,6 +1,6 @@
 # OneVPN
 
-用一条 Linux 命令安装 12 个节点。导入订阅后，中国大陆流量默认直连，其他公网流量自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
+用一条 Linux 命令安装 12 个节点。导入订阅后，Steam 游戏下载直连，登录、商店和社区走代理。其他流量按地区分流，中国大陆默认直连，境外自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
 
 ## 安装
 
@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 2. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。首次安装默认启用全部协议，不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 3. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.3.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
+入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.4.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。原有节点选择、凭据和可用端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
 
@@ -25,13 +25,26 @@ Clash 完整订阅 `clash.yaml` 和兼容订阅 `compat.yaml` 自带以下设置
 | 访问目标 | Mihomo 需要解析域名时 | 连接方式 |
 | --- | --- | --- |
 | 常用内网地址及 `localhost`、`.lan`、`.local`、`.home.arpa` | 系统 DNS | 直连 |
-| `.cn` 或 GeoSite 中国域名库命中 | 直连阿里云、腾讯 DNSPod 的加密 DNS | 直连 |
+| Steam 游戏下载、补丁和客户端更新的已知下载域名 | 国内加密 DNS | 直连 |
+| Steam 登录、商店、社区、好友和其他已识别的服务域名 | 通过 OneVPN 使用境外加密 DNS | OneVPN 自动优选 |
+| 其余 `.cn` 或 GeoSite 中国域名库命中 | 直连阿里云、腾讯 DNSPod 的加密 DNS | 直连 |
 | 直接访问 IP | 无需 DNS | GeoIP 中国大陆 IPv4、IPv6 直连，其他公网 IP 走 OneVPN |
 | 其余域名 | 通过 OneVPN 使用 Cloudflare、Google 的加密 DNS | 解析结果命中中国大陆 IP 时直连，否则走 OneVPN |
 
-Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) 的 GeoSite 和 GeoIP 中国规则子集。两份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/) 在客户端分别缓存，每 24 小时检查一次更新，无需下载全球数据库或定期重跑安装脚本。在客户端规则集列表里可以查看 `onevpn-geosite-cn` 和 `onevpn-geoip-cn`。更新失败时保留已有缓存。首次下载未成功时，内置的局域网和 `.cn` 规则仍生效，其他公网流量先走 OneVPN。此时请检查节点是否可用，然后刷新规则集。
+Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) 的 GeoSite 和 GeoIP 中国规则子集。两份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/) 在客户端分别缓存，每 24 小时检查一次更新，无需下载全球数据库或定期重跑安装脚本。在客户端规则集列表里可以查看 `onevpn-geosite-cn` 和 `onevpn-geoip-cn`。更新失败时保留已有缓存。首次下载未成功时，内置的局域网、Steam 和 `.cn` 规则仍生效，其他公网流量先走 OneVPN。此时请检查节点是否可用，然后刷新规则集。
 
 分流仅覆盖交给 Mihomo 处理的流量和 [DNS 查询](https://wiki.metacubex.one/config/dns/)。客户端的 DNS 覆写、浏览器自带安全 DNS 或绕过系统代理的应用会影响结果。节点本身的域名先由国内 DNS 解析，确保代理可以启动。全局模式会跳过分流规则，在 `OneVPN` 中手动选择 `DIRECT` 也会让默认代理流量直连。
+
+### Steam 下载直连
+
+使用完整或兼容订阅的「规则」模式即可。局域网传输优先直连，随后按 [Mihomo 规则顺序](https://wiki.metacubex.one/config/rules/) 先检查下载，再检查其他 Steam 服务，最后才匹配国内通用规则。连接记录中可以看到这两条[内置规则集](https://wiki.metacubex.one/config/rule-providers/)。
+
+- **`onevpn-steam-download → DIRECT`** 匹配游戏、更新和使用 SteamPipe 的创意工坊文件，例如 `*.steamcontent.com`、`dl.steam.clngaa.com`、`st.dl.eccdnx.com`。直连使用设备本地网络，具体下载节点由 Steam 分配。
+- **`onevpn-steam → OneVPN`** 匹配登录、商店、社区、好友聊天、云存档和页面资源。即使解析到中国大陆公网 IP，`store.steampowered.com`、`steamcommunity.com` 等也会使用所选代理。默认跟随自动优选。
+
+小火箭完整配置和旧版 `shadowrocket.conf` 使用相同的域名清单，展开为逐条域名规则。纯节点订阅不带分流。Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
+
+如果桌面端连接记录里没有 Steam 流量，可启用客户端的 TUN 模式，完全退出并重新打开 Steam。本项目不强制开启 TUN。Mihomo 能识别 Steam 进程时，会把未命中下载和局域网规则的客户端连接交给 OneVPN。新 CDN、只显示 IP 的连接或混用同一域名的流量可能无法精确区分，例如和社区图片共用域名的旧版工坊文件会走代理。独立游戏进程仍按常规规则分流。
 
 ## 需要开放的端口
 
@@ -66,7 +79,7 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 | `shadowrocket.txt` | 旧版纯节点订阅，默认 8 种分享链接，保留给已有用户 |
 | `shadowrocket.conf` | 旧版单独的分流配置，与旧版纯节点订阅配合使用 |
 
-**Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 规则集的内核。
+**Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 和内置规则集的内核。
 
 ### 小火箭一次导入
 
@@ -76,7 +89,7 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 默认导出 **11 个节点**。原来的 8 种分享链接以外，完整配置还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。服务器仍部署 OpenVPN，Clash 完整订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
 
-小火箭配置默认把局域网、`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 测速组。组内优先使用支持 UDP 的节点，默认 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+小火箭配置优先匹配局域网和 Steam 规则，随后将 `.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 测速组。组内优先使用支持 UDP 的节点，默认 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
 
@@ -104,11 +117,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.3.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.4.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.3.0/OneVPN.sh -o OneVPN.sh
-echo '588f149a07669f32bbdfe0687aaa4906a1b4c1b15e36c2e3b25035f3f5705281  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.4.0/OneVPN.sh -o OneVPN.sh
+echo '1c0cbe59684a5acb2fe13287e4ff85a735c952d6c157122689567702cc42d21e  OneVPN.sh' | sha256sum -c -
 ```
 
 在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
@@ -190,7 +203,7 @@ sudo bash OneVPN.sh --cache /opt/packages
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可使用下面的固定版本入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.4.0/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。

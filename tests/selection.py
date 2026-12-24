@@ -28,7 +28,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.server.delay is None:
             return
         time.sleep(self.server.delay)
-        self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        try:
+            self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        except ConnectionError:
+            # A slow health probe can still be pending on engine shutdown.
+            return
         self.close_connection = False
 
     def do_GET(self):
@@ -62,9 +66,12 @@ def main(folder):
 
         mobile = "--shadowrocket" in sys.argv
         cfg = profiles.shadowrocket_profile(dict(zip(("a", "b"), nodes)), "Test") if mobile else profiles.profile(nodes)
-        # Keep the selection test offline. Routing and provider updates have their own test.
-        del cfg["rule-providers"], cfg["dns"]
-        cfg["rules"] = ["MATCH,OneVPN"]
+        # Keep Steam rules and remove only the remote dependencies.
+        del cfg["dns"]
+        cfg["rule-providers"] = {k: v for k, v in cfg["rule-providers"].items() if v["type"] == "inline"}
+        if not cfg["rule-providers"]:
+            del cfg["rule-providers"]
+        cfg["rules"] = [*profiles.priority_rules(inline=not mobile), "MATCH,OneVPN"]
         auto = cfg["proxy-groups"][-1]
         auto.update(interval=1, url="http://192.0.2.1/generate_204")
         api, mixed = free_port(), free_port()
@@ -88,6 +95,15 @@ def main(folder):
                     finally:
                         conn.close()
 
+                def routed(host, target):
+                    conn = http.client.HTTPConnection(IP, mixed, timeout=3)
+                    try:
+                        conn.request("GET", f"http://{host}/check")
+                        response = conn.getresponse()
+                        return response.status == 204 and response.getheader("X-Test-Proxy") == target
+                    finally:
+                        conn.close()
+
                 def wait(target):
                     deadline = time.monotonic() + 22
                     while time.monotonic() < deadline:
@@ -96,15 +112,9 @@ def main(folder):
                         try:
                             expected = "Test " + target if mobile else target
                             if (mobile or selected("OneVPN") == auto["name"]) and selected(auto["name"]) == expected:
-                                conn = http.client.HTTPConnection(IP, mixed, timeout=3)
-                                try:
-                                    conn.request("GET", "http://192.0.2.1/check")
-                                    response = conn.getresponse()
-                                    if response.status == 204 and response.getheader("X-Test-Proxy") == target:
-                                        print("Selected and routed via", target, flush=True)
-                                        return
-                                finally:
-                                    conn.close()
+                                if routed("192.0.2.1", target) and routed("store.steampowered.com", target):
+                                    print("Default and Steam routes selected", target, flush=True)
+                                    return
                         except (OSError, http.client.HTTPException):
                             pass
                         time.sleep(.3)

@@ -40,6 +40,34 @@ LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
 GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
+STEAM_DL, STEAM = "onevpn-steam-download", "onevpn-steam"
+# Match the download exceptions before their parent service domains. Only
+# dedicated hosts on shared CDNs belong here. Never bypass a CDN wholesale.
+STEAM_DOMAINS = {
+    STEAM_DL: (
+        "+.steamcontent.com", "+.content.steamchina.com",
+        "steampipe.akamaized.net", "steampipe-kr.akamaized.net", "steampipe-partner.akamaized.net",
+        "dl.steam.clngaa.com", "dl.steam.ksyna.com", "st.dl.bscstorage.net", "st.dl.eccdnx.com",
+        "st.dl.pinyuncloud.com", "xz.pphimalayanrt.com", "lv.queniujq.cn",
+        "steampipe.steamcontent.tnkjmec.com", "cdn.mileweb.cs.steampowered.com.8686c.com",
+        "steam.cdn.on.net", "steam.cdn.orcon.net.nz", "steam.cdn.slingshot.co.nz", "steam.cdn.webra.ru",
+        "client-download.steampowered.com", "client-update.steamstatic.com",
+        "client-update.akamai.steamstatic.com", "client-update.fastly.steamstatic.com",
+        "client-update.cloudflare.steamstatic.com", "client-update.queniuqe.com",
+    ),
+    STEAM: (
+        "+.steampowered.com", "+.steamserver.net", "+.steamcommunity.com", "+.steamstatic.com",
+        "+.steamusercontent.com", "+.steam-chat.com", "+.steam-api.com", "+.steamgames.com",
+        "+.steamconnecttest.com", "+.steamchina.com", "+.steamdeck.com", "+.steamos.cloud",
+        "+.steam.tv", "+.s.team", "+.wmsjsteam.com", "gstore.val.manlaxy.com",
+        "steampowered.com.8686c.com", "steamstatic.com.8686c.com",
+        "steambroadcast.akamaized.net", "steammobile.akamaized.net", "steamcdn-a.akamaihd.net",
+        "steamcommunity-a.akamaihd.net", "steamcommunity-a.akamaihd.net.edgesuite.net",
+        "steamstore-a.akamaihd.net", "steamusercontent-a.akamaihd.net", "steamuserimages-a.akamaihd.net",
+        "steamvideo-a.akamaihd.net", "steamcloudsweden.blob.core.windows.net", "steamugcquincy.blob.core.windows.net",
+    ),
+}
+STEAM_PROCESSES = ("steam.exe", "steamwebhelper.exe", "steam", "steamwebhelper", "steam_osx")
 
 
 def is_ip(host):
@@ -260,33 +288,53 @@ def cn_ruleset(name, source, behavior):
             "interval": 86400, "proxy": "OneVPN"}
 
 
-def split_dns():
+def split_dns(inline=True):
     local = ["+." + domain for domain in LAN_SUFFIXES]
+    overseas = [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]
+    policy = {pattern: ["system"] for pattern in local}
+    for name, domains in STEAM_DOMAINS.items():
+        servers = CN_DOH if name == STEAM_DL else overseas
+        if inline:
+            policy["rule-set:" + name] = servers
+        else:
+            policy.update(dict.fromkeys(domains, servers))
+    policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
     return {"enable": True, "ipv6": True, "enhanced-mode": "fake-ip",
             "fake-ip-filter": local,
             "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
             "proxy-server-nameserver": CN_DOH,
-            "nameserver-policy": {**{pattern: ["system"] for pattern in local},
-                                  "+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH},
-            "nameserver": [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]}
+            "nameserver-policy": policy, "nameserver": overseas}
 
 
-def direct_rules():
+def priority_rules(inline=False):
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
+    for name, domains in STEAM_DOMAINS.items():
+        target = "DIRECT" if name == STEAM_DL else "OneVPN"
+        if inline:
+            rules.append(f"RULE-SET,{name},{target}")
+        else:
+            # Shadowrocket also needs the rules when inline providers aren't supported.
+            for domain in domains:
+                kind = "DOMAIN-SUFFIX" if domain.startswith("+.") else "DOMAIN"
+                rules.append(f"{kind},{domain.removeprefix('+.')},{target}")
+    if inline:
+        # A desktop Steam connection manager may connect by IP. Match only
+        # the client itself, after LAN and known downloads, never game ports.
+        rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
 def split_rules():
     # Let the IP set resolve unclassified domains with the default overseas DoH.
-    return [*direct_rules(), f"RULE-SET,{CN_SITE},DIRECT",
+    return [*priority_rules(inline=True), f"RULE-SET,{CN_SITE},DIRECT",
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
-def profile(nodes):
+def base_profile(nodes, *, inline):
     names = [p["name"] for p in nodes]
     # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
     candidates = [p["name"] for p in nodes if p.get("udp")] or names
@@ -296,10 +344,17 @@ def profile(nodes):
                "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
                "max-failed-times": 2}]
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(),
-            "rule-providers": {CN_SITE: cn_ruleset(CN_SITE, "geosite", "domain"),
-                               CN_IP: cn_ruleset(CN_IP, "geoip", "ipcidr")},
-            "rules": split_rules()}
+            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline)}
+
+
+def profile(nodes):
+    cfg = base_profile(nodes, inline=True)
+    providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
+                 for name, domains in STEAM_DOMAINS.items()}
+    providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
+    providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
+    cfg.update({"rule-providers": providers, "rules": split_rules()})
+    return cfg
 
 
 def shadowrocket_link(name, node, prefix):
@@ -356,7 +411,7 @@ def shadowrocket_profile(proxies, prefix):
         nodes.append(node)
     if not nodes:
         return None
-    cfg = profile(nodes)
+    cfg = base_profile(nodes, inline=False)
     # Target the speed test group directly. A previous manual selection in a
     # different profile should not change the default for this configuration.
     auto = cfg["proxy-groups"][1]
@@ -367,7 +422,7 @@ def shadowrocket_profile(proxies, prefix):
         "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
         "url": f"{GEO_BASE}/geosite/cn.yaml", "path": "./ruleset/onevpn-geosite-cn.yaml",
         "proxy": "OneVPN"}}
-    cfg["rules"] = [*direct_rules(), f"RULE-SET,{CN_SITE},DIRECT", "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
+    cfg["rules"] = [*priority_rules(), f"RULE-SET,{CN_SITE},DIRECT", "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
     return cfg
 
 
@@ -392,7 +447,7 @@ def shadowrocket_docs(proxies):
         "", "[Proxy Group]",
         f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
         "url=https://www.gstatic.com/generate_204",
-        "", "[Rule]", *direct_rules(),
+        "", "[Rule]", *priority_rules(),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
     return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}

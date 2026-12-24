@@ -23,6 +23,17 @@ import urllib.request
 from smoke import IP, M, SB, pick, test_certificates, wait_ready
 import profiles as p
 
+# Exercise suffix matches, exact CDNs and nested exceptions using local services.
+DOWNLOADS = ("cache1-lax1.steamcontent.com", "alibaba.cdn.steampipe.steamcontent.com",
+             "cdn-qc.content.steamchina.com", "st.dl.eccdnx.com", "dl.steam.clngaa.com",
+             "xz.pphimalayanrt.com", "lv.queniujq.cn", "steampipe.akamaized.net",
+             "client-update.fastly.steamstatic.com", "client-download.steampowered.com")
+SERVICES = ("login.steampowered.com", "store.steampowered.com", "api.steampowered.com",
+            "cmp1-tyo3.steamserver.net", "ext1.cm.steampowered.com", "steamcommunity.com",
+            "images.steamusercontent.com", "store.fastly.steamstatic.com", "store.steamchina.com",
+            "steamcommunity-a.akamaihd.net", "steam-chat.com")
+CN_ADDRESSES = {"unlisted.example", "other.akamaized.net", "notsteamcontent.com", *SERVICES}
+
 
 def dns_response(data, label, queries):
     pos, labels = 12, []
@@ -34,12 +45,24 @@ def dns_response(data, label, queries):
     queries.add((name, label))
     qtype = int.from_bytes(data[pos + 1:pos + 3], "big")
     # A previously unknown domain resolving to a mainland IP must still match GeoIP.
-    address = "223.5.5.5" if name == "unlisted.example" else IP if label == "DIRECT" else "192.0.2.2"
+    address = "223.5.5.5" if name in CN_ADDRESSES else IP if label == "DIRECT" else "192.0.2.2"
     answer = b""
     if qtype == 1:
         answer = struct.pack("!HHHIH", 0xc00c, 1, 1, 30, 4) + socket.inet_aton(address)
     return (data[:2] + struct.pack("!HHHHH", 0x8180, 1, int(bool(answer)), 0, 0)
             + data[12:pos + 5] + answer)
+
+
+def query_a(port, host, expected):
+    name = b"".join(bytes([len(part)]) + part.encode() for part in host.split(".")) + b"\0"
+    query = struct.pack("!HHHHHH", 1234, 0x100, 1, 0, 0, 0) + name + struct.pack("!HH", 1, 1)
+    with socket.socket(type=socket.SOCK_DGRAM) as client:
+        client.settimeout(5)
+        client.connect((IP, port))
+        client.send(query)
+        answer = client.recv(4096)
+    assert answer[:2] == query[:2] and answer[6:8] == b"\0\1", (host, answer[:12])
+    assert socket.inet_ntoa(answer[-4:]) == expected, (host, answer[-4:])
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -166,16 +189,29 @@ def main(root, stack):
                 (root / "Country.mmdb").write_bytes(response.read())
     else:
         cfg = p.profile([foreign])
+    client = shutil.which("curl") if "--process" in sys.argv and not mobile else None
+    if "--process" in sys.argv:
+        assert client, "Process matching needs curl and a desktop profile"
+        # A second local application stands in for Steam. Python probes still
+        # test the ordinary rules for exactly the same hosts and addresses.
+        i = cfg["rules"].index("PROCESS-NAME,steam.exe,OneVPN")
+        cfg["rules"][i] = f"PROCESS-NAME,{Path(client).name},OneVPN"
     cfg["proxies"].append({"name": "test-cn-ip", "type": "http", "server": IP, "port": listen("cn-ip")})
     # Intercept literal mainland destinations instead of sending a probe to a real IP.
     ip_rule = "GEOIP,CN,DIRECT" if mobile else "RULE-SET," + p.CN_IP + ",DIRECT"
     cfg["rules"][cfg["rules"].index(ip_rule)] = ip_rule.replace("DIRECT", "test-cn-ip")
     mixed = cfg["mixed-port"] = pick(set())
+    dns_port = pick({mixed}, "tcp udp")
+    cfg["dns"]["listen"] = f"{IP}:{dns_port}"
+    # Ask the actual policy resolvers for these test hosts instead of a synthetic fake IP.
+    cfg["dns"]["fake-ip-filter"].extend((*DOWNLOADS, *SERVICES))
     cfg["tls"] = {"custom-certifactes": [ca.read_text()]}
     cfg["log-level"] = "info"
     cfg["proxy-groups"][-1]["url"] = f"http://{IP}:{origin}/generate_204"
     cache = {}
     for name, spec in cfg["rule-providers"].items():
+        if spec["type"] == "inline":
+            continue
         kind = spec["url"].split("/")[-2]
         path = "/" + kind + "." + spec["format"]
         if mobile and os.getenv("SR_GEO"):
@@ -220,7 +256,9 @@ def main(root, stack):
                      "Missing initial rule download attempts")
             probe("test.example.cn", "DIRECT")
             probe("1.1.1.1", "proxy")
-            print("Cold start with unreachable providers: .cn and proxy fallback OK.", flush=True)
+            probe(DOWNLOADS[0], "DIRECT")
+            probe(SERVICES[0], "proxy")
+            print("Cold start with unreachable providers: Steam, .cn and proxy fallback OK.", flush=True)
             state["offline"] = False
             wait_for(loaded, "Rule cache was not initialized after recovery")
             assert all((path, "proxy", 200) in state["requests"] for path in cache), state["requests"]
@@ -234,9 +272,29 @@ def main(root, stack):
             probe("[2606:4700:4700::1111]", "proxy")
             probe("www.google.com", "proxy")
             probe("unlisted.example", "cn-ip")
+            for host in DOWNLOADS:
+                query_a(dns_port, host, IP)
+                probe(host, "DIRECT")
+            for host in SERVICES:
+                query_a(dns_port, host, "223.5.5.5")
+                probe(host, "proxy")
+            probe("other.akamaized.net", "cn-ip")
+            probe("notsteamcontent.com", "cn-ip")
+            if client:
+                for host, target in [(IP, "DIRECT"), (DOWNLOADS[0], "DIRECT"),
+                                     (SERVICES[0], "proxy"), ("223.5.5.5", "proxy")]:
+                    output = subprocess.check_output(
+                        [client, "-q", "-fsS", "--noproxy", "", "--proxy", f"http://{IP}:{mixed}",
+                         "--max-time", "6", f"http://{host}:{origin}/probe"], timeout=8)
+                    assert output.decode() == target, (host, target, output)
+                print("Process fallback matched a literal mainland address after LAN and download rules.", flush=True)
             expected = {("tunnel.example", "DIRECT"), ("www.baidu.com", "DIRECT"), ("test.example.cn", "DIRECT"),
-                        ("www.google.com", "proxy"), ("unlisted.example", "proxy")}
+                        ("www.google.com", "proxy"), ("unlisted.example", "proxy"),
+                        ("other.akamaized.net", "proxy"), ("notsteamcontent.com", "proxy")}
+            expected.update((host, "DIRECT") for host in DOWNLOADS)
+            expected.update((host, "proxy") for host in SERVICES)
             assert state["queries"] == expected, state["queries"]
+            print("Steam CDN and client downloads direct; services with a CN IP proxied; DNS paths OK.", flush=True)
             print("Domestic / foreign DoH, LAN, GeoSite, IPv4, IPv6 and DNS-to-GeoIP rules OK.", flush=True)
             state["requests"].clear()
             state["offline"] = True
@@ -244,6 +302,8 @@ def main(root, stack):
                      "Mihomo did not refresh the providers")
             probe("www.bilibili.com", "DIRECT")
             probe("114.114.114.114", "cn-ip")
+            probe("st.dl.eccdnx.com", "DIRECT")
+            probe("store.steampowered.com", "proxy")
             assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded()
             print("Scheduled refresh returned 503; active rules and files retained.", flush=True)
         except Exception:
