@@ -1,4 +1,4 @@
-"""Summarize every measurement, including failed trials. Run from any checkout."""
+"""Recompute the historical short test from explicitly provided temporary JSONL files."""
 import csv
 import json
 from pathlib import Path
@@ -8,7 +8,6 @@ import sys
 METRICS = ("idle", "down", "up", "load_p50", "load_p95", "udp_mbps", "udp_p50", "udp_p95",
            "jitter", "loss", "s_rcv", "s_snd", "c_rcv", "c_snd", "cpu_pct", "rss_mib")
 BASE = ("run", "scene", "proto", "group", "mbps", "rtt", "loss_pct")
-ROOT = Path(__file__).resolve().parent / "results"
 
 
 def rows(files):
@@ -33,9 +32,9 @@ def rows(files):
 
 
 if __name__ == "__main__":
-    files = [Path(arg) for arg in sys.argv[1:]] or list(ROOT.glob("*.jsonl"))
+    files = [Path(arg) for arg in sys.argv[1:]]
     if not files:
-        sys.exit("No measurement files")
+        sys.exit("Supply the JSONL files from a new run. Historical summary: tests/results/summary.csv")
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow([*BASE, "trials", "ok"] + [k + suffix for k in METRICS for suffix in ("_mean", "_sd")])
     writer.writerows(rows(files))

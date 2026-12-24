@@ -14,3 +14,8 @@ clash.yaml
 proxies.yaml
 compat.yaml
 *.log
+tests/udp_load
+tests/results/**/*.jsonl
+tests/results/**/burst.txt
+*.ok
+*.err
