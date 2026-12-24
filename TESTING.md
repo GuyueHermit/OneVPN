@@ -1,5 +1,54 @@
 # OneVPN 测试说明
 
+## v2.2.1 验收
+
+本次从 v2.2.0 升级。保留原 158 项单元测试，新增 24 项，检查端口历史迁移、跳跃范围冲突、服务凭据容量、防火墙状态、预检结果和轮换失败提示。三个原本依赖真实路由的测试改用明确的双栈输入。出口检测及策略矩阵仍独立执行。
+
+| 平台 | 验证结果 |
+| --- | --- |
+| Ubuntu 26.04.1 LTS x86_64 | 两台隔离的 WHPX/QEMU 虚拟机，Linux 7.0.0-48-generic、systemd 259.9、Python 3.14.4。两台均在常规和 `unshare -n` 无路由环境各通过 182 项。验证 UFW、systemd、端口恢复、v2.2.0 升级、设备容量和本地证书签发 |
+| Debian 12 x86_64 | Linux 6.1.0-59-cloud-amd64、systemd 252。常规和无路由环境各通过 182 项。另测五组模式的交互与非交互升级、出口限制、DNS 故障切换、UDP 调整和联合回滚 |
+| Windows x86_64 | Python 3.9.25 和 3.14.8 各执行 182 项，各通过 181 项，跳过 1 项 POSIX SIGKILL 测试。另有 24 组集成命令通过，覆盖 Mihomo、Concord、分流、选线、Shadowrocket YAML、分享链接、设备和 Pebble |
+
+三台 Linux 测试机从源码构建的单文件与发布候选包逐字节一致。Ubuntu 上的 UFW 默认拒绝入站。独立命名空间中的 Pebble 通过 veth 向 lego 发起 HTTP-01 和 TLS-ALPN-01 验证。签发失败和 SIGKILL 后恢复进程清理本次新增的验证规则，保留手工改动。卸载后使用原配置重装，伪终端收到放行询问。删除受管规则后只读预检失败，显式授权可恢复。改写注释或改成拒绝规则后，安装停止，卸载也保留手工规则。
+
+升级测试比较七个节点、订阅端口、全部身份及令牌、IPv4 出口、UFW 记录与实际规则、HY2 跳跃文件与 nftables 表。另用隔离网络验证主订阅 7 个节点和独立设备 5 个节点的实际请求、跳跃期间的连接、设备轮换及撤销。容量测试使用双栈推荐模式和临时证书。分别生成两套含 19 台额外设备的订阅配置，按旧版缩进输出为 1,063,565 和 1,063,569 字节，新版紧凑输出为 923,188 和 923,192 字节。两个样本添加第 22 台时均被拒绝，服务 PID 与当前配置保持不变。实际可用数量取决于各自的配置。
+
+### 复现本版补丁测试
+
+常规测试使用下文的 Python 依赖。无路由测试在一次性 Linux 虚拟机中以 root 运行 `unshare -n python3 -Bm unittest discover -s tests -v`。
+
+`tests/patch_vm.py` 只用于可销毁的 QEMU 虚拟机。它会启用 UFW、修改防火墙、安装及卸载测试实例。准备快照，主机名设为 `onevpn-lab`，配置测试路由、TCP 22 管理口和控制台。按下文准备 `/root/cache`、`/root/lab.crt`、`/root/lab.key` 和指向本机的 `onevpn.test`。安装 UFW、nftables、util-linux、iproute2、OpenSSL 和 Pebble，确保 root 能直接调用 `pebble`。以下命令从 v2.2.1 源码目录运行。
+
+```bash
+# 全新快照，UFW 初始未启用，测试脚本放行管理口后设置默认拒绝入站
+python3 -Bu tests/patch_vm.py --disposable-qemu interruption
+python3 -Bu tests/patch_vm.py --disposable-qemu http
+python3 -Bu tests/patch_vm.py --disposable-qemu cycle
+
+# 另一个全新快照，脚本临时占用 TCP 80，验证 TLS-ALPN-01
+python3 -Bu tests/patch_vm.py --disposable-qemu tls
+```
+
+另外两项各用独立快照。先放行管理口并启用 UFW，按下例安装各自的前置版本。用 `/root/old/OneVPN.sh` 存放已校验的 v2.2.0 单文件。
+
+```bash
+opts=(--cache /root/cache --host onevpn.test --cert /root/lab.crt --key /root/lab.key
+      --no-bbr --no-udp-tuning --mode recommended --ufw)
+
+# 升级快照
+bash /root/old/OneVPN.sh "${opts[@]}" --egress ipv4 --hy2-hop 23000-23007 \
+  --port hy2=19115 --port ss=17888 --port snell=17889 --port reality=18000 \
+  --port tuic=17001 --port trojan=18002 --port anytls=18003
+python3 -Bu tests/patch_vm.py --disposable-qemu upgrade
+
+# 容量快照，预先配置双栈测试网卡
+bash OneVPN.sh "${opts[@]}" --egress dual
+python3 -Bu tests/patch_vm.py --disposable-qemu capacity
+```
+
+证书测试使用隔离 CA，未向公网 Let's Encrypt 发起测试签发。未复测 arm64、手机真机、云安全组或长时性能。本版重点复测 Ubuntu 26.04，其他 Ubuntu 版本的既有记录见下节。
+
 ## v2.2.0 验收
 
 本版从 v2.1.0 升级，包含原计划在 v2.1.1 修复的两项可靠性问题。v2.1.1 没有单独发布。测试使用一次性 QEMU 虚拟机和本地服务，不需要生产订阅。

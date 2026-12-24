@@ -683,7 +683,7 @@ def ios_import_route(settings, token):
 <main style="max-width:400px;margin:12vh auto;padding:24px">
 <div style="font-weight:750;color:#086b60;letter-spacing:1px">OneVPN</div>
 <h1 style="font-size:28px;margin:24px 0 8px">导入小火箭配置</h1>
-<p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 自动优选</p>
+<p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 稳定优先</p>
 <a href="shadowrocket://config/add/{url}" rel="noreferrer"
 style="display:block;padding:15px;background:#086b60;color:white;text-align:center;border-radius:14px;font-weight:650;text-decoration:none">导入 Shadowrocket ↗</a>
 <p>在小火箭里确认下载并使用配置即可。</p>
@@ -768,6 +768,21 @@ def device_profiles(settings, cred, cert, key, config, proxies):
         yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"))
 
 
+CREDENTIAL_LIMIT = 1024 * 1024
+CREDENTIAL_RESERVE = 8 * 1024
+
+
+def credential_json(name, obj):
+    """Each service loads one credential. systemd also charges its ID."""
+    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    size = len(text.encode("utf-8"))
+    budget = CREDENTIAL_LIMIT - CREDENTIAL_RESERVE - len(name.encode("utf-8"))
+    if size > budget:
+        raise ValueError(f"{name} 为 {size} 字节，超过 systemd 单服务凭据预算 {budget} 字节"
+                         "（预留 8 KiB）。请减少独立设备或协议。")
+    return text
+
+
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
     docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"))
@@ -776,9 +791,7 @@ def render(settings, cred, cert, key):
     for cfg, token, extra in device_profiles(settings, cred, cert, key, config, proxies):
         other = web_config(cfg, token, cert, key, extra)
         routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
-    if len(json.dumps(web).encode()) > 1024 * 1024:
-        raise ValueError("设备订阅超出 systemd 单服务凭据容量，请减少设备或协议。")
-    return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
+    return {"server.json": credential_json("server.json", config), "web.json": credential_json("web.json", web),
             **docs, **native_files(settings, cred)}
 ONEVPN_PROFILES_END
 cat > "$src/release.py" <<'ONEVPN_RELEASE_END'
@@ -877,7 +890,7 @@ import time
 from pathlib import Path
 import kernel
 
-from profiles import bindings, transports
+from profiles import NODES, PORTS, bindings, transports
 
 APP = Path("/opt/onevpn")
 BIN = APP / "bin"
@@ -1097,14 +1110,26 @@ def port_order():
     return values
 
 
-def random_nodes(settings, previous, fixed):
-    fresh = set(settings["nodes"]).difference(fixed, ("hy2",))
-    if previous:
-        fresh.difference_update(previous["nodes"])
-    return fresh
+def used_nodes(previous, credentials=None):
+    if not previous:
+        return set()
+    used = set(previous["nodes"])
+    if "port_history" in previous:
+        return used | set(previous["port_history"]).intersection(NODES)
+    # Older versions wrote every template port, even for unused protocols.
+    # A saved custom number or a surviving identity is evidence of prior use.
+    used.update(k for k in NODES if previous["ports"].get(k, PORTS[k]) != PORTS[k])
+    cred = credentials or {}
+    used.update(set(cred.get("pw", {})).union(cred.get("uuid", {})).intersection(NODES))
+    used.update(k for k, field in (("ss", "ss"), ("wg", "wg_client"), ("ovpn", "ovpn")) if field in cred)
+    return used
 
 
-def preflight(settings, previous, fixed=()):
+def random_nodes(settings, previous, fixed, credentials=None):
+    return set(settings["nodes"]).difference(fixed, ("hy2",), used_nodes(previous, credentials))
+
+
+def preflight(settings, previous, fixed=(), credentials=None):
     """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
     if previous:
@@ -1138,20 +1163,20 @@ def preflight(settings, previous, fixed=()):
     reserved = reserved_ports()
     dynamic = ephemeral()
     extras = set()
-    fresh = random_nodes(settings, previous, fixed)
+    fresh = random_nodes(settings, previous, fixed, credentials)
+    pending = pending_nodes(settings, previous, fixed)
     if settings.get("hy2_hop"):
         lo, hi = settings["hy2_hop"]
         extras.update(range(lo, hi + 1))
         for port in sorted(extras):
             if (port in reserved or port in dynamic or any(
-                    ports[k] == port for k in ["web", *settings["nodes"]] if k not in fresh)
+                    ports[k] == port for k in ["web", *settings["nodes"]] if k not in fresh and k not in pending)
                     or not free("udp", port, allow_own=False)):
                 raise RuntimeError(f"跳跃端口 {port} 与当前服务、保留端口或临时端口范围冲突。")
     excluded = set(ports.values()) | {port for _, port in taken} | reserved | extras
     candidates = (port for port in port_order() if port not in excluded and port not in dynamic)
-    pending = pending_nodes(settings, previous, fixed)
     assigned = set()
-    for name in ["web", *sorted(settings["nodes"], key=lambda n: (n in fresh, n in pending))]:
+    for name in ["web", *sorted(settings["nodes"], key=lambda n: (n not in fixed, n in fresh, n in pending))]:
         current = ports[name]
         nets = transports(name)
         if name not in fresh and current not in extras and all(
@@ -1170,6 +1195,7 @@ def preflight(settings, previous, fixed=()):
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
     bindings(settings)
+    settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
 
 def verify_web(settings, token, documents):
@@ -2083,6 +2109,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["guard"]:
 ONEVPN_KERNEL_END
 cat > "$src/deployment.py" <<'ONEVPN_DEPLOYMENT_END'
 """Durable undo log. A frozen copy runs under systemd, independent of the installed modules."""
+import contextlib
 import hashlib
 import json
 import os
@@ -2220,9 +2247,48 @@ def close():
         print(f"事务已结束，清理将在下次运行时重试。{exc}", file=sys.stderr)
 
 
-def prepare(candidate, files, udp):
+def arm(log):
+    for name in ("deployment.py", "performance.py", "exposure.py"):
+        atomic(TX / name, Path(__file__).with_name(name).read_text(encoding="utf-8"))
+    sync(DATA)
+    atomic(GUARD, WATCH, 0o644)
+    ctl("daemon-reload")
+    ctl("enable", GUARD.name)
+    atomic(JOURNAL, json.dumps(log))
+    # The helper blocks on the same flock and cannot race this transaction.
+    ctl("restart", GUARD.name)
+    ctl("is-active", "--quiet", GUARD.name)
+
+
+@contextlib.contextmanager
+def challenge(rules):
+    """Cover ACME and candidate preparation without restarting the old services."""
+    if not rules:
+        yield
+        return
+    import exposure
     guard_owned()
     TX.mkdir(mode=0o700)
+    try:
+        arm({"challenge": rules})
+        exposure.allow_diff({}, rules)
+        yield
+    finally:
+        # prepare() promotes the same journal atomically. A successful commit
+        # already removed it, and a failed full rollback retains its evidence.
+        if JOURNAL.exists() and "challenge" in json.loads(JOURNAL.read_text()):
+            recover()
+        elif not JOURNAL.exists() and TX.exists():
+            clear()
+
+
+def prepare(candidate, files, udp):
+    guard_owned()
+    early = JOURNAL.exists()
+    if early:
+        challenge_rules = json.loads(JOURNAL.read_text())["challenge"]
+    else:
+        TX.mkdir(mode=0o700)
     log = dict(old=current(), new=candidate.name, files=[], udp=udp, udp_id=secrets.token_hex(16) if udp else None,
                installed=Path("/opt/onevpn/onevpn.py").is_file())
     scratch = {}
@@ -2249,20 +2315,22 @@ def prepare(candidate, files, udp):
         sync(d)
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
     import exposure
-    network = [exposure.load(LIVE), exposure.load(candidate)]
+    target_network = exposure.load(candidate)
+    network = [exposure.current_network(LIVE, target_network), target_network]
+    if early:
+        lines = exposure.ufw_state()
+        for key, tag in challenge_rules.items():
+            if network[1].get("ufw", {}).get(key) != tag or not exposure.owned(lines, key, tag):
+                raise RuntimeError("证书验证规则与部署目标不一致。")
+            network[0].get("ufw", {}).pop(key, None)
     if any(network):
         log["network"] = network
-    for name in ("deployment.py", "performance.py", "exposure.py"):
-        atomic(TX / name, Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sync(candidate)
-    sync(DATA)
-    atomic(GUARD, WATCH, 0o644)
-    ctl("daemon-reload")
-    ctl("enable", GUARD.name)
-    atomic(JOURNAL, json.dumps(log))
-    # The helper blocks on the same flock and cannot race this transaction.
-    ctl("restart", GUARD.name)
-    ctl("is-active", "--quiet", GUARD.name)
+    if early:
+        sync(DATA)
+        atomic(JOURNAL, json.dumps(log))
+    else:
+        arm(log)
     return log
 
 
@@ -2293,6 +2361,12 @@ services.health(cfg, cred['token'])
 
 def rollback():
     log = json.loads(JOURNAL.read_text())
+    if "challenge" in log:
+        import exposure
+        exposure.allow_diff(log["challenge"], {})
+        close()
+        print("已撤销本次证书验证的临时放行。", file=sys.stderr)
+        return
     if current() not in (log["new"], log["old"]):
         raise RuntimeError("current 在部署期间被外部修改。")
     restart = log["old"] and log["installed"]
@@ -2318,7 +2392,7 @@ def rollback():
         performance.undo(log["udp"], log.get("udp_id"))
     if log.get("network"):
         import exposure
-        exposure.transition(*reversed(log["network"]))
+        exposure.transition(*reversed(log["network"]), restoring=True)
     switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:
@@ -2959,17 +3033,28 @@ def ufw_state():
 
 
 def matches(lines, key):
-    # Protect unannotated and pre-existing rules, including generic allows.
+    # Respect existing allows, denials, scoped rules and numeric port ranges.
     port, proto = key.split("/")
-    return [line.strip() for line in lines if re.search(
-        rf"(?<![\d.]){port}(?:/{proto})?(?![\d/])", line.partition(" comment ")[0])]
+    matched = []
+    for line in lines:
+        rule = line.partition(" comment ")[0]
+        if re.search(r"\bproto (?:tcp|udp)\b", rule) and f"proto {proto}" not in rule:
+            continue
+        for span, net in re.findall(r"(?<![\d./:,])(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)"
+                                    r"(?:/(tcp|udp))?(?=\s|$)", rule):
+            if net and net != proto:
+                continue
+            if any(int(r.split(":")[0]) <= int(port) <= int(r.split(":")[-1]) for r in span.split(",")):
+                matched.append(line.strip())
+                break
+    return matched
 
 
 def owned(lines, key, tag):
     return matches(lines, key) in ([f"ufw allow {key} comment '{tag}'"], [f"ufw allow {key} comment {tag}"])
 
 
-def allow_diff(before, after):
+def allow_diff(before, after, *, restoring=False):
     if before == after:
         return
     for key in sorted(set(before) | set(after)):
@@ -2984,6 +3069,9 @@ def allow_diff(before, after):
             if owned(lines, key, tag):
                 continue
             if matches(lines, key):
+                if restoring:
+                    print("回滚时保留外部修改的 UFW 规则，请自行核对", key)
+                    continue
                 raise RuntimeError("UFW 规则已变化，停止添加 " + key)
             run("ufw", *args)
             if not owned(ufw_state(), key, tag):
@@ -2996,7 +3084,19 @@ def allow_diff(before, after):
             print("保留外部修改的 UFW 规则", key)
 
 
-def plan(cfg, ports, add=False, preview=False):
+def current_network(folder, target):
+    """Only roll back rules we actually found, never stale ownership records."""
+    data = load(folder)
+    if data.get("ufw"):
+        lines = ufw_state()
+        for key, tag in data["ufw"].items():
+            if target.get("ufw", {}).get(key) == tag and not owned(lines, key, tag):
+                raise RuntimeError("预检后 UFW 规则已变化，请重新核对 " + key)
+        data["ufw"] = {k: v for k, v in data["ufw"].items() if owned(lines, k, v)}
+    return data
+
+
+def plan(cfg, ports, add=False, preview=False, interactive=False):
     old = load(LIVE)
     result = {}
     if cfg.get("hy2_hop"):
@@ -3005,16 +3105,41 @@ def plan(cfg, ports, add=False, preview=False):
     redirect(old.get("hop"), result.get("hop"), preview=True)
     rules = old.get("ufw", {})
     desired = {f"{port}/{net}" for net, port in ports}
-    keep = {k: v for k, v in rules.items() if k in desired}
-    if add or rules != keep:
+    keep = {}
+    if add or rules or (desired and shutil.which("ufw") and run("ufw", "status").startswith("Status: active")):
         lines = ufw_state()
+        missing = []
+        conflicts = []
+        for key in sorted(desired):
+            existing = matches(lines, key)
+            if key in rules and owned(lines, key, rules[key]):
+                keep[key] = rules[key]
+            elif not existing:
+                missing.append(key)
+                if key in rules:
+                    print("缺少受管 UFW 规则", key)
+            elif key in rules:
+                conflicts.append(key)
+                print("保留外部修改的 UFW 规则", key)
+            else:
+                print("保留已有 UFW 规则，请自行核对", key)
+                if any(re.search(r"\b(deny|reject|limit)\b", line.partition(" comment ")[0]) for line in existing):
+                    conflicts.append(key)
+        if conflicts:
+            raise RuntimeError("UFW 规则冲突或归属变化，请先核对 ufw show added 和 ufw status："
+                               + ", ".join(conflicts))
+        if missing and not add:
+            names = ", ".join(missing)
+            if interactive and not preview:
+                add = input(f"检测到 UFW，允许放行缺少的端口 {names}？[y/N] ").strip().lower() in ("y", "yes", "是")
+            if not add:
+                print("未自动放行", names, "。可指定 --ufw 恢复缺失规则。")
+        if not add and set(missing).intersection(rules):
+            raise RuntimeError("受管 UFW 规则缺失，确认后请用 --ufw 恢复。")
         if add:
-            for key in sorted(desired - keep.keys()):
-                if matches(lines, key):
-                    print("保留已有 UFW 规则，请自行核对", key)
-                else:
-                    keep[key] = "OneVPN-" + secrets.token_hex(8)
-        print("UFW 新增", ", ".join(sorted(keep.keys() - rules.keys())) or "无",
+            for key in missing:
+                keep[key] = "OneVPN-" + secrets.token_hex(8)
+        print("UFW 新增或恢复", ", ".join(missing) if add and missing else "无",
               "，停用时核对并删除", ", ".join(sorted(rules.keys() - keep.keys())) or "无")
     if keep:
         result["ufw"] = keep
@@ -3023,9 +3148,23 @@ def plan(cfg, ports, add=False, preview=False):
     return {name + ".json": json.dumps(value, sort_keys=True) for name, value in result.items()}
 
 
-def transition(old, new):
+def challenge_rules(ports, documents):
+    rules = json.loads(documents.get("ufw.json", "{}"))
+    for (net, port), name in ports.items():
+        key = f"{port}/{net}"
+        if name == "acme" and key in rules:
+            lines = ufw_state()
+            if owned(lines, key, rules[key]):
+                return {}
+            if matches(lines, key) or load(LIVE).get("ufw", {}).get(key) == rules[key]:
+                raise RuntimeError("证书验证端口的 UFW 规则已变化，请重新预检。")
+            return {key: rules[key]}
+    return {}
+
+
+def transition(old, new, *, restoring=False):
     redirect(old.get("hop"), new.get("hop"))
-    allow_diff(old.get("ufw", {}), new.get("ufw", {}))
+    allow_diff(old.get("ufw", {}), new.get("ufw", {}), restoring=restoring)
 
 
 def verify():
@@ -3076,7 +3215,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.2.0"
+VERSION = "v2.2.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -3114,7 +3253,7 @@ def parser():
     boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
     boot.add_argument("operation", choices=("plan", "install", "confirm", "status", "rollback"))
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
-    deploy.add_argument("--plan", action="store_true", help="只读预览协议、端口、出口和性能设置")
+    deploy.add_argument("--plan", action="store_true", help="只读预检，已知阻断条件返回非零退出码。请用 root 核对升级")
     udp = deploy.add_mutually_exclusive_group()
     udp.add_argument("--udp-tuning", action="store_true", help="显式尝试提高不足的 UDP Socket 上限")
     udp.add_argument("--no-udp-tuning", action="store_false", dest="udp_tuning", help="保留现有上限（默认）")
@@ -3477,7 +3616,13 @@ def device(args, cfg, cred):
     if op == "list":
         if name:
             raise ValueError("device list 不接受设备名。")
+        print(f"独立设备数量  {len(devices)} / 32")
         print("设备", "、".join(sorted(devices)) or "无")
+        for filename, label in (("web.json", "订阅配置"), ("server.json", "服务配置")):
+            size = (LIVE / filename).stat().st_size
+            budget = p.CREDENTIAL_LIMIT - p.CREDENTIAL_RESERVE - len(filename.encode())
+            print(f"{label}容量  {size / 1024:.1f} KiB / {p.CREDENTIAL_LIMIT // 1024} KiB"
+                  f"  本版可用余量 {max(0, budget - size) / 1024:.1f} KiB")
         return
     if not name or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", name):
         raise ValueError("请指定 1–32 位英文字母、数字、下划线或短横线作为设备名。")
@@ -3613,6 +3758,7 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
                 raise RuntimeError(f"{unit} 未运行。")
             if install:
                 svc.ctl("is-enabled", "--quiet", unit)
+        exposure.verify()
         deployment.close()
     except BaseException:
         if not deployment.recover():
@@ -3723,7 +3869,7 @@ def execute(args):
         return execute_command(args, resources)
 
 
-def install_plan(args, previous, limited=False):
+def install_plan(args, previous, limited=False, credentials=None):
     trial = not limited and kernel.read_state().get("phase") == "trial"
     if trial and not args.plan:
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
@@ -3742,20 +3888,19 @@ def install_plan(args, previous, limited=False):
             decision = egress_plan(previous_family, answer, available)
     cfg["egress"] = decision.target
     describe_egress(decision)
-    if trial:
-        print("内核试启动待确认，确认或回退之前无法升级。")
     if decision.reason:
         if not args.plan:
             raise ValueError(f"{decision.reason}，已停止安装或升级，保留原配置。")
-    else:
-        svc.preflight(cfg, previous, fixed_ports(args))
-        if args.plan:
-            exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
-        if args.plan and not trial:
-            if deployment.JOURNAL.exists():
-                print("软件更新尚未提交，须先恢复上次部署。")
-            else:
-                print("出口和端口预检通过，可以继续安装或升级。")
+        return None, interactive
+    if trial:
+        raise RuntimeError("内核试启动待确认，确认或回退之前无法升级。")
+    if args.plan and deployment.JOURNAL.exists():
+        raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
+    if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
+        raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
+    svc.preflight(cfg, previous, fixed_ports(args), credentials)
+    if args.plan:
+        exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
     return cfg, interactive
 
 
@@ -3778,9 +3923,9 @@ def execute_command(args, resources):
     retired = set()
     udp = {}
     if op == "install":
-        cfg, interactive = install_plan(args, previous, limited)
-        if cred and cred.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
-            raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
+        cfg, interactive = install_plan(args, previous, limited, cred)
+        if cfg is None:
+            return 1
         if args.plan:
             if not limited:
                 performance.notice()
@@ -3792,9 +3937,10 @@ def execute_command(args, resources):
                 return
             show_ports(cfg)
             changes(args, previous, cfg)
+            print("出口和端口预检通过，可以继续安装或升级。")
             return
         print("代理出口  " + p.EGRESS[cfg["egress"]])
-        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
+        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  默认稳定优先")
         if not args.no_bbr:
             print("自检后优先启用内核已有的 BBR。另装 BBRv3 内核需通过预检并单独确认。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
@@ -3806,18 +3952,16 @@ def execute_command(args, resources):
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
-        add = args.ufw
-        if not add and ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
-            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
-            if status.startswith("Status: active"):
-                prompt = "检测到 UFW，允许放行当前所需端口 " + svc.format_ports(ports) + "？[y/N] "
-                add = input(prompt).strip().lower() in ("y", "yes", "是")
-        network_docs = firewall(cfg, ports) if add else exposure.plan(cfg, ports)
+        network_docs = firewall(cfg, ports) if args.ufw else exposure.plan(
+            cfg, ports, interactive=not args.accept_tos and sys.stdin.isatty())
         protected = set()
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
         binaries = Path(resources.enter_context(staging()))
         release.install_bins(binaries, args.cache, reuse=BIN)
+        temporary = exposure.challenge_rules(svc.ports_for(cfg), network_docs)
+        if temporary:
+            resources.enter_context(deployment.challenge(temporary))
     elif not previous:
         raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
     else:
@@ -3891,7 +4035,6 @@ def execute_command(args, resources):
         if op == "rotate-all" and devices:
             cred["devices"] = devices
             p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
-            print("设备链接也已更新。请运行 onevpn device url 设备名。")
         files = p.render(cfg, cred, cert, key)
         if op == "install":
             files.update(network_docs)
@@ -3903,6 +4046,8 @@ def execute_command(args, resources):
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
                  enable_bbr=op == "install" and not args.no_bbr, binaries=binaries, udp=udp)
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
+        if op == "rotate-all" and devices:
+            print("设备链接也已更新。请运行 onevpn device url 设备名。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
             if cfg.get("hy2_hop"):
@@ -3926,8 +4071,7 @@ def main():
     if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
             or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
-        execute(args)
-        return
+        return execute(args)
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
     if os.geteuid() != 0:
@@ -3958,7 +4102,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (KeyboardInterrupt, EOFError):
         sys.exit("操作已取消。")
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:

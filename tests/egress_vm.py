@@ -25,7 +25,7 @@ def single(family, *flags, keys=None):
     result = sp.run(["unshare", "-n", "sh", "-ec", setup+"exec "+target],
                     input=keys or "", text=True, capture_output=True, timeout=30)
     msg = result.stdout+result.stderr
-    assert bool(result.returncode) == ("--plan" not in flags)
+    assert result.returncode != 0 and "可以继续" not in msg
     assert "本次不能继续" in msg and "保留原配置" in msg
     if keys is not None and family:
         assert "回车取消升级" in msg

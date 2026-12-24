@@ -93,17 +93,28 @@ def ufw_state():
 
 
 def matches(lines, key):
-    # Protect unannotated and pre-existing rules, including generic allows.
+    # Respect existing allows, denials, scoped rules and numeric port ranges.
     port, proto = key.split("/")
-    return [line.strip() for line in lines if re.search(
-        rf"(?<![\d.]){port}(?:/{proto})?(?![\d/])", line.partition(" comment ")[0])]
+    matched = []
+    for line in lines:
+        rule = line.partition(" comment ")[0]
+        if re.search(r"\bproto (?:tcp|udp)\b", rule) and f"proto {proto}" not in rule:
+            continue
+        for span, net in re.findall(r"(?<![\d./:,])(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)"
+                                    r"(?:/(tcp|udp))?(?=\s|$)", rule):
+            if net and net != proto:
+                continue
+            if any(int(r.split(":")[0]) <= int(port) <= int(r.split(":")[-1]) for r in span.split(",")):
+                matched.append(line.strip())
+                break
+    return matched
 
 
 def owned(lines, key, tag):
     return matches(lines, key) in ([f"ufw allow {key} comment '{tag}'"], [f"ufw allow {key} comment {tag}"])
 
 
-def allow_diff(before, after):
+def allow_diff(before, after, *, restoring=False):
     if before == after:
         return
     for key in sorted(set(before) | set(after)):
@@ -118,6 +129,9 @@ def allow_diff(before, after):
             if owned(lines, key, tag):
                 continue
             if matches(lines, key):
+                if restoring:
+                    print("回滚时保留外部修改的 UFW 规则，请自行核对", key)
+                    continue
                 raise RuntimeError("UFW 规则已变化，停止添加 " + key)
             run("ufw", *args)
             if not owned(ufw_state(), key, tag):
@@ -130,7 +144,19 @@ def allow_diff(before, after):
             print("保留外部修改的 UFW 规则", key)
 
 
-def plan(cfg, ports, add=False, preview=False):
+def current_network(folder, target):
+    """Only roll back rules we actually found, never stale ownership records."""
+    data = load(folder)
+    if data.get("ufw"):
+        lines = ufw_state()
+        for key, tag in data["ufw"].items():
+            if target.get("ufw", {}).get(key) == tag and not owned(lines, key, tag):
+                raise RuntimeError("预检后 UFW 规则已变化，请重新核对 " + key)
+        data["ufw"] = {k: v for k, v in data["ufw"].items() if owned(lines, k, v)}
+    return data
+
+
+def plan(cfg, ports, add=False, preview=False, interactive=False):
     old = load(LIVE)
     result = {}
     if cfg.get("hy2_hop"):
@@ -139,16 +165,41 @@ def plan(cfg, ports, add=False, preview=False):
     redirect(old.get("hop"), result.get("hop"), preview=True)
     rules = old.get("ufw", {})
     desired = {f"{port}/{net}" for net, port in ports}
-    keep = {k: v for k, v in rules.items() if k in desired}
-    if add or rules != keep:
+    keep = {}
+    if add or rules or (desired and shutil.which("ufw") and run("ufw", "status").startswith("Status: active")):
         lines = ufw_state()
+        missing = []
+        conflicts = []
+        for key in sorted(desired):
+            existing = matches(lines, key)
+            if key in rules and owned(lines, key, rules[key]):
+                keep[key] = rules[key]
+            elif not existing:
+                missing.append(key)
+                if key in rules:
+                    print("缺少受管 UFW 规则", key)
+            elif key in rules:
+                conflicts.append(key)
+                print("保留外部修改的 UFW 规则", key)
+            else:
+                print("保留已有 UFW 规则，请自行核对", key)
+                if any(re.search(r"\b(deny|reject|limit)\b", line.partition(" comment ")[0]) for line in existing):
+                    conflicts.append(key)
+        if conflicts:
+            raise RuntimeError("UFW 规则冲突或归属变化，请先核对 ufw show added 和 ufw status："
+                               + ", ".join(conflicts))
+        if missing and not add:
+            names = ", ".join(missing)
+            if interactive and not preview:
+                add = input(f"检测到 UFW，允许放行缺少的端口 {names}？[y/N] ").strip().lower() in ("y", "yes", "是")
+            if not add:
+                print("未自动放行", names, "。可指定 --ufw 恢复缺失规则。")
+        if not add and set(missing).intersection(rules):
+            raise RuntimeError("受管 UFW 规则缺失，确认后请用 --ufw 恢复。")
         if add:
-            for key in sorted(desired - keep.keys()):
-                if matches(lines, key):
-                    print("保留已有 UFW 规则，请自行核对", key)
-                else:
-                    keep[key] = "OneVPN-" + secrets.token_hex(8)
-        print("UFW 新增", ", ".join(sorted(keep.keys() - rules.keys())) or "无",
+            for key in missing:
+                keep[key] = "OneVPN-" + secrets.token_hex(8)
+        print("UFW 新增或恢复", ", ".join(missing) if add and missing else "无",
               "，停用时核对并删除", ", ".join(sorted(rules.keys() - keep.keys())) or "无")
     if keep:
         result["ufw"] = keep
@@ -157,9 +208,23 @@ def plan(cfg, ports, add=False, preview=False):
     return {name + ".json": json.dumps(value, sort_keys=True) for name, value in result.items()}
 
 
-def transition(old, new):
+def challenge_rules(ports, documents):
+    rules = json.loads(documents.get("ufw.json", "{}"))
+    for (net, port), name in ports.items():
+        key = f"{port}/{net}"
+        if name == "acme" and key in rules:
+            lines = ufw_state()
+            if owned(lines, key, rules[key]):
+                return {}
+            if matches(lines, key) or load(LIVE).get("ufw", {}).get(key) == rules[key]:
+                raise RuntimeError("证书验证端口的 UFW 规则已变化，请重新预检。")
+            return {key: rules[key]}
+    return {}
+
+
+def transition(old, new, *, restoring=False):
     redirect(old.get("hop"), new.get("hop"))
-    allow_diff(old.get("ufw", {}), new.get("ufw", {}))
+    allow_diff(old.get("ufw", {}), new.get("ufw", {}), restoring=restoring)
 
 
 def verify():

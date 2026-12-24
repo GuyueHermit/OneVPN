@@ -29,6 +29,7 @@ class Egress(unittest.TestCase):
         stack.enter_context(patch.object(app, "read_state", return_value=(self.old, self.cred)))
         stack.enter_context(patch.object(app.kernel, "read_state", return_value={}))
         stack.enter_context(patch.object(app.bbr, "current", return_value="cubic"))
+        stack.enter_context(patch.object(app.exposure, "plan", return_value={}))
         self.calls = []
         for module, key in ((app.svc, "preflight"), (app, "staging"), (app.release, "install_bins"),
                             (app.certs, "obtain"), (app, "activate"), (app, "firewall"),
@@ -75,15 +76,18 @@ class Egress(unittest.TestCase):
             self.log.seek(0)
             self.log.truncate()
             with patch.object(sys, "platform", "linux"), patch.object(os, "geteuid", return_value=0, create=True):
-                app.execute(self.args("--plan", "--only", "ss"))
+                code = app.execute(self.args("--plan", "--only", "ss"))
             message = self.log.getvalue()
             self.assertIn("目标策略 " + family, message)
             if app.egress_plan(family, None, self.network.return_value).reason:
                 self.assertIn("本次不能继续", message)
+                self.assertEqual(code, 1)
+                self.assertNotIn("可以继续", message)
                 with self.assertRaisesRegex(ValueError, "保留原配置"):
                     app.execute(self.args("--only", "ss"))
             else:
                 self.assertIn("可以继续", message)
+                self.assertFalse(code)
                 cfg, _ = app.install_plan(self.args("--only", "ss"), self.old)
                 self.assertEqual(cfg["egress"], family)
             self.calls[1].assert_not_called()

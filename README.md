@@ -20,9 +20,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 默认按规则分流，局域网、国内网站和 Steam 游戏下载一般直连，境外网站和 Steam 商店通过 VPS 访问。支持自动检查证书续期。
 
-入口脚本优先从 [v2.2.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.2.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.2.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.2.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
-**Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](TESTING.md#v220-验收)。
+**Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](TESTING.md#v221-验收)。
 
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
@@ -75,7 +75,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 **按安装结果放行。** 新装优先使用 TCP 443 提供订阅、UDP 443 提供 Hysteria 2，其余新节点从 10000–29999 打乱顺序分配。检查 TCP、UDP、IPv4、IPv6、本机保留和临时端口范围。Shadowsocks 同时检查 TCP 与 UDP。用 `--port reality=8443` 等参数可以固定端口。已指定的端口冲突时会停止。
 
-自动分配的顺序取自当前系统本次启动的随机标识。相同启动、相同配置和相同占用下，root 预览与安装选择相同。安装成功会持久保存结果，重启不换端口。端口对网络可见，随机分配不能替代认证。妥善保管订阅链接。
+自动分配的顺序取自当前系统本次启动的随机标识。相同启动、相同配置和相同占用下，root 预览与安装选择相同。安装成功会持久保存结果，重启不换端口。
+
+**切换模式后恢复节点。** 本次指定的 `--port` 优先。重新启用的节点优先恢复上次用过的端口，端口已被占用才重新分配。v2.2.1 开始单独保存启用历史。升级旧配置时，根据启用列表、非模板端口和遗留凭据识别曾经用过的节点。如果只剩模板值且缺少使用记录，按首次启用处理。云安全组只允许某个固定端口时，请显式传入 `--port`，避免冲突时自动换号。
+
+端口对网络可见，随机分配不能替代认证。妥善保管订阅链接。
 
 云安全组需要在云平台放行**安装器实际列出的端口**，可用 `sudo onevpn ports` 再次查看，无需开放整段候选端口。保留原来的 SSH 管理端口。域名请直接指向这台机器，关闭 CDN 代理。如有 AAAA 记录，IPv6 也要可达。
 
@@ -91,7 +95,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ### UFW 放行与撤销
 
-`--ufw` 仅用于已启用 UFW 的服务器，先用 `sudo onevpn install --plan --ufw` 核对。OneVPN 会标记自己新建的规则。升级、关闭节点和卸载只回收仍有对应记录且内容匹配的放行项。旧版本的通用注释、预先存在和手工改过的规则需要自己核对。云安全组需单独维护。始终保留管理用的 SSH 放行规则。
+`--ufw` 仅用于已启用 UFW 的服务器，先用 `sudo onevpn install --plan --ufw` 核对。安装器会核对 `ufw show added`，即使重装沿用原端口也会检查缺项。确认管理 UFW 后，先放行本次[证书验证](https://letsencrypt.org/docs/challenge-types/)需要的 TCP 80 或 443，其余规则随部署生效。签发或部署中断时，恢复程序会撤销本次新增且仍能确认归属的放行。成功后保留验证端口供续期。
+
+发现受管规则缺失时，交互安装可确认恢复，无人值守安装请先核对预览，再用 `sudo onevpn install --ufw` 补齐。修改过的受管规则或冲突的拒绝规则会阻止更新。已有外部规则不会被接管，请用 `sudo ufw status numbered` 自行确认来源、顺序与适用范围。
+
+OneVPN 会标记自己新建的规则。升级、关闭节点和卸载只回收仍有对应记录且内容匹配的放行项。旧版本的通用注释、预先存在和手工改过的规则需要自己核对。云安全组需单独维护。始终保留管理用的 SSH 放行规则。
 
 ### 可选的 Hysteria 2 端口跳跃
 
@@ -175,17 +183,17 @@ sudo onevpn device url phone
 ```
 
 - 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、HY2、Trojan、AnyTLS 和 TUIC。可选的 VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。
-- 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受 systemd 单服务凭据容量限制。
+- 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受[单服务凭据容量](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)限制。`sudo onevpn device list` 显示设备数、订阅与服务配置大小、可用余量。两项服务分别按最终写入的 UTF-8 字节数校验，计入凭据名称并各预留 8 KiB。超出预算时保留当前运行配置。
 - `sudo onevpn device rotate phone` 更新指定设备的链接和密钥，`sudo onevpn device remove phone` 撤销该设备。之前用过主链接的设备仍可能持有主凭据。
 - `sudo onevpn rotate-node ss` 仅更换指定协议的身份，相关客户端刷新原链接。单独使用 `rotate-link` 仅更换主链接，已经导入的密钥仍可用。若主订阅泄漏，请使用 `sudo onevpn rotate-all`，再为自己所有设备重新获取链接。
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.2.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.2.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.2.0/OneVPN.sh -o OneVPN.sh
-echo '57f322ded7a8a482d79c7f6a9190cd7ecd0f1dea2f8f5e57f0ea7ea2fbf6df67  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.2.1/OneVPN.sh -o OneVPN.sh
+echo 'c86e830d986768759830c776dfad9bf44064b7d18952a60e7afd32ab5f2e884a  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -194,7 +202,7 @@ echo '57f322ded7a8a482d79c7f6a9190cd7ecd0f1dea2f8f5e57f0ea7ea2fbf6df67  OneVPN.s
 
 ### 只使用 Hysteria 2 和 VLESS REALITY
 
-先用 `--plan` 查看协议和端口增减、出口及性能设置。升级请用 `sudo bash OneVPN.sh --plan`，普通账户只能按新装预览。预览不改系统，实际端口以执行时的占用情况为准。下例还需为 REALITY 放行一个分配的 TCP 端口。
+先用 `--plan` 查看协议和端口增减、出口及性能设置。升级请用 `sudo bash OneVPN.sh --plan`，普通账户只能按新装预览。预览不改系统，实际端口以执行时的占用情况为准。自 v2.2.1 起，root 预检发现出口不可用、内核试启动待确认、部署未恢复、原有独立设备将失去所有节点或受管防火墙规则冲突等阻断条件时，返回非零退出码。预检通过仍需在安装时核验证书和服务。下例还需为 REALITY 放行一个分配的 TCP 端口。
 
 ```bash
 bash OneVPN.sh --plan --only hy2,reality
@@ -324,7 +332,7 @@ sudo onevpn performance apply --plan
 | `sudo onevpn renew` | 立即检查证书并在内容变化时应用 |
 | `sudo onevpn rotate-link` | 更换链接，旧链接失效。已下载的节点凭据仍然有效 |
 | `sudo onevpn rotate-all` | 更换订阅链接及所有节点凭据，旧客户端需要重新导入 |
-| `sudo onevpn uninstall` | 停止服务并移除程序，保留密钥、证书、配置和防火墙规则 |
+| `sudo onevpn uninstall` | 停止服务并移除程序，保留密钥、证书及历史配置。清理归属明确且未被修改的 OneVPN 防火墙规则。用户自行创建的规则和云安全组设置保持不变 |
 
 - **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 主订阅的各格式共用一个访问令牌，独立设备使用各自的令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
 - 启用对应协议后，原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，仅 IPv4 出口模式下请求阻止 IPv6。

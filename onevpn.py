@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.2.0"
+VERSION = "v2.2.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -69,7 +69,7 @@ def parser():
     boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
     boot.add_argument("operation", choices=("plan", "install", "confirm", "status", "rollback"))
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
-    deploy.add_argument("--plan", action="store_true", help="只读预览协议、端口、出口和性能设置")
+    deploy.add_argument("--plan", action="store_true", help="只读预检，已知阻断条件返回非零退出码。请用 root 核对升级")
     udp = deploy.add_mutually_exclusive_group()
     udp.add_argument("--udp-tuning", action="store_true", help="显式尝试提高不足的 UDP Socket 上限")
     udp.add_argument("--no-udp-tuning", action="store_false", dest="udp_tuning", help="保留现有上限（默认）")
@@ -432,7 +432,13 @@ def device(args, cfg, cred):
     if op == "list":
         if name:
             raise ValueError("device list 不接受设备名。")
+        print(f"独立设备数量  {len(devices)} / 32")
         print("设备", "、".join(sorted(devices)) or "无")
+        for filename, label in (("web.json", "订阅配置"), ("server.json", "服务配置")):
+            size = (LIVE / filename).stat().st_size
+            budget = p.CREDENTIAL_LIMIT - p.CREDENTIAL_RESERVE - len(filename.encode())
+            print(f"{label}容量  {size / 1024:.1f} KiB / {p.CREDENTIAL_LIMIT // 1024} KiB"
+                  f"  本版可用余量 {max(0, budget - size) / 1024:.1f} KiB")
         return
     if not name or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", name):
         raise ValueError("请指定 1–32 位英文字母、数字、下划线或短横线作为设备名。")
@@ -568,6 +574,7 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
                 raise RuntimeError(f"{unit} 未运行。")
             if install:
                 svc.ctl("is-enabled", "--quiet", unit)
+        exposure.verify()
         deployment.close()
     except BaseException:
         if not deployment.recover():
@@ -678,7 +685,7 @@ def execute(args):
         return execute_command(args, resources)
 
 
-def install_plan(args, previous, limited=False):
+def install_plan(args, previous, limited=False, credentials=None):
     trial = not limited and kernel.read_state().get("phase") == "trial"
     if trial and not args.plan:
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
@@ -697,20 +704,19 @@ def install_plan(args, previous, limited=False):
             decision = egress_plan(previous_family, answer, available)
     cfg["egress"] = decision.target
     describe_egress(decision)
-    if trial:
-        print("内核试启动待确认，确认或回退之前无法升级。")
     if decision.reason:
         if not args.plan:
             raise ValueError(f"{decision.reason}，已停止安装或升级，保留原配置。")
-    else:
-        svc.preflight(cfg, previous, fixed_ports(args))
-        if args.plan:
-            exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
-        if args.plan and not trial:
-            if deployment.JOURNAL.exists():
-                print("软件更新尚未提交，须先恢复上次部署。")
-            else:
-                print("出口和端口预检通过，可以继续安装或升级。")
+        return None, interactive
+    if trial:
+        raise RuntimeError("内核试启动待确认，确认或回退之前无法升级。")
+    if args.plan and deployment.JOURNAL.exists():
+        raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
+    if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
+        raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
+    svc.preflight(cfg, previous, fixed_ports(args), credentials)
+    if args.plan:
+        exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
     return cfg, interactive
 
 
@@ -733,9 +739,9 @@ def execute_command(args, resources):
     retired = set()
     udp = {}
     if op == "install":
-        cfg, interactive = install_plan(args, previous, limited)
-        if cred and cred.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
-            raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
+        cfg, interactive = install_plan(args, previous, limited, cred)
+        if cfg is None:
+            return 1
         if args.plan:
             if not limited:
                 performance.notice()
@@ -747,9 +753,10 @@ def execute_command(args, resources):
                 return
             show_ports(cfg)
             changes(args, previous, cfg)
+            print("出口和端口预检通过，可以继续安装或升级。")
             return
         print("代理出口  " + p.EGRESS[cfg["egress"]])
-        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
+        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  默认稳定优先")
         if not args.no_bbr:
             print("自检后优先启用内核已有的 BBR。另装 BBRv3 内核需通过预检并单独确认。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
@@ -761,18 +768,16 @@ def execute_command(args, resources):
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
-        add = args.ufw
-        if not add and ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
-            status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
-            if status.startswith("Status: active"):
-                prompt = "检测到 UFW，允许放行当前所需端口 " + svc.format_ports(ports) + "？[y/N] "
-                add = input(prompt).strip().lower() in ("y", "yes", "是")
-        network_docs = firewall(cfg, ports) if add else exposure.plan(cfg, ports)
+        network_docs = firewall(cfg, ports) if args.ufw else exposure.plan(
+            cfg, ports, interactive=not args.accept_tos and sys.stdin.isatty())
         protected = set()
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
         binaries = Path(resources.enter_context(staging()))
         release.install_bins(binaries, args.cache, reuse=BIN)
+        temporary = exposure.challenge_rules(svc.ports_for(cfg), network_docs)
+        if temporary:
+            resources.enter_context(deployment.challenge(temporary))
     elif not previous:
         raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
     else:
@@ -846,7 +851,6 @@ def execute_command(args, resources):
         if op == "rotate-all" and devices:
             cred["devices"] = devices
             p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
-            print("设备链接也已更新。请运行 onevpn device url 设备名。")
         files = p.render(cfg, cred, cert, key)
         if op == "install":
             files.update(network_docs)
@@ -858,6 +862,8 @@ def execute_command(args, resources):
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
                  enable_bbr=op == "install" and not args.no_bbr, binaries=binaries, udp=udp)
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
+        if op == "rotate-all" and devices:
+            print("设备链接也已更新。请运行 onevpn device url 设备名。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
             if cfg.get("hy2_hop"):
@@ -881,8 +887,7 @@ def main():
     if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
             or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
-        execute(args)
-        return
+        return execute(args)
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
     if os.geteuid() != 0:
@@ -913,7 +918,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (KeyboardInterrupt, EOFError):
         sys.exit("操作已取消。")
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:

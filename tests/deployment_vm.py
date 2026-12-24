@@ -94,7 +94,7 @@ def inject(case):
                     if case == name:
                         checks = 'if [ "$1" = run ]; then exit 42; fi\n'
                     if case == "incompatible" and name == "sing-box":
-                        checks = ('if [ "$1" = check ]; then grep -q \'"type": "tuic"\' "$3" && exit 43; fi\n')
+                        checks = ('if [ "$1" = check ]; then grep -q \'"type":[[:space:]]*"tuic"\' "$3" && exit 43; fi\n')
                     path.write_text('#!/bin/sh\n' + checks + f'exec {real} "$@"\n')
                     path.chmod(0o755)
                 if case == "incompatible":

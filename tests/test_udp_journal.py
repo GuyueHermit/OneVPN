@@ -121,6 +121,7 @@ class Journal(unittest.TestCase):
                 mock(onevpn.kernel, "read_state", {})
                 mock(onevpn, "network_status", {"ipv4": True, "ipv6": False})
                 mock(onevpn.svc, "preflight", None)
+                mock(onevpn.exposure, "plan", {})
                 mock(onevpn.bbr, "current", "cubic")
                 mock(onevpn, "staging", contextlib.nullcontext(self.root))
                 mock(onevpn.release, "install_bins", None)

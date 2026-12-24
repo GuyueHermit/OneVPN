@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 import kernel
 
-from profiles import bindings, transports
+from profiles import NODES, PORTS, bindings, transports
 
 APP = Path("/opt/onevpn")
 BIN = APP / "bin"
@@ -230,14 +230,26 @@ def port_order():
     return values
 
 
-def random_nodes(settings, previous, fixed):
-    fresh = set(settings["nodes"]).difference(fixed, ("hy2",))
-    if previous:
-        fresh.difference_update(previous["nodes"])
-    return fresh
+def used_nodes(previous, credentials=None):
+    if not previous:
+        return set()
+    used = set(previous["nodes"])
+    if "port_history" in previous:
+        return used | set(previous["port_history"]).intersection(NODES)
+    # Older versions wrote every template port, even for unused protocols.
+    # A saved custom number or a surviving identity is evidence of prior use.
+    used.update(k for k in NODES if previous["ports"].get(k, PORTS[k]) != PORTS[k])
+    cred = credentials or {}
+    used.update(set(cred.get("pw", {})).union(cred.get("uuid", {})).intersection(NODES))
+    used.update(k for k, field in (("ss", "ss"), ("wg", "wg_client"), ("ovpn", "ovpn")) if field in cred)
+    return used
 
 
-def preflight(settings, previous, fixed=()):
+def random_nodes(settings, previous, fixed, credentials=None):
+    return set(settings["nodes"]).difference(fixed, ("hy2",), used_nodes(previous, credentials))
+
+
+def preflight(settings, previous, fixed=(), credentials=None):
     """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
     if previous:
@@ -271,20 +283,20 @@ def preflight(settings, previous, fixed=()):
     reserved = reserved_ports()
     dynamic = ephemeral()
     extras = set()
-    fresh = random_nodes(settings, previous, fixed)
+    fresh = random_nodes(settings, previous, fixed, credentials)
+    pending = pending_nodes(settings, previous, fixed)
     if settings.get("hy2_hop"):
         lo, hi = settings["hy2_hop"]
         extras.update(range(lo, hi + 1))
         for port in sorted(extras):
             if (port in reserved or port in dynamic or any(
-                    ports[k] == port for k in ["web", *settings["nodes"]] if k not in fresh)
+                    ports[k] == port for k in ["web", *settings["nodes"]] if k not in fresh and k not in pending)
                     or not free("udp", port, allow_own=False)):
                 raise RuntimeError(f"跳跃端口 {port} 与当前服务、保留端口或临时端口范围冲突。")
     excluded = set(ports.values()) | {port for _, port in taken} | reserved | extras
     candidates = (port for port in port_order() if port not in excluded and port not in dynamic)
-    pending = pending_nodes(settings, previous, fixed)
     assigned = set()
-    for name in ["web", *sorted(settings["nodes"], key=lambda n: (n in fresh, n in pending))]:
+    for name in ["web", *sorted(settings["nodes"], key=lambda n: (n not in fixed, n in fresh, n in pending))]:
         current = ports[name]
         nets = transports(name)
         if name not in fresh and current not in extras and all(
@@ -303,6 +315,7 @@ def preflight(settings, previous, fixed=()):
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
     bindings(settings)
+    settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
 
 def verify_web(settings, token, documents):

@@ -139,6 +139,7 @@ class BbrTests(unittest.TestCase):
 
     def test_switch_only_after_successful_install(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(onevpn, "DATA", Path(tmp)), \
+             patch.object(onevpn.exposure, "LIVE", Path(tmp) / "current"), \
              patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "deployment"), \
              patch.object(onevpn, "install_files"), patch.object(services, "ctl"), \
              patch.object(services, "active", return_value=True), \
@@ -417,6 +418,8 @@ class Tests(unittest.TestCase):
         self.assertIn(snell, files["server.json"])
         self.assertNotIn(saved["pw"]["trojan"], "".join(files.values()))
 
+    @patch.object(onevpn.exposure, "plan", lambda *a, **kw: {})
+    @patch.object(onevpn, "network_status", lambda: {"ipv4": True, "ipv6": True})
     def test_switching_modes_keeps_identity_and_reports_retired_ports(self):
         old = copy.deepcopy(self.cred)
         args = onevpn.parser().parse_args(["install", "--mode", "lite"])
@@ -497,11 +500,13 @@ class Tests(unittest.TestCase):
              patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \
              patch.object(onevpn, "activate") as activated, \
              patch.object(onevpn.exposure, "ufw_state", return_value=[]), \
+             patch.object(onevpn.deployment, "challenge", return_value=contextlib.nullcontext()) as early, \
              patch.object(onevpn, "network_status", return_value={"ipv4": True, "ipv6": True}), \
              patch.object(onevpn.exposure, "run") as run, contextlib.redirect_stdout(io.StringIO()):
             onevpn.execute(args)
             run.assert_not_called()
         rules = json.loads(activated.call_args.args[2]["ufw.json"])
+        early.assert_called_once_with({"80/tcp": rules["80/tcp"]})
         self.assertEqual(set(rules), {f"{port}/{net}" for net, port in profiles.bindings(cfg)})
         lines, calls = [], []
         def execute(*args):
@@ -589,11 +594,12 @@ class Tests(unittest.TestCase):
         self.allocate(busy, cfg, own=("our-web", "our-core"))
         self.assertNotEqual(cfg["ports"]["web"], 443)
 
+    @patch.object(onevpn.exposure, "plan", lambda *a, **kw: {})
     def test_plan_never_installs(self):
         args = onevpn.parser().parse_args(["install", "--plan"])
         with patch.object(onevpn, "read_state", return_value=(None, None)), \
              patch.object(services, "preflight"), patch.object(release, "install_bins") as install, \
-             patch.object(onevpn, "network_status"), \
+             patch.object(onevpn, "network_status", return_value={"ipv4": True, "ipv6": True}), \
              patch.object(bbr, "enable") as enable, patch.object(certs, "obtain") as obtain, \
              contextlib.redirect_stdout(io.StringIO()) as log:
             onevpn.execute(args)
@@ -612,6 +618,8 @@ class Tests(unittest.TestCase):
         install.assert_not_called()
         obtain.assert_not_called()
 
+    @patch.object(onevpn.exposure, "plan", lambda *a, **kw: {})
+    @patch.object(onevpn, "network_status", lambda: {"ipv4": True, "ipv6": True})
     def test_bbr_default_and_opt_out(self):
         for opts, enabled in (([], True), (["--no-bbr"], False)):
             args = onevpn.parser().parse_args(["install", "--host", "vpn.example.org", "--accept-tos", *opts])
@@ -850,6 +858,8 @@ class Tests(unittest.TestCase):
                 self.assertEqual(node["dns"], profiles.PROXY_DNS + profiles.PROXY_DNS6)
                 self.assertTrue(node["remote-dns-resolve"])
 
+    @patch.object(onevpn.exposure, "plan", lambda *a, **kw: {})
+    @patch.object(onevpn, "network_status", lambda: {"ipv4": True, "ipv6": True})
     def test_upgrade_keeps_link_and_credentials(self):
         cfg = config("--port", "web=7443", "--only", "ss,reality,hy2")
         original = json.dumps(self.cred, sort_keys=True)

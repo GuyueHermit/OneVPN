@@ -617,7 +617,7 @@ def ios_import_route(settings, token):
 <main style="max-width:400px;margin:12vh auto;padding:24px">
 <div style="font-weight:750;color:#086b60;letter-spacing:1px">OneVPN</div>
 <h1 style="font-size:28px;margin:24px 0 8px">导入小火箭配置</h1>
-<p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 自动优选</p>
+<p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 稳定优先</p>
 <a href="shadowrocket://config/add/{url}" rel="noreferrer"
 style="display:block;padding:15px;background:#086b60;color:white;text-align:center;border-radius:14px;font-weight:650;text-decoration:none">导入 Shadowrocket ↗</a>
 <p>在小火箭里确认下载并使用配置即可。</p>
@@ -702,6 +702,21 @@ def device_profiles(settings, cred, cert, key, config, proxies):
         yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"))
 
 
+CREDENTIAL_LIMIT = 1024 * 1024
+CREDENTIAL_RESERVE = 8 * 1024
+
+
+def credential_json(name, obj):
+    """Each service loads one credential. systemd also charges its ID."""
+    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    size = len(text.encode("utf-8"))
+    budget = CREDENTIAL_LIMIT - CREDENTIAL_RESERVE - len(name.encode("utf-8"))
+    if size > budget:
+        raise ValueError(f"{name} 为 {size} 字节，超过 systemd 单服务凭据预算 {budget} 字节"
+                         "（预留 8 KiB）。请减少独立设备或协议。")
+    return text
+
+
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
     docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"))
@@ -710,7 +725,5 @@ def render(settings, cred, cert, key):
     for cfg, token, extra in device_profiles(settings, cred, cert, key, config, proxies):
         other = web_config(cfg, token, cert, key, extra)
         routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
-    if len(json.dumps(web).encode()) > 1024 * 1024:
-        raise ValueError("设备订阅超出 systemd 单服务凭据容量，请减少设备或协议。")
-    return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
+    return {"server.json": credential_json("server.json", config), "web.json": credential_json("web.json", web),
             **docs, **native_files(settings, cred)}

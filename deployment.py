@@ -1,4 +1,5 @@
 """Durable undo log. A frozen copy runs under systemd, independent of the installed modules."""
+import contextlib
 import hashlib
 import json
 import os
@@ -136,9 +137,48 @@ def close():
         print(f"事务已结束，清理将在下次运行时重试。{exc}", file=sys.stderr)
 
 
-def prepare(candidate, files, udp):
+def arm(log):
+    for name in ("deployment.py", "performance.py", "exposure.py"):
+        atomic(TX / name, Path(__file__).with_name(name).read_text(encoding="utf-8"))
+    sync(DATA)
+    atomic(GUARD, WATCH, 0o644)
+    ctl("daemon-reload")
+    ctl("enable", GUARD.name)
+    atomic(JOURNAL, json.dumps(log))
+    # The helper blocks on the same flock and cannot race this transaction.
+    ctl("restart", GUARD.name)
+    ctl("is-active", "--quiet", GUARD.name)
+
+
+@contextlib.contextmanager
+def challenge(rules):
+    """Cover ACME and candidate preparation without restarting the old services."""
+    if not rules:
+        yield
+        return
+    import exposure
     guard_owned()
     TX.mkdir(mode=0o700)
+    try:
+        arm({"challenge": rules})
+        exposure.allow_diff({}, rules)
+        yield
+    finally:
+        # prepare() promotes the same journal atomically. A successful commit
+        # already removed it, and a failed full rollback retains its evidence.
+        if JOURNAL.exists() and "challenge" in json.loads(JOURNAL.read_text()):
+            recover()
+        elif not JOURNAL.exists() and TX.exists():
+            clear()
+
+
+def prepare(candidate, files, udp):
+    guard_owned()
+    early = JOURNAL.exists()
+    if early:
+        challenge_rules = json.loads(JOURNAL.read_text())["challenge"]
+    else:
+        TX.mkdir(mode=0o700)
     log = dict(old=current(), new=candidate.name, files=[], udp=udp, udp_id=secrets.token_hex(16) if udp else None,
                installed=Path("/opt/onevpn/onevpn.py").is_file())
     scratch = {}
@@ -165,20 +205,22 @@ def prepare(candidate, files, udp):
         sync(d)
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
     import exposure
-    network = [exposure.load(LIVE), exposure.load(candidate)]
+    target_network = exposure.load(candidate)
+    network = [exposure.current_network(LIVE, target_network), target_network]
+    if early:
+        lines = exposure.ufw_state()
+        for key, tag in challenge_rules.items():
+            if network[1].get("ufw", {}).get(key) != tag or not exposure.owned(lines, key, tag):
+                raise RuntimeError("证书验证规则与部署目标不一致。")
+            network[0].get("ufw", {}).pop(key, None)
     if any(network):
         log["network"] = network
-    for name in ("deployment.py", "performance.py", "exposure.py"):
-        atomic(TX / name, Path(__file__).with_name(name).read_text(encoding="utf-8"))
     sync(candidate)
-    sync(DATA)
-    atomic(GUARD, WATCH, 0o644)
-    ctl("daemon-reload")
-    ctl("enable", GUARD.name)
-    atomic(JOURNAL, json.dumps(log))
-    # The helper blocks on the same flock and cannot race this transaction.
-    ctl("restart", GUARD.name)
-    ctl("is-active", "--quiet", GUARD.name)
+    if early:
+        sync(DATA)
+        atomic(JOURNAL, json.dumps(log))
+    else:
+        arm(log)
     return log
 
 
@@ -209,6 +251,12 @@ services.health(cfg, cred['token'])
 
 def rollback():
     log = json.loads(JOURNAL.read_text())
+    if "challenge" in log:
+        import exposure
+        exposure.allow_diff(log["challenge"], {})
+        close()
+        print("已撤销本次证书验证的临时放行。", file=sys.stderr)
+        return
     if current() not in (log["new"], log["old"]):
         raise RuntimeError("current 在部署期间被外部修改。")
     restart = log["old"] and log["installed"]
@@ -234,7 +282,7 @@ def rollback():
         performance.undo(log["udp"], log.get("udp_id"))
     if log.get("network"):
         import exposure
-        exposure.transition(*reversed(log["network"]))
+        exposure.transition(*reversed(log["network"]), restoring=True)
     switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:
