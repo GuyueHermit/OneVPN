@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 4. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本会下载 [单文件安装程序](OneVPN.sh)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
+入口脚本会从[固定提交](https://github.com/GuyueHermit/OneVPN/blob/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh)下载单文件安装程序，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。切换到新版精简模式后，请按安装器的提示为 Snell v6 放行端口（默认 TCP 13443）。既有凭据和仍可用的端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
 
@@ -140,10 +140,10 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://raw.githubusercontent.com/GuyueHermit/OneVPN/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/OneVPN.sh -o OneVPN.sh
+curl -fsSL --retry 3 https://raw.githubusercontent.com/GuyueHermit/OneVPN/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh -o OneVPN.sh
 echo 'd913d11ceaffa7447266f61b1ccb4b49f642a1d4f84aac7bd8cc804c072a50f3  OneVPN.sh' | sha256sum -c -
 ```
 

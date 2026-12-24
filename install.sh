@@ -5,7 +5,7 @@ umask 077
 
 onevpn_start() {
     local wanted='d913d11ceaffa7447266f61b1ccb4b49f642a1d4f84aac7bd8cc804c072a50f3'
-    local url='https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/OneVPN.sh'
+    local url='https://raw.githubusercontent.com/GuyueHermit/OneVPN/5618a19d7a47b442b6d99e49396330621db88f40/OneVPN.sh'
     local file='' script_dir='' option preview=0
     local -a run=(bash)
     for option in "$@"; do
