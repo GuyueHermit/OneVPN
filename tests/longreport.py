@@ -11,7 +11,7 @@ import re
 import statistics
 
 import numpy as np
-from matrix import matrix, LINKS, SEED, STEADY, WARM
+from matrix import matrix, tuic_recheck, LINKS, SEED, STEADY, WARM
 
 BASE = ("stage", "scene", "proto", "mode", "flows", "split", "size", "offered", "direction")
 # Two-sided Student t, alpha=.05. All designs have at most ten independent trials.
@@ -46,6 +46,7 @@ def audit(row, job):
     if "error" in row:
         return
     assert tuple(row["link"]) == LINKS[job["scene"]]
+    assert 3 <= row["idle_samples"] <= 8
     rate, rtt, loss = row["link"]
     if rate:
         assert len(row["qdisc"]) == 2
@@ -75,7 +76,11 @@ def audit(row, job):
         assert set(phase["flows"]) == expected and phase["resources"]["samples"] >= 20
         for key, result in phase["flows"].items():
             if key == "udp":
-                assert 0 <= result["received"] <= result["sent"]
+                assert 0 <= result["received"] <= result["sent"] and result["sent"] > 0
+                assert result["rb"] == 2*row["cap"]
+                elapsed = result["end"]-result["first"]-WARM
+                assert abs(result["received"]*8e-6*job["size"]/elapsed-result["mbps"]) < 1e-6
+                assert abs(result["sent"]*8e-6*job["size"]/elapsed-result["actual"]) < 1e-6
                 assert abs(result["loss"]-100*(1-result["received"]/result["sent"])) < 1e-6
             else:
                 assert len(result["series"]) == WARM+STEADY and min(result["durations"]) >= WARM+STEADY
@@ -130,6 +135,7 @@ def flatten(row, phase, key):
     else:
         data.update({k: flow[k] for k in ("warm_mbps", "full_mbps", "tail_mbps", "spread")})
         data["initial_mbps"] = flow["series"][0]
+        data["first_two_mbps"] = statistics.mean(flow["series"][:2])
         data["start_delay"] = phase["first"]-phase["start"]
         data["gap_s"] = phase["gap"]
         data["max_flow_s"] = max(flow["durations"])
@@ -166,8 +172,8 @@ def describe(key):
     return result
 
 
-def gather(records, partial):
-    manifest = {j["id"]: j for j in matrix()}
+def gather(records, partial, recheck):
+    manifest = {j["id"]: j for j in matrix()+(tuic_recheck() if recheck else [])}
     attempted = set()
     successes = {}
     failures = defaultdict(list)
@@ -202,7 +208,8 @@ def contrasts(groups):
         shared = sorted(set.intersection(*(set(t) for t in blocks)))
         if len(shared) < 2:
             return
-        for metric in fields:
+        timing = ("first_two_mbps", "gap_rtt_p95", "start_delay") if key[0] in ("order", "wait") else ()
+        for metric in fields + timing:
             pairs = []
             for index in shared:
                 point = [t[index].get(metric) for t in blocks]
@@ -252,8 +259,8 @@ def contrasts(groups):
                 yield from direct(key, g+"-immediate", immediate[g], block[g])
 
 
-def aggregate(records, environments, out, partial=False):
-    manifest, successes, failures = gather(records, partial)
+def aggregate(records, environments, out, partial=False, recheck=False):
+    manifest, successes, failures = gather(records, partial, recheck)
     if not successes:
         raise ValueError("no complete measurements")
     out.mkdir(exist_ok=True, parents=True)
@@ -272,6 +279,9 @@ def aggregate(records, environments, out, partial=False):
         if not row:
             continue
         counts[state, "ok"] += 1
+        if row["mode"] == "udp" and not row["phases"][0]["flows"]["udp"]["received"]:
+            # This is a valid measurement of a delivery failure. Do not discard or retry it.
+            counts[state, "zero_delivery"] += 1
         counts[state, "retried"] += int(row["attempt"] > 1)
         for phase in row["phases"]:
             for direction, flow in phase["flows"].items():
@@ -281,6 +291,7 @@ def aggregate(records, environments, out, partial=False):
                 groups[key][job["group"]][idx] = flatten(row, phase, direction)
                 if job["stage"] == "main":
                     lanes[key, job["group"], "1-4" if job["lane"] < 5 else "5"].append(flow["mbps"])
+                if job["stage"] in ("main", "order", "wait"):
                     for sec, value in enumerate(flow["series"], 1):
                         series[key, job["group"], sec].append(value)
     summary = []
@@ -302,7 +313,7 @@ def aggregate(records, environments, out, partial=False):
                 stats_row[name] = statistics.mean(values[name]) if values[name] else None
             summary.append(stats_row)
     outcomes = [dict(**dict(zip(BASE[:-1]+("group",), state)),
-                     **{k: counts[state,k] for k in ("planned", "ok", "failed", "retried")})
+                     **{k: counts[state,k] for k in ("planned", "ok", "failed", "retried", "zero_delivery")})
                 for state in sorted({k for k, _ in counts})]
     export(out/"outcomes.csv", outcomes)
     export(out/"summary.csv", summary)
@@ -323,14 +334,18 @@ def aggregate(records, environments, out, partial=False):
             assert meta == envs[label]
         envs[label] = meta
     available = [int(e["mem"][2].split()[1]) for e in environments]
-    expected = {e["commit"] for e in environments} | {e["baseline"] for e in environments}
-    assert all(r["version"] in expected for r in successes.values())
-    assert len({tuple(r["udp_source"]) for r in successes.values() if "udp_source" in r}) <= 1
+    sources = {tuple(r["udp_source"]) for r in successes.values() if "udp_source" in r}
+    assert len(sources) <= 1
+    for r in successes.values():
+        version = "baseline" if r["group"] == "V" else "commit"
+        assert any(e["lane"] == r["lane"] and e[version] == r["version"] and
+                   e["profile"] == r["profile"] for e in environments)
     rows = list(successes.values()) + list(itertools.chain.from_iterable(failures.values()))
     first = min(r["started"] for r in rows)
     last = max(r["started"]+r["elapsed"] for r in rows)
     utc = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(timespec="seconds")
     report = dict(planned=len(manifest), completed=len(successes), failed_attempts=sum(errors.values()),
+                  zero_delivery=sum(r["zero_delivery"] for r in outcomes),
                   retries=sum(max(0, r["attempt"]-1) for r in successes.values()),
                   failures=[dict(stage=k[0], reason=k[1], count=n) for k, n in errors.items()],
                   start=utc(first), finish=utc(last), wall_s=round(last-first, 2),
@@ -339,8 +354,9 @@ def aggregate(records, environments, out, partial=False):
                   measured={k:dict(planned=sum(r["planned"] for r in outcomes if r["stage"] == k),
                                    complete=sum(r["ok"] for r in outcomes if r["stage"] == k))
                             for k in sorted(set(job["stage"] for job in manifest.values()))},
+                  native_source=dict(zip(("udp_load.c", "udp_load.py"), next(iter(sources), ()))),
                   native_binary=sorted({r["udp_binary"] for r in successes.values() if "udp_binary" in r}))
-    (out/"run.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
+    (out/"run.json").write_bytes((json.dumps(report, indent=2)+"\n").encode())
     print(report["completed"], "/", report["planned"], "valid,", report["failed_attempts"], "failed attempts")
 
 
@@ -351,11 +367,11 @@ def read_inputs(inputs):
                 yield file.name, json.loads(file.read_bytes())
 
 
-def summarize(files, out, partial=False):
+def summarize(files, out, partial=False, recheck=False):
     environments, rows = [], []
     for name, data in files:
         (environments if name == "env.json" else rows).append(data)
-    aggregate(rows, environments, out, partial)
+    aggregate(rows, environments, out, partial, recheck)
 
 
 if __name__ == "__main__":
@@ -363,5 +379,6 @@ if __name__ == "__main__":
     parser.add_argument("inputs", type=Path, nargs="+")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--partial", action="store_true", help="temporary progress check only")
+    parser.add_argument("--tuic-recheck", action="store_true", help="require the 30 supplementary trials too")
     args = parser.parse_args()
-    summarize(read_inputs(args.inputs), args.out, args.partial)
+    summarize(read_inputs(args.inputs), args.out, args.partial, args.tuic_recheck)

@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 import unittest
 
-from matrix import matrix, LANES, LINKS, PRIMARY, STEADY, WARM
+from matrix import matrix, tuic_recheck, LANES, LINKS, PRIMARY, STEADY, WARM
 
 
 class Schedule(unittest.TestCase):
@@ -40,3 +40,11 @@ class Schedule(unittest.TestCase):
                     self.assertEqual(udp[proto, group, size, 10], 3)
                 for rate in (1.6, 10, 50, 100, 160, 190):
                     self.assertEqual(udp[proto, group, 1000, rate], 3)
+
+    def test_supplement_does_not_replace_failed_deliveries(self):
+        jobs = tuic_recheck()
+        self.assertEqual(jobs, tuic_recheck())
+        self.assertEqual(len({j["id"] for j in matrix()+jobs}), 1570)
+        self.assertEqual(Counter((j["stage"], j["size"]) for j in jobs),
+                         {("tuic-rewrite", 1000): 10, ("tuic-rewrite", 1200): 10, ("tuic-alias", 1200): 10})
+        self.assertTrue(all(j["proto"] == "tuic" and j["group"] == "A" and j["offered"] == 10 for j in jobs))

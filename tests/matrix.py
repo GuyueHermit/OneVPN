@@ -64,12 +64,28 @@ def matrix():
     return [job for batch in order for job in batch]
 
 
+def tuic_recheck():
+    """Supplement only. The original 1,540 jobs and their randomized order stay frozen."""
+    rng = random.Random(SEED+1)
+    jobs = []
+    for trial in range(1, 11):
+        tests = [("tuic-rewrite", 1000), ("tuic-rewrite", 1200), ("tuic-alias", 1200)]
+        rng.shuffle(tests)
+        for stage, size in tests:
+            jobs.append(dict(id=f"{stage}-S3-tuic-udp-1-{size}-10-{trial:02}-A", stage=stage, lane=1,
+                             scene="S3", proto="tuic", mode="udp", group="A", trial=trial,
+                             flows=1, split=0, size=size, offered=10, estimate=41))
+    return jobs
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", action="store_true")
-    jobs = matrix()
+    parser.add_argument("--tuic-recheck", action="store_true", help="additional 30 trials only")
+    args = parser.parse_args()
+    jobs = tuic_recheck() if args.tuic_recheck else matrix()
     assert len(set(j["id"] for j in jobs)) == len(jobs)
-    if parser.parse_args().csv:
+    if args.csv:
         table = csv.DictWriter(sys.stdout, fieldnames=list(jobs[0]), lineterminator="\n")
         table.writeheader()
         table.writerows(jobs)

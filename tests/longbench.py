@@ -18,7 +18,7 @@ import time
 import bench
 from bench import IP, DST, PORT, SERVER, clock, run
 from instruments import Monitor
-from matrix import LINKS, WARM, STEADY, LANES, matrix
+from matrix import LINKS, WARM, STEADY, LANES, matrix, tuic_recheck
 
 HERE = Path(__file__).resolve().parent
 SB = Path("/usr/local/bin/sing-box")
@@ -57,8 +57,10 @@ def configure(tmp, src, job):
     node["server"] = SERVER
     if name in ("hy2", "tuic"):
         node["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
-    config["route"]["rules"].insert(0, dict(ip_cidr=[DST+"/32"], port=[PORT], action="route",
-                                           outbound="direct", override_address=IP))
+    route = dict(ip_cidr=[DST+"/32"], port=[PORT], action="route", outbound="direct")
+    if job.get("stage") != "tuic-alias":
+        route["override_address"] = IP
+    config["route"]["rules"].insert(0, route)
     listeners, proxies = [], []
     for i in range(job["flows"] if job["split"] else 1):
         proxy = dict(node, name=f"bench-{i}")
@@ -105,6 +107,10 @@ def experiment(job, baseline, row):
     with contextlib.ExitStack() as stack:
         pair = bench.create_pair(stack)
         row.update(shape(pair, job["scene"]))
+        if job.get("stage") == "tuic-alias":
+            # Keep the SOCKS target unchanged, but terminate it locally without a route rewrite.
+            run(*pair[1], "ip", "addr", "add", DST+"/32", "dev", "lo")
+            assert run(*pair[1], "ip", "route", "get", DST).startswith("local "+DST+" dev lo")
         if job["mode"] == "udp":
             # sing-box brings WireGuard down when the default interface is missing.
             # The only peer is the client netns, which has no gateway or uplink.
@@ -208,7 +214,8 @@ def run_lane(args):
                            args.baseline, row)
                 print(j, row)
             return
-        jobs = [j for j in matrix() if j["lane"] == args.lane and j["stage"] in args.stages]
+        jobs = tuic_recheck() if args.tuic_recheck else [
+            j for j in matrix() if j["lane"] == args.lane and j["stage"] in args.stages]
         consecutive = 0
         for job in jobs:
             if (root/"PAUSE").exists():
@@ -248,12 +255,15 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--disposable-qemu", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--tuic-recheck", action="store_true", help="additional 30 trials only, on lane 1")
     ap.add_argument("--commit", required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--baseline", type=Path, default=HERE.parents[2]/"old")
     ap.add_argument("--lane", type=int, choices=range(1, LANES+1), required=True)
     ap.add_argument("--stages", nargs="+", default=list(dict.fromkeys(j["stage"] for j in matrix())))
     args = ap.parse_args()
+    if args.tuic_recheck and args.lane != 1:
+        ap.error("use --lane 1 for the sequential TUIC recheck")
     if not args.disposable_qemu or os.geteuid() or "QEMU" not in Path("/sys/class/dmi/id/sys_vendor").read_text():
         sys.exit("requires --disposable-qemu in a dedicated QEMU guest as root")
     run_lane(args)

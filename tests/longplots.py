@@ -127,7 +127,7 @@ def plot(root, dest, preview):
     for ax, (scene, direction) in zip(axes, (("S7","d"), ("S8","d"), ("S7","u"), ("S8","u"))):
         for g in "AC":
             samples = [[float(r[k]) for k in ("mean","low","high")] for r in series
-                       if (r["scene"], r["direction"], r["group"]) == (scene, direction, g)]
+                       if (r["stage"], r["scene"], r["direction"], r["group"]) == ("main", scene, direction, g)]
             line(ax, np.arange(1, 36), samples, g, band=True)
         ax.axvspan(0, 5, color="#c0d3e4", alpha=.23)
         ax.set_xlim(0, 35.5)
