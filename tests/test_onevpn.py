@@ -1,7 +1,9 @@
 import base64
+import copy
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -37,7 +39,7 @@ def example_keys(_, kind):
 
 class Tests(unittest.TestCase):
     def setUp(self):
-        self.cfg = config()
+        self.cfg = config("--mode", "full")
         vp = {k: k + "-test\n" for k in ("ca.crt", "client.crt", "client.key", "server.crt", "server.key", "wrap")}
         with patch.object(profiles, "keypair", example_keys), patch.object(profiles, "ovpn_identity", return_value=vp):
             self.cred = profiles.credentials(self.cfg["host"], "dummy")
@@ -56,11 +58,182 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config("--only", nodes)
 
+    def test_lite_default_filters_every_output(self):
+        cfg = config()
+        self.assertEqual(cfg, config("--mode", "lite"))
+        self.assertEqual(cfg["nodes"], ["hy2", "reality", "trojan", "ss"])
+        self.assertEqual(services.port_summary(cfg), "TCP 80,443,8388,8443,9443  UDP 443,8388")
+        with patch.object(profiles, "keypair", side_effect=example_keys) as generate, \
+             patch.object(profiles, "ovpn_identity") as ovpn:
+            cred = profiles.credentials(cfg["host"], "dummy", nodes=cfg["nodes"])
+        generate.assert_called_once_with("dummy", "reality")
+        ovpn.assert_not_called()
+        self.assertEqual(set(cred), {"token", "pw", "uuid", "reality", "short_id", "ss"})
+        self.assertEqual(set(cred["pw"]), {"hy2", "trojan"})
+        self.assertEqual(set(cred["uuid"]), {"reality"})
+        files = profiles.render(cfg, cred, "crt", "key")
+        server = json.loads(files["server.json"])
+        self.assertEqual([n["tag"] for n in server["inbounds"]], cfg["nodes"])
+        self.assertFalse(server["endpoints"])
+        self.assertFalse({"wg.conf", "client.ovpn"} & files.keys())
+        names = [profiles.NODES[k][2] for k in cfg["nodes"]]
+        for key in ("clash.yaml", "compat.yaml", "shadowrocket.yaml", "proxies.yaml"):
+            doc = yaml.safe_load(files[key])
+            self.assertEqual(len(doc["proxies"]), 4)
+            self.assertTrue(all(n["name"].endswith(name) for n, name in zip(doc["proxies"], names)))
+            if key != "proxies.yaml":
+                auto = doc["proxy-groups"][-1]
+                self.assertEqual(auto["type"], "url-test")
+                self.assertEqual(auto["proxies"], [n["name"] for n in doc["proxies"]])
+                self.assertIn("MATCH,OneVPN", doc["rules"])
+        self.assertEqual(len(base64.b64decode(files["shadowrocket.txt"]).splitlines()), 4)
+
+    def test_mode_cli_and_no_interaction(self):
+        with patch.object(sys.stdin, "isatty", return_value=False), \
+             patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertEqual(config("--mode", "full"), config("--only", "all"))
+            self.assertEqual(config("--mode", "custom", "--only", "hy2,ss")["nodes"], ["hy2", "ss"])
+            self.assertEqual(config("--only", "wg")["nodes"], ["wg"])
+            for opts in (("--mode", "full", "--only", "ss"), ("--mode", "lite", "--only", "all"),
+                         ("--mode", "custom"), ("--mode", "custom", "--only", "all"),
+                         ("--mode", "lite", "--port", "ovpn=1194")):
+                with self.assertRaises(ValueError):
+                    config(*opts)
+        with patch.object(sys.stdin, "isatty", return_value=True), \
+             patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertEqual(config()["nodes"], list(profiles.LITE))
+            args = onevpn.parser().parse_args(["install", "--plan", "--mode", "full"])
+            self.assertEqual(onevpn.check_params(args, None)["nodes"], list(profiles.NODES))
+
+    def test_all_custom_subsets(self):
+        with patch.object(profiles, "keypair", new=example_keys), \
+             patch.object(profiles, "ovpn_identity", new=lambda *_: self.cred["ovpn"]):
+            for size in range(1, len(profiles.NODES) + 1):
+                for subset in itertools.combinations(profiles.NODES, size):
+                    cfg = {**self.cfg, "nodes": list(subset)}
+                    cred = profiles.credentials(cfg["host"], "dummy", nodes=subset)
+                    server, proxies = profiles.server_and_clients(cfg, cred, "crt", "key")
+                    tags = {n["tag"] for n in server["inbounds"] + server["endpoints"]}
+                    self.assertEqual(tags, set(subset))
+                    self.assertEqual(set(profiles.bindings(cfg).values()), {"acme", "web", *subset})
+                    self.assertEqual(list(proxies), cfg["nodes"])
+                    clash = profiles.profile(list(proxies.values()))
+                    self.assertEqual(len(clash["proxies"]), size)
+                    sr = profiles.shadowrocket_profile(proxies, "Test")
+                    self.assertEqual(len(sr["proxies"]) if sr else 0, size - int("ovpn" in subset))
+                    native = {f for k, f in [("wg", "wg.conf"), ("ovpn", "client.ovpn")] if k in subset}
+                    self.assertEqual(set(profiles.native_files(cfg, cred)), native)
+
+    def test_mode_menu_and_invalid_choices(self):
+        args = onevpn.parser().parse_args(["install"])
+        for replies, expected in [(["1"], list(profiles.LITE)), (["invalid", "2"], list(profiles.NODES)),
+                                  (["3", "", "0 99", "1,1", "1，2 4"], ["hy2", "reality", "ss"]),
+                                  (["3", "12"], ["ovpn"])]:
+            with patch.object(sys.stdin, "isatty", return_value=True), \
+                 patch("builtins.input", side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(onevpn.check_params(args, self.cfg)["nodes"], expected)
+        for cfg in (self.cfg, config(), config("--only", "wg,ss")):
+            with patch.object(sys.stdin, "isatty", return_value=True), \
+                 patch("builtins.input", return_value=""), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(onevpn.check_params(args, cfg), cfg)
+
+    def test_switching_modes_keeps_identity_and_reports_retired_ports(self):
+        old = copy.deepcopy(self.cred)
+        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
+             patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \
+             patch.object(onevpn, "activate") as activate, patch.object(onevpn, "firewall") as firewall, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            onevpn.execute(args)
+        cfg, cred, files = activate.call_args.args
+        self.assertEqual(cred, old)
+        self.assertEqual(cfg["ports"], self.cfg["ports"])
+        removed = services.ports_for(self.cfg).keys() - services.ports_for(cfg).keys()
+        self.assertEqual(activate.call_args.kwargs["retired"], removed)
+        self.assertIn(("udp", 8443), removed)
+        self.assertNotIn(("tcp", 8443), removed)
+        self.assertIn(services.format_ports(removed), out.getvalue())
+        firewall.assert_not_called()
+        self.assertFalse({"wg.conf", "client.ovpn"} & files.keys())
+        self.assertNotIn(self.cred["wg_client"]["private"], files["web.json"])
+        self.assertNotIn(self.cred["pw"]["anytls"], files["server.json"])
+
+    def test_enabling_protocols_creates_only_missing_credentials(self):
+        with patch.object(profiles, "keypair", side_effect=example_keys), \
+             patch.object(profiles, "ovpn_identity", return_value=self.cred["ovpn"]) as ovpn:
+            ss = profiles.credentials(self.cfg["host"], "dummy", nodes=["ss"])
+            self.assertEqual(set(ss), {"token", "pw", "uuid", "ss"})
+            initial = copy.deepcopy(ss)
+            lite = profiles.credentials(self.cfg["host"], "dummy", nodes=profiles.LITE, existing=ss)
+            ovpn.assert_not_called()
+            snapshot = copy.deepcopy(lite)
+            full = profiles.credentials(self.cfg["host"], "dummy", nodes=profiles.NODES, existing=lite)
+            ovpn.assert_called_once()
+        self.assertEqual(full["token"], initial["token"])
+        self.assertEqual(full["ss"], initial["ss"])
+        self.assertEqual(full["uuid"]["reality"], snapshot["uuid"]["reality"])
+        self.assertEqual(full["pw"]["hy2"], snapshot["pw"]["hy2"])
+        self.assertIn("client.ovpn", profiles.render(self.cfg, full, "crt", "key"))
+
+    def test_newly_enabled_listener_yields_to_existing_protocol(self):
+        old = config("--only", "ss", "--port", "ss=9443")
+        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        cfg = onevpn.check_params(args, old)
+        with patch.object(services, "proc_ports", return_value={("tcp", 9443): {"mine"}}), \
+             patch.object(services, "service_sockets", return_value={"mine"}), \
+             patch.object(services, "reserved_ports", return_value=set()), \
+             patch.object(services, "bindable", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+            services.preflight(cfg, old)
+        self.assertEqual(cfg["ports"]["ss"], 9443)
+        self.assertEqual(cfg["ports"]["trojan"], 20000)
+        self.assertEqual(profiles.bindings(cfg)["tcp", 9443], "ss")
+        self.assertEqual(old["nodes"], ["ss"])
+
+    def test_health_checks_retired_ports_by_owner(self):
+        cfg = config()
+        table = {k: {v} for k, v in profiles.bindings(cfg).items()}
+        table["udp", 8443] = {"other"}
+        with tempfile.TemporaryDirectory() as temp, patch.object(services, "verify_web"), \
+             patch.object(services, "proc_ports", return_value=table), \
+             patch.object(services, "service_sockets", return_value={"web", *cfg["nodes"]}):
+            (Path(temp) / "clash.yaml").write_text("test")
+            services.health(cfg, "test", Path(temp), -1, {("udp", 8443)})
+            table["udp", 8443].add("hy2")
+            with self.assertRaisesRegex(RuntimeError, "UDP 8443"):
+                services.health(cfg, "test", Path(temp), -1, {("udp", 8443)})
+
+    def test_ufw_only_receives_active_ports(self):
+        cfg = config()
+        args = onevpn.parser().parse_args(["install", "--mode", "lite", "--ufw"])
+        with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
+             patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \
+             patch.object(onevpn, "activate"), patch.object(shutil, "which", return_value="ufw"), \
+             patch.object(subprocess, "check_output", return_value="Status: active\n"), \
+             patch.object(subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+            onevpn.execute(args)
+        expected = [["ufw", "allow", f"{port}/{net}", "comment", "OneVPN"]
+                    for net, port in sorted(profiles.bindings(cfg))]
+        self.assertEqual([call.args[0] for call in run.call_args_list], expected)
+
+    def test_rotate_all_drops_dormant_identities(self):
+        cfg = config("--only", "ss")
+        with patch.object(onevpn, "read_state", return_value=(cfg, self.cred)), \
+             patch.object(onevpn, "live_pem", return_value={"certificate": "crt", "key": "key"}), \
+             patch.object(onevpn, "activate") as activate, contextlib.redirect_stdout(io.StringIO()):
+            onevpn.execute(onevpn.parser().parse_args(["rotate-all"]))
+        _, cred, files = activate.call_args.args
+        self.assertEqual(set(cred), {"token", "pw", "uuid", "ss"})
+        self.assertNotEqual(cred["token"], self.cred["token"])
+        self.assertNotEqual(cred["ss"], self.cred["ss"])
+        self.assertEqual(len(yaml.safe_load(files["clash.yaml"])["proxies"]), 1)
+
     def test_unique_ports_per_transport(self):
         self.assertEqual(len(services.ports_for(self.cfg)), 15)
         for item in ("web=8388", "hy2=8443", "web=80", "wg=0", "ss=65536", "bogus=101"):
             with self.assertRaises(ValueError):
-                config("--port", item)
+                config("--mode", "full", "--port", item)
         self.assertEqual(443, config("--port", "hy2=443")["ports"]["hy2"])
 
     def allocate(self, busy, cfg=None, own=(), fixed=(), blocked=()):
@@ -70,7 +243,7 @@ class Tests(unittest.TestCase):
              patch.object(services, "reserved_ports", return_value={20000}), \
              patch.object(services, "bindable", side_effect=lambda net, port: (net, port) not in blocked), \
              contextlib.redirect_stdout(io.StringIO()):
-            services.preflight(cfg, bool(own), fixed)
+            services.preflight(cfg, cfg if own else None, fixed)
         return cfg
 
     def test_free_ports_and_subscription(self):
@@ -124,6 +297,8 @@ class Tests(unittest.TestCase):
              patch.object(certs, "obtain") as obtain, contextlib.redirect_stdout(io.StringIO()) as log:
             onevpn.execute(args)
         self.assertIn("HTTP-01", log.getvalue())
+        self.assertIn("精简模式（4 个节点）", log.getvalue())
+        self.assertNotIn("1194/udp", log.getvalue())
         install.assert_not_called()
         obtain.assert_not_called()
 
@@ -188,7 +363,7 @@ class Tests(unittest.TestCase):
         self.assertNotIn("shadowrocket://", only["web.json"])
 
     def test_shadowrocket_import_private_url(self):
-        settings = config("--port", "web=7443")
+        settings = config("--mode", "full", "--port", "web=7443")
         page = profiles.ios_import_route(settings, self.cred["token"])["handle"][0]
         url = f"https://vpn.example.com:7443/s/{self.cred['token']}/shadowrocket.yaml"
         self.assertIn('href="shadowrocket://config/add/' + url + '"', page["body"])
@@ -346,6 +521,7 @@ class Tests(unittest.TestCase):
             stack.enter_context(patch.object(release, "install_bins"))
             stack.enter_context(patch.object(certs, "obtain", return_value=("crt", "key")))
             activate = stack.enter_context(patch.object(onevpn, "activate"))
+            stack.enter_context(patch.object(sys.stdin, "isatty", return_value=False))
             onevpn.execute(onevpn.parser().parse_args(["install"]))
         current, cred, files = activate.call_args.args
         self.assertEqual(current, cfg)
@@ -359,20 +535,21 @@ class Tests(unittest.TestCase):
         args = onevpn.parser().parse_args(["install"])
         with patch.object(onevpn, "default_address", return_value="1.1.1.1"), \
              patch.object(sys.stdin, "isatty", return_value=True), \
-             patch("builtins.input", side_effect=["", "y"]) as ask, contextlib.redirect_stdout(io.StringIO()):
+             patch("builtins.input", side_effect=["", "", "y"]) as ask, contextlib.redirect_stdout(io.StringIO()):
             settings = onevpn.check_params(args, None)
-        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(ask.call_count, 3)
         self.assertEqual(settings["host"], "1.1.1.1")
-        self.assertEqual(settings["nodes"], list(profiles.NODES))
+        self.assertEqual(settings["nodes"], ["hy2", "reality", "trojan", "ss"])
         self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
         self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))
-        self.assertEqual(settings, onevpn.check_params(args, settings))
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertEqual(settings, onevpn.check_params(args, settings))
 
     def test_no_ip_detection_can_use_domain(self):
         args = onevpn.parser().parse_args(["install"])
         with patch.object(onevpn, "default_address", return_value=""), \
              patch.object(sys.stdin, "isatty", return_value=True), \
-             patch("builtins.input", side_effect=["vpn.example.org", "y"]), contextlib.redirect_stdout(io.StringIO()):
+             patch("builtins.input", side_effect=["", "vpn.example.org", "y"]), contextlib.redirect_stdout(io.StringIO()):
             settings = onevpn.check_params(args, None)
         self.assertEqual(settings["host"], "vpn.example.org")
         self.assertNotIn("--profile", certs.acme_args(settings, "lego", "tmp"))
@@ -424,7 +601,8 @@ class Tests(unittest.TestCase):
     def test_preserved_settings(self):
         cfg = config("--only", "ss,hy2", "--port", "ss=42100")
         args = onevpn.parser().parse_args(["install"])
-        self.assertEqual(cfg, onevpn.check_params(args, cfg))
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertEqual(cfg, onevpn.check_params(args, cfg))
 
     def test_timer_and_limited_retries(self):
         units = services.service_files()

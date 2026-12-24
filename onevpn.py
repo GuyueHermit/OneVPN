@@ -21,6 +21,7 @@ from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, 
 
 SOURCE = Path(__file__).resolve().parent
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "onevpn.py")
+CUSTOM_ORDER = (*p.LITE, *(name for name in p.NODES if name not in p.LITE))
 
 
 def parser():
@@ -33,7 +34,9 @@ def parser():
     deploy.add_argument("--cert", help="自备 PEM 证书完整链的绝对路径，需同时传入 --key")
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
-    deploy.add_argument("--only", help="按逗号选择，默认 all。支持 " + ",".join(p.NODES))
+    deploy.add_argument("--mode", choices=("lite", "full", "custom"),
+                        help="精简、完整或自定义。新装默认精简，升级保留当前协议")
+    deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
@@ -75,14 +78,69 @@ def ask_address():
             print(exc)
 
 
-def check_params(args, old):
-    cfg = copy.deepcopy(old or {"ports": p.PORTS, "nodes": list(p.NODES)})
+def mode_summary(nodes):
+    label = ("精简" if set(nodes) == set(p.LITE) else
+             "完整" if set(nodes) == set(p.NODES) else "自定义")
+    return f"{label}模式（{len(nodes)} 个节点）"
+
+
+def ask_custom():
+    print("\n可用协议")
+    choices = {}
+    for i, name in enumerate(CUSTOM_ORDER, 1):
+        choices[str(i)] = name
+        print(f"  {i:2}  {p.NODES[name][2]}")
+    while True:
+        reply = input("输入协议编号，用空格或逗号隔开，例如 1,2 > ").strip()
+        nodes = [choices.get(s, s) for s in re.split(r"[,，\s]+", reply)]
+        if all(n in p.NODES for n in nodes) and len(nodes) == len(set(nodes)):
+            return nodes
+        print("请至少选择一个有效编号，不要重复。按 Ctrl+C 可取消。")
+
+
+def select_nodes(args, old):
     if args.only is not None:
-        cfg["nodes"] = list(p.NODES) if args.only == "all" else [n.strip() for n in args.only.split(",")]
+        if args.mode in ("lite", "full") or (args.mode == "custom" and args.only == "all"):
+            raise ValueError("请单独使用 --mode lite、--mode full 或 --only 协议列表。")
+        return list(p.NODES) if args.only == "all" else [n.strip() for n in args.only.split(",")]
+    mode = args.mode
+    interactive = not args.plan and sys.stdin.isatty()
+    if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme):
+        print("\n选择安装模式")
+        print("  1  精简   Hysteria 2、VLESS REALITY Vision、Trojan TLS、Shadowsocks 2022")
+        print(f"  2  完整   全部 {len(p.NODES)} 个节点")
+        print("  3  自定义 自选一个或多个协议")
+        prompt = "保留当前" + mode_summary(old["nodes"]) if old else "使用精简模式"
+        while True:
+            answer = input(f"输入 1、2 或 3，回车{prompt} > ").strip()
+            if answer in ("", "1", "2", "3"):
+                mode = {"1": "lite", "2": "full", "3": "custom"}.get(answer)
+                break
+            print("请输入 1、2、3，或直接回车。")
+    if mode == "custom":
+        if not interactive:
+            raise ValueError("自定义模式需要选择协议，请使用 --only hy2,reality 等。")
+        return ask_custom()
+    if mode == "full":
+        return list(p.NODES)
+    if mode == "lite" or not old:
+        return list(p.LITE)
+    return list(old["nodes"])
+
+
+def fixed_ports(args):
+    return {item.split("=")[0] for item in args.port}
+
+
+def check_params(args, old):
+    cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    cfg["nodes"] = select_nodes(args, old)
     for item in args.port:
         name, eq, port = item.partition("=")
         if name not in p.PORTS or not eq or not port.isdecimal():
             raise ValueError("端口格式错误，请使用 --port reality=8443 等。")
+        if name != "web" and name not in cfg["nodes"]:
+            raise ValueError(f"本次没有启用 {name}，请去掉对应 --port 或先在 --only 中选择该协议。")
         cfg["ports"][name] = int(port)
     if args.cert or args.key:
         if not args.cert or not args.key or args.acme:
@@ -93,7 +151,7 @@ def check_params(args, old):
     if args.acme:
         cfg.pop("cert", None)
         cfg.pop("key", None)
-    p.bindings(cfg)
+    p.bindings(cfg, svc.pending_nodes(cfg, old, fixed_ports(args)))
     if not args.plan or args.host:
         cfg["host"] = p.clean_host(args.host or cfg.get("host") or ask_address())
     if not args.plan and not cfg.get("cert"):
@@ -109,6 +167,7 @@ def check_params(args, old):
 
 
 def show_ports(cfg):
+    print(mode_summary(cfg["nodes"]))
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
     for (net, port), name in svc.ports_for(cfg).items():
@@ -203,7 +262,7 @@ def switch_to(directory):
     link.replace(LIVE)
 
 
-def activate(cfg, cred, files, install=False, web_only=False):
+def activate(cfg, cred, files, install=False, web_only=False, retired=()):
     """Stage all artifacts; keep previous configuration until both services are healthy."""
     old = LIVE.resolve(strict=True) if LIVE.exists() else None
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
@@ -223,7 +282,7 @@ def activate(cfg, cred, files, install=False, web_only=False):
             svc.ctl("restart", CORE)
         if install:
             print("正在自检本机端口和 HTTPS 订阅…", flush=True)
-        svc.health(cfg, cred["token"])
+        svc.health(cfg, cred["token"], retired=retired)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
             svc.ctl("start", TIMER)
@@ -242,14 +301,14 @@ def activate(cfg, cred, files, install=False, web_only=False):
         shutil.rmtree(old)
 
 
-def firewall(cfg):
+def firewall(ports):
     if not shutil.which("ufw"):
         raise RuntimeError("没有找到 UFW。请去掉 --ufw，并自行检查主机防火墙。")
     status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
     if "Status: active" not in status:
         print("UFW 未启用，未添加规则。")
         return
-    for net, port in svc.ports_for(cfg):
+    for net, port in sorted(ports):
         subprocess.run(["ufw", "allow", f"{port}/{net}", "comment", "OneVPN"], check=True)
 
 
@@ -274,7 +333,7 @@ def execute(args):
         previous = read_state()[0] if sys.platform.startswith("linux") and os.geteuid() == 0 else None
         cfg = check_params(args, previous)
         if sys.platform.startswith("linux"):
-            svc.preflight(cfg, bool(previous), {item.split("=")[0] for item in args.port})
+            svc.preflight(cfg, previous, fixed_ports(args))
         show_ports(cfg)
         return
     previous, cred = read_state()
@@ -282,24 +341,29 @@ def execute(args):
     if op == "uninstall":
         uninstall()
         return
+    retired = set()
     if op == "install":
-        if not previous and not args.only:
-            print(f"OneVPN  ·  默认安装全部 {len(p.NODES)} 个节点，自动优选线路。")
         cfg = check_params(args, previous)
+        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
+        print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
-        svc.preflight(cfg, bool(previous), {item.split("=")[0] for item in args.port})
+        svc.preflight(cfg, previous, fixed_ports(args))
+        old_ports = set(svc.ports_for(previous)) if previous else set()
+        ports = set(svc.ports_for(cfg))
+        retired = old_ports - ports
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
         release.install_bins(BIN, args.cache)
-        use_ufw = args.ufw
-        if not use_ufw and not previous and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
+        if args.ufw:
+            firewall(ports)
+        elif ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
             status = subprocess.check_output(["ufw", "status"], env={**os.environ, "LC_ALL": "C"}, text=True)
             if "Status: active" in status:
-                use_ufw = input("检测到 UFW 防火墙，允许自动放行上面的端口？[y/N] ").strip().lower() in ("y", "yes", "是")
-        if use_ufw:
-            firewall(cfg)
+                prompt = "检测到 UFW，允许放行新增端口 " + svc.format_ports(ports - old_ports) + "？[y/N] "
+                if input(prompt).strip().lower() in ("y", "yes", "是"):
+                    firewall(ports - old_ports)
     elif not previous:
         raise RuntimeError("尚未安装，请先运行 sudo bash OneVPN.sh。")
     else:
@@ -312,7 +376,7 @@ def execute(args):
     elif op in ("status", "check", "restart"):
         if op == "restart":
             svc.ctl("restart", WEB, CORE)
-        print(f"{cfg['host']}  ·  {len(cfg['nodes'])} 个节点")
+        print(f"{cfg['host']}  ·  {mode_summary(cfg['nodes'])}")
         print(svc.port_summary(cfg))
         for unit in (CORE, WEB, TIMER):
             print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
@@ -333,26 +397,33 @@ def execute(args):
             cert, key = certs.obtain(cfg, BIN / "lego", DATA / "acme")
             if op == "install":
                 print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
-        if not cred or op == "rotate-all":
-            cred = p.credentials(cfg["host"], BIN / "sing-box")
-        elif op == "rotate-link":
+        if op == "rotate-all":
+            cred = None
+        if op == "rotate-link":
             cred["token"] = secrets.token_urlsafe(32)
-        elif previous["host"] != cfg["host"]:
-            cred["ovpn"] = p.ovpn_identity(cfg["host"])
-            print("域名或 IP 变更，已重新生成 OpenVPN 专用证书。")
-        elif "ovpn" in cfg["nodes"] and certs.ovpn_due(cred["ovpn"]):
+        if cred and previous["host"] != cfg["host"]:
+            # Never reuse an old OpenVPN server identity under a new hostname.
+            cred.pop("ovpn", None)
+            if "ovpn" in cfg["nodes"]:
+                print("域名或 IP 变更，正在重新生成 OpenVPN 专用证书。")
+        elif (cred and op != "rotate-link" and "ovpn" in cfg["nodes"] and "ovpn" in cred
+              and certs.ovpn_due(cred["ovpn"])):
             cred["ovpn"] = p.ovpn_identity(cfg["host"])
             print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
+        cred = p.credentials(cfg["host"], BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
         files = p.render(cfg, cred, cert, key)
         if op == "renew" and all((LIVE / name).is_file() and
                                  (LIVE / name).read_text(encoding="utf-8") == body
                                  for name, body in files.items()):
             print("运行配置未变，无需重启。")
             return
-        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link")
+        activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired)
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
+            if retired:
+                print("OneVPN 已不再使用  " + svc.format_ports(retired))
+                print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
             if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":

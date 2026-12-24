@@ -142,10 +142,13 @@ def ports_for(settings):
     return bindings(settings)
 
 
-def port_summary(settings):
-    ports = ports_for(settings)
+def format_ports(ports):
     return "  ".join(net.upper() + " " + ",".join(map(str, sorted(p for proto, p in ports if proto == net)))
                      for net in ("tcp", "udp") if any(n == net for n, _ in ports))
+
+
+def port_summary(settings):
+    return format_ports(ports_for(settings))
 
 
 def bindable(net, port):
@@ -183,10 +186,16 @@ def reserved_ports():
     return result
 
 
-def preflight(settings, installed, fixed=()):
+def pending_nodes(settings, previous, fixed):
+    if not previous:
+        return set()
+    return set(settings["nodes"]).difference(previous["nodes"], fixed)
+
+
+def preflight(settings, previous, fixed=()):
     """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
-    if installed:
+    if previous:
         for unit in (WEB, CORE):
             own.update(service_sockets(unit))
 
@@ -216,10 +225,14 @@ def preflight(settings, installed, fixed=()):
     # Preserve all later defaults, including TCP/UDP pairs that share a number.
     excluded = set(ports.values()) | {port for _, port in taken} | reserved_ports()
     candidates = (port for port in range(20000, 30000) if port not in excluded)
-    for name in ["web", *settings["nodes"]]:
+    pending = pending_nodes(settings, previous, fixed)
+    assigned = set()
+    for name in ["web", *sorted(settings["nodes"], key=lambda n: n in pending)]:
         current = ports[name]
         nets = transports(name)
-        if all(not (net == "tcp" and current == challenge) and free(net, current) for net in nets):
+        if all((net, current) not in assigned and not (net == "tcp" and current == challenge)
+               and free(net, current) for net in nets):
+            assigned.update((net, current) for net in nets)
             continue
         if name in fixed:
             raise RuntimeError(f"指定的 {name} 端口 {current} 已占用或用于证书验证。"
@@ -228,6 +241,7 @@ def preflight(settings, installed, fixed=()):
         if replacement is None:
             raise RuntimeError(f"未找到 {name} 可用端口，请检查本机端口占用或用 --port 指定。")
         ports[name] = replacement
+        assigned.update((net, replacement) for net in nets)
         print(f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
     bindings(settings)
 
@@ -255,7 +269,7 @@ def verify_web(settings, token, documents):
                     raise RuntimeError("HTTPS 订阅校验未通过 " + filename)
 
 
-def health(settings, token, directory=LIVE, seconds=15):
+def health(settings, token, directory=LIVE, seconds=15, retired=()):
     deadline = time.monotonic() + seconds
     docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
     for name in ("shadowrocket.txt", "shadowrocket.conf"):
@@ -272,6 +286,10 @@ def health(settings, token, directory=LIVE, seconds=15):
                            owners[WEB if name == "web" else CORE])]
             if missing:
                 raise RuntimeError("服务尚未监听 " + "、".join(missing))
+            owned = owners[WEB] | owners[CORE]
+            stale = [(net, port) for net, port in retired if table.get((net, port), set()) & owned]
+            if stale:
+                raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
             verify_web(settings, token, docs)
             return
         except (OSError, RuntimeError, http.client.HTTPException):

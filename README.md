@@ -1,6 +1,6 @@
 # OneVPN
 
-用一条 Linux 命令安装 12 个节点。导入订阅后，Steam 游戏下载直连，登录、商店和社区走代理。其他流量按地区分流，中国大陆默认直连，境外自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
+一条 Linux 命令即可安装。新装默认启用 4 个日常节点，也可以启用全部 12 个或自行选择。导入订阅后，Steam 游戏下载直连，登录、商店和社区走代理。其他流量按地区分流，中国大陆默认直连，境外自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
 
 ## 安装
 
@@ -10,13 +10,32 @@
 curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
 ```
 
-1. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
-2. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。首次安装默认启用全部协议，不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-3. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
+1. **选择模式。** 新装直接回车即可使用精简模式。已安装的服务器直接回车会保留当前协议，输入 `1` 可切换到精简模式。
+2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
+3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
+4. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.4.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
+入口脚本会下载 [固定版本的安装程序](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.5.0)，核对 SHA-256 后再运行。安装时自动生成独立的随机密码和密钥。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。原有节点选择、凭据和可用端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
+
+## 安装模式
+
+| 输入 | 模式 | 启用的节点 |
+| --- | --- | --- |
+| `1` | 精简，首次安装默认 | Hysteria 2、VLESS REALITY Vision、Trojan TLS、Shadowsocks 2022 |
+| `2` | 完整 | 全部 12 个节点，适合兼容性测试和比较 |
+| `3` | 自定义 | 按提示输入编号，用空格或逗号隔开。例如 `1,2` 只启用 Hysteria 2 和 VLESS REALITY Vision |
+
+精简模式保留两条主要线路，Hysteria 2 使用 UDP，VLESS REALITY Vision 使用 TCP。Trojan TLS 提供另一条 TCP 线路。Shadowsocks 2022 同时支持 TCP 和 UDP，已导入的节点可以独立于公网证书工作。HTTPS 订阅和部分其他节点仍需要有效证书。三种模式共用端口避让、自动优选、国内外分流、Steam 下载直连和证书续期。
+
+**从旧版直接切换到精简模式**，在原服务器运行以下命令，完成后刷新原有订阅。只想升级并保留当前协议时，使用上方普通安装命令，在模式菜单直接回车。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash -s -- --mode lite
+```
+
+切换模式会重建节点、原生配置和订阅，重启服务并检查停用的端口。安装器会列出不再使用的端口，方便核对云安全组和主机防火墙。请确认没有其他服务需要相应规则后再移除，注意 TCP 和 UDP 分别核对。已有身份保存在仅 root 可读的状态文件中，重新启用时可以复用。首次安装只生成所选协议的密钥。需要撤销旧凭据时使用 `sudo onevpn rotate-all`，并重新导入新链接。
 
 ## 国内外分流与规则更新
 
@@ -54,16 +73,19 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 自动签发和续期须满足 [Let's Encrypt 的地址验证要求](https://letsencrypt.org/docs/challenge-types/)。首次安装优先使用 TCP 80 做 HTTP-01 验证。80 被占用且 TCP 443 空闲时，自动为 TLS-ALPN-01 验证预留 443，HTTPS 订阅改到其他端口。两者均不可用时安装器会停止并提示，可使用[已有证书](#已有网站或已有证书)。脚本不会停止已有服务或更改云安全组。
 
-| 传输 | 默认入站端口 |
-| --- | --- |
-| TCP | `80,443,8388,8443,9443,10443,11443,12443,13443,14443` |
-| UDP | `443,1194,8388,8443,51820` |
+| 模式 | 默认常驻 TCP 端口（含订阅） | 默认常驻 UDP 端口 |
+| --- | --- | --- |
+| 精简 | `443,8388,8443,9443` | `443,8388` |
+| 完整 | `443,8388,8443,9443,10443,11443,12443,13443,14443` | `443,1194,8388,8443,51820` |
+| 自定义 | HTTPS 订阅和所选协议的 TCP 端口 | 所选协议的 UDP 端口 |
+
+使用自动证书时，表格以外还要放行验证端口。常规情况下 TCP 80 仅在签发和续期验证期间临时监听。使用自备证书时无需为 OneVPN 放行证书验证端口。
 
 ## 自动优选与续期
 
 - **自动选线。** 完整和兼容订阅默认启用 [Mihomo url-test](https://wiki.metacubex.one/config/proxy-groups/url-test/)。客户端每 60 秒主动探测，单次超时 4 秒，延迟差在 15 毫秒以内时优先保持当前线路，减少反复切换。测速反映连接延迟，无法直接衡量下载带宽。
-- **故障切换。** 探测到异常后，新的连接可以改走其他可用节点。自动组优先使用同时支持 TCP 和 UDP 的线路，默认 11 个。仅支持 TCP 的 HTTPS CONNECT 仍可手动选用。自动组不包含 DIRECT，避免所有节点故障时自动直连。现有连接可能需要重连。同一台服务器的所有协议共用一条上游网络，整机宕机或本地断网时仍可能中断。
-- **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持 安装时选定的验证端口 畅通。自备证书仍由你原先的签发工具负责续期。
+- **故障切换。** 探测到异常后，新的连接可以改走其他可用节点。自动组优先使用同时支持 TCP 和 UDP 的线路，精简模式 4 个，完整模式 11 个。仅支持 TCP 的 HTTPS CONNECT 仍可手动选用。自动组不包含 DIRECT，避免所有节点故障时自动直连。现有连接可能需要重连。同一台服务器的所有协议共用一条上游网络，整机宕机或本地断网时仍可能中断。
+- **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
 - **手动选择。** 可在客户端的 `OneVPN` 组直接选择某个节点，切回「自动优选」即可恢复自动选线。
 
 ## 客户端和订阅
@@ -73,10 +95,10 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 | 链接结尾 | 用途 |
 | --- | --- |
 | `clash.yaml` | 主链接。Clash 系客户端得到完整配置，小火箭请求得到适配版 YAML，iPhone 的 Safari 打开时显示导入按钮 |
-| `compat.yaml` | 兼容配置，默认含 8 个节点。排除 AnyTLS、Snell v6、WireGuard 和 OpenVPN。所选协议均被排除时不生成此链接 |
+| `compat.yaml` | 兼容配置，精简模式 4 个节点，完整模式 8 个节点。排除 AnyTLS、Snell v6、WireGuard 和 OpenVPN。所选协议均被排除时不生成此链接 |
 | `proxies.yaml` | 仅节点，供已有配置的 `proxy-providers` 使用 |
 | `shadowrocket.yaml` | 小火箭专用完整配置，含节点、自动优选、DNS 和规则。支持在「配置 → ＋」粘贴导入 |
-| `shadowrocket.txt` | 旧版纯节点订阅，默认 8 种分享链接，保留给已有用户 |
+| `shadowrocket.txt` | 旧版纯节点订阅，精简模式 4 个节点，完整模式 8 个节点 |
 | `shadowrocket.conf` | 旧版单独的分流配置，与旧版纯节点订阅配合使用 |
 
 **Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 和内置规则集的内核。
@@ -87,9 +109,9 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。想同时启用分流和测速，请使用上面的配置入口。之前已在首页订阅的用户升级后也需要导入一次完整配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
-默认导出 **11 个节点**。原来的 8 种分享链接以外，完整配置还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。服务器仍部署 OpenVPN，Clash 完整订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
+精简模式导出 **4 个节点**。完整模式导出 **11 个节点**，在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
 
-小火箭配置优先匹配局域网和 Steam 规则，随后将 `.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 测速组。组内优先使用支持 UDP 的节点，默认 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+小火箭配置优先匹配局域网和 Steam 规则，随后将 `.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 测速组。组内优先使用支持 UDP 的节点，精简模式 4 个，完整模式 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
 
@@ -117,12 +139,14 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.4.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.5.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.4.0/OneVPN.sh -o OneVPN.sh
-echo '1c0cbe59684a5acb2fe13287e4ff85a735c952d6c157122689567702cc42d21e  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.5.0/OneVPN.sh -o OneVPN.sh
+echo '92f49b64d6ca434caf3bbdd1a818cb84a3fb6cb4020868991c0311d0413640ff  OneVPN.sh' | sha256sum -c -
 ```
+
+可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
 
 在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
 
@@ -145,14 +169,14 @@ sudo bash OneVPN.sh --host vpn.example.com \
   --key /etc/letsencrypt/live/vpn.example.com/privkey.pem
 ```
 
-可重复传入 `--port 名称=数字` 固定指定端口。如果本次明确要求的端口被占用，请去掉相应参数以启用自动选择。安装器检查端口冲突，不会停止已有网站或修改 SSH。添加 `--ufw` 会为**已经启用**的 UFW 添加本次需要的规则。首次交互安装检测到已启用的 UFW 时会征求同意，云安全组始终需在云平台设置。切换配置或卸载时请检查并清理多余规则。
+可重复传入 `--port 名称=数字` 固定指定端口。如果本次明确要求的端口被占用，请去掉相应参数以启用自动选择。安装器检查端口冲突，不会停止已有网站或修改 SSH。添加 `--ufw` 会为**已经启用**的 UFW 添加本次需要的规则。交互安装需要放行新端口且检测到已启用的 UFW 时会征求同意，云安全组始终需在云平台设置。切换配置或卸载时请检查并清理多余规则。
 
 ### 重新部署或换端口
 
-重复运行安装脚本会沿用上次的主机、证书模式、节点、端口和凭据。指定 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
+重复运行安装脚本默认沿用上次的主机、证书模式、节点、端口和凭据。指定 `--mode full` 或旧参数 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
 
 ```bash
-sudo bash OneVPN.sh --only all --port reality=9444
+sudo onevpn install --mode full --port reality=9444
 sudo onevpn check
 sudo onevpn url
 ```
@@ -178,7 +202,7 @@ sudo bash OneVPN.sh --cache /opt/packages
 | 命令 | 用途 |
 | --- | --- |
 | `sudo onevpn url` | 查看订阅链接和原生客户端配置路径 |
-| `sudo onevpn status` | 查看服务状态、端口、证书到期时间 |
+| `sudo onevpn status` | 查看安装模式、服务状态、端口、证书到期时间 |
 | `sudo onevpn ports` | 查看运行配置对应的入站端口 |
 | `sudo onevpn check` | 验证服务端配置、各端口进程归属、证书、订阅正文和无效令牌 |
 | `sudo onevpn restart` | 重启服务并自检 |
@@ -188,7 +212,7 @@ sudo bash OneVPN.sh --cache /opt/packages
 | `sudo onevpn uninstall` | 停止服务并移除程序，保留密钥、证书、配置和防火墙规则 |
 
 - **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 所有订阅共用同一个访问令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
-- 原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。每种协议只有一个客户端身份，同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，按 IPv4 隧道配置并请求阻止 IPv6。
+- 启用对应协议后，原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。每种协议只有一个客户端身份，同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，按 IPv4 隧道配置并请求阻止 IPv6。
 - 所有敏感文件位于 `/var/lib/onevpn`，仅 root 可读。请加密备份整个目录，包含 `current` 符号链接及其目标。不要公开 `state.json`、订阅、终端截图或原始日志。
 - **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
 - **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网验证端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。
@@ -203,7 +227,7 @@ sudo bash OneVPN.sh --cache /opt/packages
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可使用下面的固定版本入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.4.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v1.5.0/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。

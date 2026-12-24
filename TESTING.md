@@ -4,15 +4,26 @@
 
 | 层次 | 环境 | 结果 |
 | --- | --- | --- |
-| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 38 项测试通过，覆盖分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
+| 配置生成与续期 | Python 3.14、PyYAML 6、OpenSSL | 48 项测试通过，覆盖安装模式与菜单、UFW 放行参数、停用端口核验、分流配置、规则源、旧版升级保留地址和凭据、端口冲突、凭据隔离、节点裁剪、安装包校验、定时重试及续期等 |
 | 分流与规则更新 | Mihomo 1.19.35、FlClash 0.9.7 内核、sing-box 1.14.10、MetaCubeX 中国规则集与本地 DoH 服务 | 验证节点域名解析、国内外 DNS 出口、局域网、GeoSite、IPv4 和 IPv6、未知域名解析到大陆地址、规则初次下载失败后恢复、更新失败沿用缓存、服务端主 DNS 返回 503 后切换到备用 DNS |
 | 公网规则和 DNS | 本机临时 Shadowsocks 2022 节点、真实 HTTPS 端点 | 另行用全新缓存验证两个规则文件通过 OneVPN 下载。百度和 Google 的域名均返回 DNS 结果，日志显示国内 DNS 直连，1.1.1.1 和 8.8.8.8 通过代理连接 |
 | 自动优选 | Mihomo 1.19.35、FlClash 0.9.7 内核、两个本地 HTTP 测试节点 | 首先选择低延迟节点 B，B 下线后切到 A，B 恢复后重新切回。每一步都发起新连接并核对实际响应来自哪个节点 |
 | 配置加载 | sing-box 1.14.10、Caddy 2.11.9、Mihomo 1.19.35 | 服务端检查通过，完整和兼容订阅均通过 Mihomo 配置测试 |
-| 端到端回环 | Windows x86_64，临时证书及随机端口 | 在 localhost 和 127.0.0.1 两种模式下，12 个节点都成功转发 HTTPS，11 个支持 UDP 的节点均通过 UDP 回显测试 |
+| 端到端回环 | Windows x86_64，临时证书及随机端口 | 在 localhost 和 127.0.0.1 两种模式下，精简模式的 4 个节点均通过 HTTPS 和 UDP 回显测试。完整模式的 12 个节点都成功转发 HTTPS，11 个支持 UDP 的节点均通过 UDP 回显测试 |
 | 订阅服务 | Caddy + 本地 TLS 客户端 | 六个订阅及配置路径与源文件一致，按 User-Agent 和 Accept 选择内容，检查 iOS 导入页和重置令牌，响应禁止缓存，错误令牌和未公开文件返回 404 |
 | 证书流程 | lego 5.10.3、Pebble 2.10.3 测试 CA | IP 和域名通过 HTTP-01、TLS-ALPN-01 完成免邮箱首次签发、复用、强制续期。首次下载故意延迟 12 秒，10 秒时显示进度。8 个订单分别模拟一次备用证书链 404，均在原订单内恢复 |
 | 单文件安装 | 隔离的 Debian 12 x86_64 虚拟机、systemd、官方 Linux 压缩包、自备测试证书 | 完整部署、自检、启用自启动、重复安装保留链接和密钥、证书不变时免重启、错误证书回滚、两种轮换、切换为两个节点并更换端口、卸载保留私有数据均通过 |
+
+v1.5.0 在两台有隔离网卡的 Debian 12 x86_64 虚拟机上使用自备测试证书，分别验证全新安装和从 v1.4.0 升级。通过伪终端操作模式菜单，核对服务进程持有的 TCP 和 UDP 监听、配置文件、订阅、原生配置和凭据。只计 OneVPN 常驻监听，包含 HTTPS 订阅。未接入虚拟网卡的预试中，完整模式未通过启动自检，切换失败时回滚到了原精简配置。
+
+| 操作 | 实测结果 |
+| --- | --- |
+| 新装精简 → 完整 → 精简 | 6 → 14 → 6 个监听，保留原订阅令牌和已有协议凭据 |
+| v1.4.0 完整安装 → 升级时按回车 → 指定精简 | 回车时状态文件保持不变，指定精简后释放 8 个监听 |
+| 自定义选择 `1,2` | 只监听 TCP 443、8443 和 UDP 443 |
+| Shadowsocks 单独使用 9443 → 再启用精简 | Shadowsocks 保留 TCP 和 UDP 9443，Trojan 自动改用空闲端口，续期检查无需重启 |
+
+单元测试遍历 12 个协议的全部 4,095 种非空组合，核对监听清单、服务端、Clash、小火箭和原生配置。使用模拟命令验证 UFW 放行参数，未修改真实防火墙。
 
 v1.4.0 在 Windows 上使用 Mihomo 1.19.35 和 FlClash 0.9.7 的 Concord 内核验证 Steam 分流，并用 Mihomo 验证小火箭 YAML。通过本地 DoH 模拟 10 个下载域名和 11 个服务域名，检查 DNS 查询和实际转发的出口。模拟登录、商店、社区域名解析到中国大陆公网 IP，核对它们仍走代理。同时检查了同一 CDN 上的无关域名、名称相似的第三方域名、规则源离线、下载优先于进程匹配、局域网直连和自动优选切换。进程测试用 curl 代替 Steam，未登录真实 Steam 账号，未测公网下载速度和 iOS 真机。
 
@@ -33,11 +44,15 @@ python3 -m unittest discover -s tests -v
 python3 build.py OneVPN.sh
 bash -n OneVPN.sh
 bash OneVPN.sh --plan
+bash OneVPN.sh --plan --mode full
+bash OneVPN.sh --plan --only hy2,reality
 ```
 
 检查真实内核互通时，需让 `sing-box`、`caddy`、`mihomo`、`openssl` 位于 PATH 中，也可以通过环境变量 `SB`、`CADDY`、`MIHOMO`、`OPENSSL` 提供可执行文件的绝对路径。建议在隔离的测试环境中运行。
 
 ```bash
+python3 tests/smoke.py --uris --lite
+python3 tests/smoke.py --uris --lite --ip
 python3 tests/smoke.py --uris
 python3 tests/smoke.py --uris --ip
 python3 tests/selection.py
@@ -47,6 +62,8 @@ python3 tests/routing.py
 小火箭完整配置的跨内核验证使用 Mihomo，执行以下命令。可设置 `SR_GEO` 指向预先准备好的规则目录，目录里放置 [country.mmdb](https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb) 和 [geo-geosite-cn.yaml](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)。未提供时可能需要联网下载。
 
 ```bash
+python3 tests/smoke.py --shadowrocket --lite
+python3 tests/smoke.py --shadowrocket --lite --ip
 python3 tests/smoke.py --shadowrocket
 python3 tests/smoke.py --shadowrocket --ip
 python3 tests/selection.py --shadowrocket
@@ -56,6 +73,8 @@ python3 tests/routing.py --shadowrocket
 测试 FlClash 内核时，将环境变量 `CONCORD` 设为支持 `-t` 和 `run` 的 FlClashCore 可执行文件绝对路径，再执行以下命令。
 
 ```bash
+python3 tests/smoke.py --concord --lite
+python3 tests/smoke.py --concord --lite --ip
 python3 tests/smoke.py --concord
 python3 tests/smoke.py --concord --ip
 python3 tests/routing.py --concord
@@ -79,9 +98,10 @@ python3 tests/acme.py
 ## 服务器验收
 
 1. 在目标机器上运行 `sudo onevpn check`，确认命令返回成功。该命令用本机回环地址校验证书和订阅，无法确认公网端口是否放行。
-2. 从另一台设备通过 `sudo onevpn url` 显示的完整 URL 导入。确认节点数量与安装选项一致。先手动选择 VLESS REALITY，打开一个常用 HTTPS 页面，再换 Hysteria 2 重试。
+2. 从另一台设备通过 `sudo onevpn url` 显示的完整 URL 导入。确认节点数量与安装选项一致。精简模式应显示 4 个节点。可以选择 VLESS REALITY 打开一个常用 HTTPS 页面，再换 Hysteria 2 重试。自定义模式请选已启用的协议。
 3. 若 TCP 可用而 QUIC 不通，先检查 Hysteria 2 和 TUIC 实际 UDP 端口的云安全组、主机防火墙、NAT 转发和客户端所在网络。
 4. 检查 `sudo onevpn status` 和 `sudo systemctl list-timers onevpn-renew.timer`。使用公网 IP 短期证书时，建议同时配置证书到期告警。
 5. 客户端刷新完整或兼容订阅，选择「规则」和「自动优选」，确认 `onevpn-geosite-cn`、`onevpn-geoip-cn` 两个规则集均有内容。在连接记录中检查百度走 DIRECT，Google 走 OneVPN。
 6. 在 iPhone 的 Safari 打开同一个主链接并点击导入，确认应用使用新配置，检查节点、OneVPN 测速组和国内外连接记录。不要把个人订阅链接粘贴到公开的在线测试工具。
 7. 重新打开 Steam，浏览商店和社区并开始一次游戏下载。检查客户端连接记录，商店和社区应走 OneVPN，下载服务器应走 DIRECT。
+8. 切换安装模式后，使用 `sudo onevpn ports` 查看新清单，并用 `sudo ss -lntup` 检查监听进程。确认停用端口不再由 OneVPN 占用。核对云安全组和 UFW 的放行规则。

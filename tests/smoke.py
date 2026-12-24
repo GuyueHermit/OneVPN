@@ -120,8 +120,8 @@ def main(root):
     os.chdir(root)
     used = set()
     ports = {"web": pick(used), **{k: pick(used, v[1]) for k, v in p.NODES.items()}}
-    settings = {"host": HOST, "nodes": list(p.NODES), "ports": ports}
-    credentials = p.credentials(HOST, SB, OPENSSL)
+    settings = {"host": HOST, "nodes": list(p.LITE if "--lite" in sys.argv else p.NODES), "ports": ports}
+    credentials = p.credentials(HOST, SB, OPENSSL, nodes=settings["nodes"])
     test_certificates(root, HOST)
     cert, key = Path("cert.pem").read_text(), Path("key.pem").read_text()
     files = p.render(settings, credentials, cert, key)
@@ -264,6 +264,8 @@ def main(root):
                                                  "override": {"ip-version": "ipv4"}}}
             groups = test["proxy-groups"] = []
             for name in ("reality", "hy2", "tuic", "trojan", "ss", "anytls", "vmess", "vless"):
+                if name not in names:
+                    continue
                 tag = "share-" + name
                 groups.append({"name": tag, "type": "select", "use": ["shares"],
                                "filter": "^OneVPN-[a-f0-9]+ " + p.NODES[name][2] + "$"})

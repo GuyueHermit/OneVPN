@@ -28,6 +28,7 @@ NODES = {
     "ovpn": (1194, "udp", "OpenVPN"),
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
+LITE = ("hy2", "reality", "trojan", "ss")
 COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
@@ -95,7 +96,7 @@ def transports(name):
     return ("tcp" if name == "web" else NODES[name][1]).split()
 
 
-def bindings(settings):
+def bindings(settings, pending=()):
     used = {}
     if not settings.get("cert"):
         used["tcp", 443 if settings.get("challenge") == "tls" else 80] = "acme"
@@ -107,6 +108,10 @@ def bindings(settings):
         port = settings["ports"][name]
         if not 1 <= port <= 65535:
             raise ValueError(f"{name} 的端口范围是 1 到 65535。")
+        if name in pending:
+            # Restored protocols may share a saved port with a current listener.
+            # Preflight assigns them last, then validates the entire map.
+            continue
         for net in transports(name):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
@@ -155,16 +160,26 @@ def ovpn_identity(host, openssl="openssl"):
     return data
 
 
-def credentials(host, binary, openssl="openssl"):
-    return {
-        "token": secrets.token_urlsafe(32),
-        "uuid": {k: str(uuid.uuid4()) for k in ("reality", "tuic", "vless", "vmess")},
-        "pw": {k: secrets.token_urlsafe(24) for k in ("hy2", "tuic", "trojan", "anytls", "snell", "https")},
-        "ss": random_key(), "short_id": secrets.token_hex(8),
-        "reality": keypair(binary, "reality"),
-        "wg_server": keypair(binary, "wg"), "wg_client": keypair(binary, "wg"),
-        "wg_psk": random_key(), "ovpn": ovpn_identity(host, openssl),
-    }
+def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
+    """Only create identities when first selected. Reuse saved keys across mode changes."""
+    cred = existing if existing is not None else {"token": secrets.token_urlsafe(32), "uuid": {}, "pw": {}}
+    for name in nodes:
+        if name in ("reality", "tuic", "vless", "vmess") and name not in cred["uuid"]:
+            cred["uuid"][name] = str(uuid.uuid4())
+        if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https") and name not in cred["pw"]:
+            cred["pw"][name] = secrets.token_urlsafe(24)
+        if name == "ss" and name not in cred:
+            cred["ss"] = random_key()
+        elif name == "reality" and name not in cred:
+            cred["reality"] = keypair(binary, "reality")
+            cred["short_id"] = secrets.token_hex(8)
+        elif name == "wg" and "wg_server" not in cred:
+            cred["wg_server"] = keypair(binary, "wg")
+            cred["wg_client"] = keypair(binary, "wg")
+            cred["wg_psk"] = random_key()
+        elif name == "ovpn" and name not in cred:
+            cred["ovpn"] = ovpn_identity(host, openssl)
+    return cred
 
 
 def server_and_clients(settings, cred, cert, key):
