@@ -64,7 +64,7 @@ NODES = {
     "ovpn": (1194, "udp", "OpenVPN"),
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
-LITE = ("hy2", "reality", "trojan", "ss")
+LITE = ("hy2", "reality", "snell", "ss")
 COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
@@ -1193,7 +1193,8 @@ from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, 
 
 SOURCE = Path(__file__).resolve().parent
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "onevpn.py")
-CUSTOM_ORDER = (*p.LITE, *(name for name in p.NODES if name not in p.LITE))
+# Keep existing custom menu numbers independent of the lite preset.
+CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
 
 def parser():
@@ -1207,7 +1208,7 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("lite", "full", "custom"),
-                        help="精简、完整或自定义。新装默认精简，升级保留当前协议")
+                        help="精简、完整或自定义。新装和菜单回车默认精简，跳过菜单升级时保留当前协议")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
@@ -1278,17 +1279,20 @@ def select_nodes(args, old):
     mode = args.mode
     interactive = not args.plan and sys.stdin.isatty()
     if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme):
+        choices = {"1": "lite", "2": "full", "3": "custom"}
         print("\n选择安装模式")
-        print("  1  精简   Hysteria 2、VLESS REALITY Vision、Trojan TLS、Shadowsocks 2022")
+        print("  1  精简（默认） " + "、".join(p.NODES[name][2] for name in p.LITE))
         print(f"  2  完整   全部 {len(p.NODES)} 个节点")
         print("  3  自定义 自选一个或多个协议")
-        prompt = "保留当前" + mode_summary(old["nodes"]) if old else "使用精简模式"
+        if old:
+            print("  4  保留当前协议   " + mode_summary(old["nodes"]))
+            choices["4"] = None
         while True:
-            answer = input(f"输入 1、2 或 3，回车{prompt} > ").strip()
-            if answer in ("", "1", "2", "3"):
-                mode = {"1": "lite", "2": "full", "3": "custom"}.get(answer)
+            answer = input(f"输入 {'、'.join(choices)}，回车使用精简模式 > ").strip() or "1"
+            if answer in choices:
+                mode = choices[answer]
                 break
-            print("请输入 1、2、3，或直接回车。")
+            print("请输入有效的编号，或直接回车。")
     if mode == "custom":
         if not interactive:
             raise ValueError("自定义模式需要选择协议，请使用 --only hy2,reality 等。")
