@@ -173,7 +173,65 @@ class Tests(unittest.TestCase):
         self.assertEqual(onevpn.check_params(args, old)["egress"], "dual")
         for key, expected in (("", "dual"), ("1", "dual"), ("2", "ipv4"), ("3", "ipv6")):
             with patch("builtins.input", side_effect=["invalid", key]), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(onevpn.choose_egress("dual"), expected)
+                self.assertEqual(onevpn.choose_egress("dual", {"ipv4": True, "ipv6": True}), expected)
+
+    def test_single_family_menu_only_offers_possible_stack(self):
+        for usable, disabled in (("ipv4", "IPv6"), ("ipv6", "IPv4")):
+            status = {key: key == usable for key in ("ipv4", "ipv6")}
+            for old, answer, expected in (("dual", "y", usable), ("dual", "", "dual"),
+                                          (usable, "", usable), (usable, "n", "dual")):
+                with patch.object(onevpn, "network_status", return_value=status) as detect, \
+                     patch("builtins.input", return_value=answer) as ask, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(onevpn.choose_egress(old), expected)
+                    detect.assert_called_once_with()
+                    self.assertIn("禁用 " + disabled, ask.call_args.args[0])
+
+    def test_no_families_does_not_offer_a_broken_choice(self):
+        with patch("builtins.input", side_effect=AssertionError), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(onevpn.choose_egress("dual", {"ipv4": False, "ipv6": False}), "dual")
+
+    def test_interface_filter_accepts_nat_and_skips_unusable_addresses(self):
+        def link(name, state, *entries):
+            return dict(ifname=name, operstate=state, flags=["UP"],
+                        addr_info=[dict(scope="global", **x) for x in entries])
+        links = [link("eth0", "UP", dict(local="10.0.0.1"), dict(local="2001:db8::1"),
+                      dict(local="fe80::1"), dict(local="2001:db8::2", tentative=True),
+                      dict(local="2001:db8::3", dadfailed=True), dict(local="10.0.0.8", valid_life_time=0)),
+                 link("lo", "UNKNOWN", dict(local="127.0.0.1"), dict(local="::1")),
+                 link("eth1", "DOWN", dict(local="10.2.1.1"))]
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(links))):
+            addresses = onevpn.interface_addresses()
+            self.assertEqual({str(k): v for k, v in addresses.items()}, {"10.0.0.1": "eth0", "2001:db8::1": "eth0"})
+
+    def test_disabled_ipv6_before_prompt(self):
+        with patch.object(onevpn.kernel, "text", return_value="1"), patch("socket.socket") as sock:
+            ok, reason = onevpn.family_probe("ipv6", {})
+            self.assertFalse(ok)
+            self.assertIn("系统已禁用", reason)
+            sock.assert_not_called()
+
+    def test_source_must_match_active_interface_and_route(self):
+        addresses = {onevpn.ipaddress.ip_address("10.0.0.1"): "ens3"}
+        with patch("socket.socket") as sock:
+            udp = sock.return_value.__enter__.return_value
+            udp.getsockname.return_value = ("10.0.0.9", 0)
+            self.assertFalse(onevpn.family_probe("ipv4", addresses)[0])
+            udp.getsockname.return_value = ("10.0.0.1", 0)
+            ok, reason = onevpn.family_probe("ipv4", addresses)
+            self.assertTrue(ok)
+            self.assertIn("ens3", reason)
+            udp.connect.side_effect = OSError()
+            self.assertFalse(onevpn.family_probe("ipv4", addresses)[0])
+            udp.send.assert_not_called()
+            udp.sendto.assert_not_called()
+
+    def test_missing_ip_tool_uses_socket_source(self):
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError), patch("socket.socket") as sock:
+            self.assertIsNone(onevpn.interface_addresses())
+            sock.return_value.__enter__.return_value.getsockname.return_value = ("2001:db8::5", 0)
+            ok, reason = onevpn.family_probe("ipv6", None)
+            self.assertTrue(ok)
+            self.assertIn("无法核对网卡", reason)
 
     def test_single_stack_resolvers_and_literal_addresses(self):
         for family in ("dual", "ipv4", "ipv6"):

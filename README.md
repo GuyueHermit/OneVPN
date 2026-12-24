@@ -13,10 +13,10 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 1. **选择模式。** 新装或升级时，在模式菜单直接回车都使用精简模式。要保留服务器上现有的协议，请输入 `4`。
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-4. **选择代理出口。** 回车启用 IPv4 + IPv6。输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。升级时默认保留原选择。
+4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，回车启用 IPv4 + IPv6，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。只有一侧可用时，脚本会单独询问是否禁用另一侧。
 5. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本优先从 [v2.0.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.0.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.0.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.0.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
@@ -143,11 +143,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.0/OneVPN.sh -o OneVPN.sh
-echo '71db97959ee0faa2159576296d78045e442f0e955412e9f3a91c4c1ae0a19690  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.1/OneVPN.sh -o OneVPN.sh
+echo '5e3e661aad82a8166709764fff2ee0a18a03641f8ddc81360652f6f619d1ed3e  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -202,6 +202,12 @@ sudo bash OneVPN.sh --cache /opt/packages
 本地包与在线下载均按 `release.py` 中的 SHA-256 校验。缺少系统依赖时仍需访问 APT。自动申请证书也需要公网验证。源代码目录中的 `sudo bash install.sh` 与单文件安装命令等效。
 
 ## 代理出口
+
+交互安装先查看已启用网卡上的地址，排除环回、链路本地、尚未就绪和失效地址。随后用本地套接字检查到上游 DNS 的选路和源地址，不发送探测数据包。系统缺少 `ip` 工具时会提示无法核对网卡，改用本地选路结果。配置在 NAT 后的私网 IPv4 也可用。
+
+仅检测到 IPv4 时，输入 `y` 就能禁用 IPv6 代理出口。仅检测到 IPv6 时则询问是否禁用 IPv4 出口。输入 `n` 保持双栈策略，日后网卡新增地址和路由时可自动使用。新装回车默认双栈，升级回车保留仍可用的原选择。两侧均未检测到出口时显示提示，不推荐单栈。使用 `sudo onevpn egress` 可随时查看检测结果。
+
+双栈可用时显示以下三个选项。
 
 | 安装菜单 | 安装参数 | 生效范围 |
 | --- | --- | --- |

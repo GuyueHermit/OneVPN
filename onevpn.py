@@ -2,6 +2,7 @@
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
 import argparse
 import copy
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.0.0"
+VERSION = "v2.0.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
@@ -150,9 +151,91 @@ def fixed_ports(args):
     return {item.split("=")[0] for item in args.port}
 
 
-def choose_egress(default):
-    choices = dict(enumerate(p.EGRESS, 1))
+def interface_addresses():
+    """Match a route's source to an up, non-loopback interface. NAT addresses count."""
+    try:
+        data = subprocess.run(["ip", "-j", "address", "show", "up"], check=True,
+                              capture_output=True, text=True, timeout=4)
+        addresses = {}
+        for link in json.loads(data.stdout):
+            flags = link.get("flags", [])
+            if ("UP" not in flags or "LOOPBACK" in flags or
+                    link.get("operstate", "UNKNOWN") not in ("UP", "UNKNOWN")):
+                continue
+            for item in link.get("addr_info", []):
+                if (item.get("scope") != "global" or item.get("tentative") or
+                        item.get("dadfailed") or item.get("valid_life_time") == 0):
+                    continue
+                addr = ipaddress.ip_address(item["local"])
+                if not (addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast):
+                    addresses[addr] = link["ifname"]
+        return addresses
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def family_probe(family, addresses):
+    """UDP connect selects a route and a source locally, without sending a probe packet."""
+    version = socket.AF_INET6 if family == "ipv6" else socket.AF_INET
+    number = 6 if family == "ipv6" else 4
+    if addresses is not None and not any(addr.version == number for addr in addresses):
+        if family == "ipv6" and (kernel.text("/proc/sys/net/ipv6/conf/all/disable_ipv6") == "1"
+                                 or not Path("/proc/net/if_inet6").exists()):
+            return False, "系统已禁用或不支持 IPv6"
+        return False, "已启用的网卡没有可用地址"
+    for target in p.resolvers(family):
+        try:
+            with socket.socket(version, socket.SOCK_DGRAM) as sock:
+                sock.connect((target, 443))
+                addr = ipaddress.ip_address(sock.getsockname()[0].split("%")[0])
+            if addr.version != number or addr.is_unspecified or addr.is_loopback or addr.is_link_local:
+                continue
+            if addresses is None:
+                return True, "有本地路由，无法核对网卡"
+            if addr in addresses:
+                return True, addresses[addr] + " 有可用地址与路由"
+        except OSError:
+            continue
+    return False, "未检测到可用出口路由"
+
+
+def network_status():
+    addresses = interface_addresses()
+    result = {}
+    print("\n本机网卡与路由检测（不向外发送测试流量）")
+    for family, label in (("ipv4", "IPv4"), ("ipv6", "IPv6")):
+        usable, reason = family_probe(family, addresses)
+        result[family] = usable
+        print(f"  {label}  {reason}")
+    return result
+
+
+def choose_egress(default, available=None):
+    if available is None:
+        available = network_status()
     print("\n选择代理访问网站时使用的出口。保留 SSH、订阅与节点入口。")
+    usable = [name for name in ("ipv4", "ipv6") if available[name]]
+    if not usable:
+        print("未检测到可用出口。请检查网卡与路由，保留当前出口设置。")
+        return default
+    if len(usable) == 1:
+        only = usable[0]
+        good, other = ("IPv4", "IPv6") if only == "ipv4" else ("IPv6", "IPv4")
+        restrict = default == only
+        if default not in (only, "dual"):
+            print("原单栈出口不可用。可选择当前可用出口或恢复双栈。")
+        print(f"仅检测到 {good} 出口。双栈允许日后恢复的 {other}，单栈会持续限制代理出口。")
+        while True:
+            prompt = "[Y/n]" if restrict else "[y/N]"
+            reply = input(f"是否禁用 {other} 代理出口，仅使用 {good}？{prompt} ").strip().lower()
+            if not reply:
+                return only if restrict else "dual"
+            if reply in ("是", "y", "yes"):
+                return only
+            if reply in ("否", "n", "no"):
+                return "dual"
+            print("请输入 y 或 n。")
+    choices = dict(enumerate(p.EGRESS, 1))
     for i, name in choices.items():
         print(f"  {i}  {p.EGRESS[name]}" + ("（默认）" if name == default else ""))
     while True:
@@ -165,14 +248,10 @@ def choose_egress(default):
 
 
 def check_egress(family):
-    if family == "dual":
-        return
-    version = socket.AF_INET6 if family == "ipv6" else socket.AF_INET
-    try:
-        with socket.socket(version, socket.SOCK_DGRAM) as sock:
-            sock.connect((p.resolvers(family)[0], 443))
-    except OSError as exc:
-        raise ValueError(f"服务器没有可用的 {family.upper()} 出口路由，保留现有配置。") from exc
+    if family != "dual":
+        usable, reason = family_probe(family, interface_addresses())
+        if not usable:
+            raise ValueError(f"服务器没有可用的 {family.upper()} 出口路由（{reason}），保留现有配置。")
 
 
 def check_params(args, old):
@@ -383,6 +462,7 @@ def execute(args):
         cfg = check_params(args, previous)
         if sys.platform.startswith("linux"):
             svc.preflight(cfg, previous, fixed_ports(args))
+            network_status()
         show_ports(cfg)
         print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else
               "使用系统内核 BBR" if args.bbr == "system" else "优先 BBRv3，换核需预检及确认，可选系统 BBR"))
@@ -432,6 +512,7 @@ def execute(args):
 
     if op == "egress":
         if args.family is None:
+            network_status()
             print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
             return
         check_egress(args.family)
