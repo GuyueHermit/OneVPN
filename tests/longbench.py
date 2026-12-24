@@ -105,6 +105,11 @@ def experiment(job, baseline, row):
     with contextlib.ExitStack() as stack:
         pair = bench.create_pair(stack)
         row.update(shape(pair, job["scene"]))
+        if job["mode"] == "udp":
+            # sing-box brings WireGuard down when the default interface is missing.
+            # The only peer is the client netns, which has no gateway or uplink.
+            run(*pair[1], "ip", "route", "add", "default", "dev", "ov-b")
+            assert not run(*pair[0], "ip", "route", "show", "default")
         for path in KEYS:
             path.write_text(str(cap)+"\n")
             assert int(path.read_text()) == cap
@@ -127,6 +132,8 @@ def experiment(job, baseline, row):
         if pids:
             if sb.poll() is not None or mi.poll() is not None:
                 raise RuntimeError("engine startup failed")
+            if job["proto"] == "wg" and not run(*pair[1], "ss", "-Huan", "sport", "=", ":51820"):
+                raise RuntimeError("WireGuard listener unavailable")
             sock = run(*pair[1], "ss", "-Huanm", "sport", "=", ":30443")
             found = re.search(r"rb(\d+),t\d+,tb(\d+)", sock)
             row["rb_tb"] = list(map(int, found.groups())) if found else None
