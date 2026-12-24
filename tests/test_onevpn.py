@@ -129,8 +129,9 @@ class BbrTests(unittest.TestCase):
 
     def test_failed_health_check_does_not_tune_host(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(onevpn, "DATA", Path(tmp)), \
-             patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "switch_to"), \
+             patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "deployment"), \
              patch.object(onevpn, "install_files"), patch.object(services, "ctl"), \
+             patch.object(services, "active", return_value=True), \
              patch.object(services, "validate"), patch.object(services, "health", side_effect=RuntimeError("test")):
             with self.assertRaisesRegex(RuntimeError, "test"):
                 onevpn.activate({}, {"token": "test"}, {}, install=True, enable_bbr=True)
@@ -138,8 +139,9 @@ class BbrTests(unittest.TestCase):
 
     def test_switch_only_after_successful_install(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(onevpn, "DATA", Path(tmp)), \
-             patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "switch_to"), \
+             patch.object(onevpn, "LIVE", Path(tmp) / "current"), patch.object(onevpn, "deployment"), \
              patch.object(onevpn, "install_files"), patch.object(services, "ctl"), \
+             patch.object(services, "active", return_value=True), \
              patch.object(services, "validate"), patch.object(services, "health") as check:
             check.side_effect = lambda *a, **kw: self.assert_untouched()
             for install, enabled in [(False, False), (True, False), (True, True)]:
@@ -157,6 +159,13 @@ class BbrTests(unittest.TestCase):
 
 class Tests(unittest.TestCase):
     def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(onevpn.kernel, "offer"))
+        stack.enter_context(patch.object(onevpn, "staging", return_value=contextlib.nullcontext("candidate")))
+        stack.enter_context(patch.object(onevpn, "LIVE", Path(stack.enter_context(tempfile.TemporaryDirectory()))))
+        stack.enter_context(patch.object(onevpn.kernel, "read_state", return_value={}))
+        stack.enter_context(patch.object(bbr, "current", return_value="cubic"))
         self.cfg = config("--mode", "full")
         vp = {k: k + "-test\n" for k in ("ca.crt", "client.crt", "client.key", "server.crt", "server.key", "wrap")}
         with patch.object(profiles, "keypair", example_keys), patch.object(profiles, "ovpn_identity", return_value=vp):
@@ -245,12 +254,13 @@ class Tests(unittest.TestCase):
                 self.assertEqual(server["dns"]["strategy"], strategy)
                 self.assertEqual(rules[-1]["action"], "reject")
                 self.assertIn("::/0" if family == "ipv4" else "0.0.0.0/0", rules[-1]["ip_cidr"])
-            upstream = profiles.PROXY_DNS6 if family == "ipv6" else profiles.PROXY_DNS
+            upstream = {"ipv4": profiles.PROXY_DNS, "ipv6": profiles.PROXY_DNS6,
+                        "dual": profiles.PROXY_DNS + profiles.PROXY_DNS6}[family]
             self.assertEqual([x["server"] for x in server["dns"]["servers"]], upstream)
             for name in ("clash.yaml", "shadowrocket.yaml", "compat.yaml"):
                 data = yaml.safe_load(files[name])
                 self.assertEqual(data["dns"]["ipv6"], family != "ipv4")
-                self.assertIn(profiles.doh(upstream[0]) + "#OneVPN", data["dns"]["nameserver"])
+                self.assertEqual([profiles.doh(x) + "#OneVPN" for x in upstream], data["dns"]["nameserver"])
             self.assertEqual("block-ipv6" in files["client.ovpn"], family == "ipv4")
             self.assertIn(upstream[0], files["wg.conf"])
             self.assertIn(profiles.doh(upstream[0]), files["shadowrocket.conf"])
@@ -271,6 +281,7 @@ class Tests(unittest.TestCase):
 
     def test_unavailable_family_refused_before_change(self):
         with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch.object(onevpn, "interface_addresses", return_value={}), \
              patch.object(onevpn, "activate") as activate, patch("socket.socket", side_effect=OSError):
             with self.assertRaisesRegex(ValueError, "出口路由"):
                 onevpn.execute(onevpn.parser().parse_args(["egress", "ipv6"]))
@@ -374,14 +385,14 @@ class Tests(unittest.TestCase):
                  patch("builtins.input", return_value="4"), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(onevpn.check_params(args, cfg), cfg)
 
-    def test_menu_defaults_to_lite_even_on_upgrade(self):
+    def test_menu_defaults_to_preserving_installed_nodes(self):
         args = onevpn.parser().parse_args(["install"])
-        for old in (self.cfg, config("--only", "hy2,reality,trojan,ss"), config("--only", "wg")):
+        for old in (config(), self.cfg, config("--only", "hy2,reality,trojan,ss"), config("--only", "wg")):
             with patch.object(sys.stdin, "isatty", return_value=True), \
                  patch("builtins.input", return_value="") as ask, contextlib.redirect_stdout(io.StringIO()) as out:
                 cfg = onevpn.check_params(args, old)
-            self.assertEqual(cfg, {**old, "nodes": list(profiles.LITE)})
-            self.assertIn("回车使用精简模式", ask.call_args.args[0])
+            self.assertEqual(cfg, old)
+            self.assertIn("回车保留当前协议", ask.call_args.args[0])
             self.assertIn("Snell v6", out.getvalue())
             self.assertNotIn("Trojan TLS", out.getvalue())
             self.assertIn("保留当前协议", out.getvalue())
@@ -393,7 +404,7 @@ class Tests(unittest.TestCase):
         saved = copy.deepcopy(cred)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
              contextlib.redirect_stdout(io.StringIO()):
-            cfg = onevpn.check_params(onevpn.parser().parse_args(["install"]), old)
+            cfg = onevpn.check_params(onevpn.parser().parse_args(["install", "--mode", "lite"]), old)
         before, after = services.ports_for(old).keys(), services.ports_for(cfg).keys()
         self.assertEqual(before - after, {("tcp", 9443)})
         self.assertEqual(after - before, {("tcp", 13443)})
@@ -566,6 +577,7 @@ class Tests(unittest.TestCase):
         args = onevpn.parser().parse_args(["install", "--plan"])
         with patch.object(onevpn, "read_state", return_value=(None, None)), \
              patch.object(services, "preflight"), patch.object(release, "install_bins") as install, \
+             patch.object(onevpn, "network_status"), \
              patch.object(bbr, "enable") as enable, patch.object(certs, "obtain") as obtain, \
              contextlib.redirect_stdout(io.StringIO()) as log:
             onevpn.execute(args)
@@ -774,7 +786,9 @@ class Tests(unittest.TestCase):
             self.assertNotIn("listen", dns)
             self.assertNotIn("fallback", dns)
             self.assertEqual(dns["nameserver"], ["https://1.1.1.1/dns-query#OneVPN",
-                                                  "https://8.8.8.8/dns-query#OneVPN"])
+                                                  "https://8.8.8.8/dns-query#OneVPN",
+                                                  "https://[2606:4700:4700::1111]/dns-query#OneVPN",
+                                                  "https://[2001:4860:4860::8888]/dns-query#OneVPN"])
             cn = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
             self.assertEqual(dns["proxy-server-nameserver"], cn)
             policy = dns["nameserver-policy"]
@@ -785,16 +799,29 @@ class Tests(unittest.TestCase):
                 self.assertIn("+." + suffix, dns["fake-ip-filter"])
                 self.assertIn("DOMAIN-SUFFIX," + suffix + ",DIRECT", cfg["rules"])
 
+    def test_optional_receive_windows_are_mihomo_only(self):
+        normal = yaml.safe_load(self.files["clash.yaml"])
+        optional = yaml.safe_load(self.files["mihomo-bdp.yaml"])
+        hy2 = next(x for x in optional["proxies"] if x["type"] == "hysteria2")
+        self.assertEqual(hy2.pop("max-stream-receive-window"), 32 << 20)
+        self.assertEqual(hy2.pop("max-connection-receive-window"), 80 << 20)
+        self.assertEqual(normal, optional)
+        for name, text in self.files.items():
+            if name not in ("web.json", "mihomo-bdp.yaml"):
+                self.assertNotIn("receive-window", text)
+        self.assertNotIn("mihomo-bdp.yaml", profiles.render(config("--only", "ss"), self.cred, "crt", "key"))
+
     def test_proxy_resolvers_and_server_address_filter(self):
         config = json.loads(self.files["server.json"])
         servers = config["dns"]["servers"]
         self.assertEqual([(s["type"], s["server"]) for s in servers],
-                         [("https", "1.1.1.1"), ("https", "8.8.8.8")])
+                         [("https", "1.1.1.1"), ("https", "8.8.8.8"),
+                          ("https", "2606:4700:4700::1111"), ("https", "2001:4860:4860::8888")])
         self.assertEqual(config["route"]["rules"][0]["action"], "resolve")
         self.assertEqual(config["route"]["rules"][1], {"ip_is_private": True, "action": "reject"})
         for node in yaml.safe_load(self.files["clash.yaml"])["proxies"]:
             if node["type"] in ("openvpn", "wireguard"):
-                self.assertEqual(node["dns"], ["1.1.1.1", "8.8.8.8"])
+                self.assertEqual(node["dns"], profiles.PROXY_DNS + profiles.PROXY_DNS6)
                 self.assertTrue(node["remote-dns-resolve"])
 
     def test_upgrade_keeps_link_and_credentials(self):

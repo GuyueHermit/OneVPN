@@ -87,7 +87,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = 503 if state["offline"] else 200
             body = b"unavailable" if state["offline"] else state["snapshots"][url.path]
             state["requests"].append((url.path, label, status))
-        elif label == "cloudflare" and state.get("primary_down"):
+        elif label.startswith("cloudflare") and state.get("primary_down"):
             status, body = 503, b"unavailable"
         elif url.path.endswith("/dns-query"):
             if self.command == "POST":
@@ -143,7 +143,7 @@ def test_server(root, listen, cert, origin, state):
                 try:
                     conn.request("GET", f"http://{host}:{origin}/probe")
                     assert conn.getresponse().read() == b"DIRECT"
-                    assert (host, label) in state["queries"]
+                    assert (host, label) in state["queries"] or (host, label + "6") in state["queries"]
                 finally:
                     conn.close()
             print("Server DoH and secondary resolver after primary outage OK.", flush=True)

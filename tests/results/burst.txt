@@ -1,0 +1,6 @@
+{"trial": 1, "requested": 212992, "rb": 425984, "received": 185, "RcvbufErrors": 839}
+{"trial": 1, "requested": 8388608, "rb": 16777216, "received": 1024, "RcvbufErrors": 0}
+{"trial": 2, "requested": 212992, "rb": 425984, "received": 185, "RcvbufErrors": 839}
+{"trial": 2, "requested": 8388608, "rb": 16777216, "received": 1024, "RcvbufErrors": 0}
+{"trial": 3, "requested": 212992, "rb": 425984, "received": 185, "RcvbufErrors": 839}
+{"trial": 3, "requested": 8388608, "rb": 16777216, "received": 1024, "RcvbufErrors": 0}

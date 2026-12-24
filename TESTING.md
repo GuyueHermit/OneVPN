@@ -1,6 +1,58 @@
 # OneVPN 测试说明
 
-## 已验证的范围
+## v2.1.0 验收
+
+以 v2.0.1 的 `efe0502` 为基线。Windows 原有 87 项通过。Linux 开启 BBR 后复现 UFW 用例多收到一次 `modinfo` 的错误，86 项通过、1 项失败。隔离内核建议、系统观察和候选目录后继续逐条比对 UFW 命令和端口。另复现了以下行为。
+
+- 双栈配置只生成两个 IPv4 DoH 服务器。
+- Debian 上完整安装预览 12 个节点，同参数交互升级回车实际只剩 4 个。
+- 在临时目录给第二个包注入失败，旧安装器已覆盖第一个程序。
+
+| 本次验证 | 环境与结果 |
+| --- | --- |
+| 单元与本地组件 | 原有 87 项，新增 27 项。Windows Python 3.9.25、3.14 和 Debian 12 Python 3.11.2 各通过 114 项。覆盖启动保护、BBR 版本证据缺失、双栈生成、默认保留、权限不足、容器、只读、配置冲突、半途写入失败、重复恢复和计数重置 |
+| Windows 回环 | sing-box 1.14.10、Caddy 2.11.9、Mihomo 1.19.35、FlClash 0.9.7 的 Concord 核心。最终 21 组命令通过，含可选窗口订阅与原始订阅的真实互通。曾遇到一次 Windows 回环监听启动超时，调整端口选择以避开常用临时端口范围后重跑。运行 smoke、routing、selection、URI、兼容订阅、小火箭 YAML 和本地 Pebble / lego 证书测试。路由使用缓存的规则快照，涵盖 Steam、LAN、国内外 DNS、规则更新失败和节点域名启动解析 |
+| DoH 故障 | 在仅有环回的网络命名空间中，让真实 sing-box 和 Mihomo 访问四个 IPv4 / IPv6 测试 HTTPS 端点。双侧可用、单侧全部报错、主服务商 503、超时、备用仅一侧可用、全失败和恢复均符合预期。服务端双主超时后约 2 秒恢复，单栈另验证域名、字面 IP、映射 IPv4 和内网拒绝。客户端只替换上游端点及本地代理目标 |
+| 升级 | Debian 12.15、systemd 252、QEMU / WHPX，使用临时证书、自定义订阅端口和本地校验包。v2.0.1 完整模式升级保留 12 个节点。全量、旧精简、新精简、自定义均比对 `--plan`、真实伪终端回车和非交互升级，核验凭据、证书来源、端口和出口不变 |
+| 事务 | 真实 systemd、Caddy、sing-box 和 HTTPS。覆盖下载中断、错误摘要、无效配置、不兼容程序、两个服务分别启动失败、systemd 操作失败、订阅正文错误、ENOSPC、SIGKILL、回滚自检失败、连续升级、成功后再失败、链接和全部凭据轮换后再失败。每次比对文件摘要、权限、配置指针、UDP 参数和真实服务检查 |
+| 重启恢复 | 在隔离机阻止即时恢复，切换后强制终止安装器，保留未提交记录，重启该虚拟机。开机恢复完成后重新比对文件、上限和旧服务自检 |
+| 性能 | 另一个独立 Debian 虚拟机运行 [封闭网络对照实验](PERFORMANCE.md)。使用真实代理核心与本地流量，所有限速和丢包只加在隔离 veth 上 |
+
+**边界。** 下载中断和 ENOSPC 由候选进程中的测试钩子注入，分别写入部分文件、在实际替换部分文件后抛出系统错误。未填满宿主磁盘。启动失败由测试版程序包装器返回非零，订阅错误通过不匹配的预期正文触发真实 TLS 自检。回滚自检异常显式报错并保留事务，恢复程序重试后再次独立核验。强制终止测试会等待回滚持有的锁释放后再核对完整状态。未模拟磁盘损坏、真实掉电、外部 ACME 机构、生产网络、iOS / Android 真机、arm64 或真实 BBRv3 换核。内核保护用例使用临时文件及模拟系统调用。
+
+### 恢复中断的更新
+
+程序和校验戳、Python 模块、CLI、受管 unit、当前配置目录及本次申请的 UDP 调整共同提交。安装器在替换前用候选程序校验配置，在各目标文件系统准备私有备份和临时文件，用同一把锁和持久化记录控制逐文件原子替换。服务、端口归属、TLS、订阅正文、无效令牌、定时器和启用状态通过后才删除未提交记录。回滚用恢复后的程序重新加载、启动并自检。平时只保留当前配置，凭据撤销后没有可供下一次普通更新回滚的旧身份。续期只切换配置。待确认的内核试启动阻止软件升级。
+
+恢复服务只在事务期间启用，等待安装锁，进程中断后或下次启动时检查待恢复记录。系统依赖包、已签发证书、ACME 账户、UFW 和云安全组及独立的内核事务均在范围外。普通升级失败不换核，不重启主机。
+
+若提示联合回滚失败，保留 `/var/lib/onevpn/.transaction`、`set-*` 及各目录里的 `.onevpn-swap-*`。先核对空间、服务、占用端口和外部文件变动。排除故障后可按以下顺序重试。不要公开配置、私钥或原始错误日志。
+
+```bash
+sudo journalctl -u onevpn-recover.service -u onevpn-core -u onevpn-web -n 80
+sudo systemctl restart onevpn-recover.service
+sudo journalctl -u onevpn-recover.service -n 15
+sudo onevpn check
+```
+
+若自动恢复已完成，临时服务会被清理。遇到备份损坏或外部修改冲突，请核对私有备份，避免手动将 current 指向已撤销的凭据。
+
+### 隔离机复现
+
+仅在可丢弃的 QEMU Debian 虚拟机中运行以下测试。准备 `onevpn.test` 的临时证书和私钥，加入虚拟机信任库并将该名称解析到环回。准备 `/root/cache` 中对应架构的三个校验包。启用测试用的双栈虚拟出口，禁止外网。通过 v2.0.1 的 `OneVPN.sh --mode full --port web=7443 --host onevpn.test --cert /root/lab.crt --key /root/lab.key --cache /root/cache --bbr system` 安装。切到本版源码目录，重新运行安装包后执行下列命令。故障测试会替换虚拟机内受管文件并轮换测试凭据。
+
+```bash
+sudo bash OneVPN.sh --cache /root/cache --no-bbr
+sudo unshare -n sh -c 'ip link set lo up && SB=/opt/onevpn/bin/sing-box python3 -B tests/dns_failover.py'
+sudo python3 -B tests/upgrade_vm.py --disposable-qemu
+sudo python3 -B tests/deployment_vm.py --disposable-qemu
+```
+
+重启恢复单独验证。在同一隔离机执行 `tests/deployment_vm.py --disposable-qemu stage-boot` 后只重启测试机，等恢复服务退出后使用 `verify-boot` 代替 `stage-boot`。本测试需要以 root 通过 Python 运行。
+
+## 历史测试记录
+
+下表和后续历史版本小节记录 v2.0.1 及更早版本的验证，包含以前的外网和内核试验。当前版本重新执行的项目以上面的验收记录为准。
 
 | 层次 | 环境 | 结果 |
 | --- | --- | --- |

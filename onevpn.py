@@ -5,6 +5,7 @@ import copy
 import ipaddress
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import secrets
@@ -16,15 +17,18 @@ import tempfile
 
 import bbr
 import certs
+import deployment
 import kernel
+import performance
 import profiles as p
 import release
 import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.0.1"
-MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py", "onevpn.py")
+VERSION = "v2.1.0"
+MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
+           "deployment.py", "performance.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -42,7 +46,7 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("lite", "full", "custom"),
-                        help="精简、完整或自定义。新装和菜单回车默认精简，跳过菜单升级时保留当前协议")
+                        help="精简、完整或自定义。新装默认精简，升级回车保留当前协议")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
@@ -57,7 +61,16 @@ def parser():
     boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
     boot.add_argument("operation", choices=("plan", "install", "confirm", "status", "rollback"))
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
-    deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
+    deploy.add_argument("--plan", action="store_true", help="只读预览协议、端口、出口和性能设置")
+    udp = deploy.add_mutually_exclusive_group()
+    udp.add_argument("--udp-tuning", action="store_true", help="显式尝试提高不足的 UDP Socket 上限")
+    udp.add_argument("--no-udp-tuning", action="store_false", dest="udp_tuning", help="保留现有上限（默认）")
+    deploy.set_defaults(udp_tuning=False)
+    perf = cmds.add_parser("performance", help="性能状态与可选 UDP 调整")
+    perf.add_argument("operation", choices=("apply", "restore", "status"), default="status", nargs="?")
+    perf.add_argument("--plan", action="store_true", help="仅预览修改")
+    diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数")
+    diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
                       ("status", "查看运行状态"), ("check", "核验配置、监听端口、证书及订阅"),
                       ("renew", "检查证书，仅在变更后重启"), ("rotate-link", "只更换订阅 URL"),
@@ -124,14 +137,15 @@ def select_nodes(args, old):
     if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme):
         choices = {"1": "lite", "2": "full", "3": "custom"}
         print("\n选择安装模式")
-        print("  1  精简（默认） " + "、".join(p.NODES[name][2] for name in p.LITE))
+        print("  1  精简" + ("" if old else "（默认）") + " " + "、".join(p.NODES[name][2] for name in p.LITE))
         print(f"  2  完整   全部 {len(p.NODES)} 个节点")
         print("  3  自定义 自选一个或多个协议")
         if old:
-            print("  4  保留当前协议   " + mode_summary(old["nodes"]))
+            print("  4  保留当前协议（默认）  " + mode_summary(old["nodes"]) + "  " + "、".join(old["nodes"]))
             choices["4"] = None
         while True:
-            answer = input(f"输入 {'、'.join(choices)}，回车使用精简模式 > ").strip() or "1"
+            hint = "保留当前协议" if old else "使用精简模式"
+            answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "1")
             if answer in choices:
                 mode = choices[answer]
                 break
@@ -314,6 +328,7 @@ def urls(cfg, cred, brief=False):
     for name, label in (("clash.yaml", "主链接，Clash 直接导入，小火箭用 iPhone 的 Safari 打开"),
                         ("shadowrocket.yaml", "小火箭完整配置（配置 → ＋，一次导入节点、分流与自动优选）"),
                         ("compat.yaml", "Clash 兼容订阅"),
+                        ("mihomo-bdp.yaml", "Mihomo 可选订阅（高速长延迟线路，放宽 Hysteria 2 下载窗口上限）"),
                         ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
                         ("shadowrocket.conf", "旧版小火箭单独分流配置（保留兼容）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
@@ -322,16 +337,6 @@ def urls(cfg, cred, brief=False):
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
             print("原生客户端配置  " + str(LIVE / name))
-
-
-def atomic(path, text, mode=0o600):
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as tmp:
-        tmp.write(text)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-    source = Path(tmp.name)
-    source.chmod(mode)
-    source.replace(path)
 
 
 def check_owned():
@@ -350,14 +355,31 @@ def setup_dirs():
         (root / ".onevpn").touch(mode=0o600, exist_ok=True)
 
 
-def install_files():
-    for name in MODULES:
-        atomic(APP / name, (SOURCE / name).read_text(encoding="utf-8"), 0o644)
+def managed_files():
+    wrapper = f'#!/bin/sh\n{MARKER}\nexec /usr/bin/python3 -EsB {APP}/onevpn.py "$@"\n'
+    external = [(CLI, wrapper, 0o755)] + [(UNITS / n, body, 0o644) for n, body in svc.service_files().items()]
+    manifest = DATA / "managed.json"
+    known = json.loads(manifest.read_text()) if manifest.exists() else {}
+    for path, body, mode in external:
+        if path.is_symlink() or (path.exists() and path.read_text(encoding="utf-8") != known.get(str(path), body)):
+            raise RuntimeError(f"受管文件已定制，请先备份并核对 {path}。")
+    return external + [(manifest, json.dumps({str(path): body for path, body, _ in external}), 0o600)]
+
+
+def install_files(binaries):
+    """Prepare the complete file list before replacing anything in the running installation."""
     CLI.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-    atomic(CLI, f'#!/bin/sh\n{MARKER}\nexec /usr/bin/python3 -EsB {APP}/onevpn.py "$@"\n', 0o755)
-    for name, body in svc.service_files().items():
-        atomic(UNITS / name, body, 0o644)
-    svc.ctl("daemon-reload")
+    BIN.mkdir(exist_ok=True)
+    BIN.chmod(0o755)
+    files = []
+    for name in release.PACKAGES:
+        for suffix in ("", ".sha256"):
+            files.append((BIN / (name + suffix), binaries / (name + suffix), None))
+    for name in MODULES:
+        code = (SOURCE / name).read_text(encoding="utf-8")
+        compile(code, name, "exec")
+        files.append((APP / name, code, 0o644))
+    return files + managed_files()
 
 
 def read_state():
@@ -380,27 +402,22 @@ def expiry(pem):
     return result.stdout.strip().split("=", 1)[-1]
 
 
-def switch_to(directory):
-    link = DATA / (".link-" + secrets.token_hex(6))
-    link.symlink_to(directory.name, target_is_directory=True)
-    link.replace(LIVE)
-
-
-def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable_bbr=False):
-    """Stage all artifacts; keep previous configuration until both services are healthy."""
-    old = LIVE.resolve(strict=True) if LIVE.exists() else None
+def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable_bbr=False,
+             binaries=BIN, udp=None):
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
-    changed = False
     try:
         for name, body in files.items():
-            atomic(candidate / name, body)
-        atomic(candidate / "state.json", json.dumps({"settings": cfg, "credentials": cred}, indent=2))
-        svc.validate(candidate)
+            deployment.atomic(candidate / name, body)
+        state = json.dumps({"settings": cfg, "credentials": cred}, indent=2)
+        deployment.atomic(candidate / "state.json", state)
+        svc.validate(candidate, binaries)
         if install:
-            print("配置校验通过，正在启动订阅和节点服务…", flush=True)
-            install_files()
-        switch_to(candidate)
-        changed = True
+            print("候选程序及配置校验通过，正在准备更新…", flush=True)
+        log = deployment.prepare(candidate, install_files(binaries) if install else [], udp)
+        deployment.publish(log)
+        if udp:
+            performance.apply(udp)
+        deployment.switch_to(candidate)
         svc.ctl("restart", WEB)
         if not web_only:
             svc.ctl("restart", CORE)
@@ -409,20 +426,19 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         svc.health(cfg, cred["token"], retired=retired)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
-            svc.ctl("start", TIMER)
+            svc.ctl("restart", TIMER)
+        for unit in (WEB, CORE, TIMER):
+            if not svc.active(unit):
+                raise RuntimeError(f"{unit} 未运行。")
+            if install:
+                svc.ctl("is-enabled", "--quiet", unit)
+        deployment.close()
     except BaseException:
-        if changed:
-            if old:
-                switch_to(old)
-                svc.ctl("restart", WEB, CORE, check=False)
-                print("启动或自检失败，已切回上一次配置。", file=sys.stderr)
-            else:
-                svc.ctl("disable", "--now", TIMER, CORE, WEB, check=False)
-                LIVE.unlink(missing_ok=True)
-        shutil.rmtree(candidate)
+        if not deployment.recover():
+            deployment.clear()
+            if candidate.exists() and candidate != LIVE.resolve():
+                shutil.rmtree(candidate)
         raise
-    if old and old.parent == DATA and old.name.startswith("set-"):
-        shutil.rmtree(old)
     if install and enable_bbr:
         bbr.enable()
 
@@ -441,11 +457,13 @@ def firewall(ports):
 def uninstall():
     kernel.check_uninstall()
     check_owned()
+    managed_files()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
     for name in svc.service_files():
         (UNITS / name).unlink(missing_ok=True)
     svc.ctl("daemon-reload")
+    performance.restore()
     bbr.uninstall()
     CLI.unlink(missing_ok=True)
     for name in MODULES:
@@ -456,16 +474,82 @@ def uninstall():
     print(f"服务已移除，密钥和证书保留在 {DATA}。请检查云安全组和防火墙的旧规则。")
 
 
+def changes(args, previous, cfg):
+    before = set(previous["nodes"]) if previous else set()
+    after = set(cfg["nodes"])
+    old_ports = set(svc.ports_for(previous)) if previous else set()
+    new_ports = set(svc.ports_for(cfg))
+    if previous:
+        print("当前", mode_summary(before), "、".join(previous["nodes"]))
+    for label, names in (("新增", after-before), ("保留", after & before), ("停用", before-after)):
+        print(label + "协议", "、".join(k for k in p.NODES if k in names) or "无")
+    print("新增端口", svc.format_ports(new_ports - old_ports) or "无")
+    print("停用端口", svc.format_ports(old_ports - new_ports) or "无")
+    print("出口", p.EGRESS[previous.get("egress", "dual")] if previous else "未安装", "→", p.EGRESS[cfg["egress"]])
+    print("TCP 拥塞控制", bbr.current(), "→", "保留系统设置" if args.no_bbr else
+          "使用系统内核 BBR（保留自定义算法）" if args.bbr == "system" else
+          "优先 BBRv3，换核需预检及确认，可选系统 BBR" if args.bbr == "v3" or not previous else
+          "沿用当前内核，尝试将 CUBIC 调整为 BBR")
+    values, note = performance.plan(cfg) if args.udp_tuning else ({}, "保留系统设置")
+    print("UDP Socket 上限", note)
+    return values
+
+
+def inspect_performance(args):
+    try:
+        cfg = read_state()[0] or {}
+        state = kernel.read_state()
+        managed = "是" if state.get("version") == platform.release() else "否"
+    except (OSError, ValueError, RuntimeError):
+        cfg, managed = {}, performance.UNKNOWN
+    if not cfg:
+        print("无法读取已有配置，仅显示可见的系统信息。")
+    if args.action == "diagnose":
+        if not 1 <= args.duration <= 300:
+            raise ValueError("采样时长需在 1 到 300 秒之间。")
+        performance.diagnose(cfg, args.duration)
+    elif args.operation == "status":
+        network_status()
+        performance.status(cfg, managed)
+    elif args.operation == "restore":
+        performance.restore(args.plan)
+    else:
+        values, note = performance.plan(cfg)
+        print("UDP Socket 上限", note)
+        if not args.plan and performance.apply(values):
+            print("现有连接不变。如需重新创建监听套接字，可在方便中断连接时运行 onevpn restart。")
+
+
+def staging():
+    return tempfile.TemporaryDirectory(prefix=".incoming-", dir=APP)
+
+
 def execute(args):
+    if args.action == "install" and not args.plan:
+        if kernel.read_state().get("phase") == "trial":
+            raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
+        with staging() as folder:
+            return execute_with_bins(args, Path(folder))
+    return execute_with_bins(args, BIN)
+
+
+def execute_with_bins(args, binaries):
     if args.action == "install" and args.plan:
-        previous = read_state()[0] if sys.platform.startswith("linux") and os.geteuid() == 0 else None
+        admin = sys.platform.startswith("linux") and os.geteuid() == 0
+        if not admin:
+            print("权限受限，未读取已有安装。按全新安装预览，端口占用也可能不完整。请用 sudo bash OneVPN.sh --plan 核对升级。")
+        previous = read_state()[0] if admin else None
+        if admin and kernel.read_state().get("phase") == "trial":
+            print("内核试启动待确认，确认或回退之前无法升级。")
         cfg = check_params(args, previous)
-        if sys.platform.startswith("linux"):
+        if admin:
             svc.preflight(cfg, previous, fixed_ports(args))
             network_status()
         show_ports(cfg)
-        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else
-              "使用系统内核 BBR" if args.bbr == "system" else "优先 BBRv3，换核需预检及确认，可选系统 BBR"))
+        changes(args, previous, cfg)
+        return
+    if args.action in ("performance", "diagnose"):
+        inspect_performance(args)
         return
     previous, cred = read_state()
     op = args.action
@@ -476,6 +560,7 @@ def execute(args):
         uninstall()
         return
     retired = set()
+    udp = {}
     if op == "install":
         cfg = check_params(args, previous)
         interactive = sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
@@ -496,7 +581,8 @@ def execute(args):
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
-        release.install_bins(BIN, args.cache)
+        udp = changes(args, previous, cfg)
+        release.install_bins(binaries, args.cache, reuse=BIN)
         if args.ufw:
             firewall(ports)
         elif ports - old_ports and not args.accept_tos and sys.stdin.isatty() and shutil.which("ufw"):
@@ -548,7 +634,7 @@ def execute(args):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
-            cert, key = certs.obtain(cfg, BIN / "lego", DATA / "acme")
+            cert, key = certs.obtain(cfg, binaries / "lego", DATA / "acme")
             if op == "install":
                 print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if op == "rotate-all":
@@ -564,7 +650,7 @@ def execute(args):
               and certs.ovpn_due(cred["ovpn"])):
             cred["ovpn"] = p.ovpn_identity(cfg["host"])
             print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
-        cred = p.credentials(cfg["host"], BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
+        cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
         files = p.render(cfg, cred, cert, key)
         if op == "renew" and all((LIVE / name).is_file() and
                                  (LIVE / name).read_text(encoding="utf-8") == body
@@ -572,7 +658,7 @@ def execute(args):
             print("运行配置未变，无需重启。")
             return
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
-                 enable_bbr=op == "install" and not args.no_bbr)
+                 enable_bbr=op == "install" and not args.no_bbr, binaries=binaries, udp=udp)
         print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
@@ -592,7 +678,8 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status")):
+    if (args.action == "diagnose" or (args.action == "performance" and (args.plan or args.operation == "status"))
+            or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
         execute(args)
         return
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
@@ -610,6 +697,16 @@ def main():
         except BlockingIOError:
             print("另一个安装或续期任务正在执行，正在等待它结束…", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
+            # Re-import the current release after waiting for a concurrent update.
+            lock.close()
+            os.execv(sys.executable, [sys.executable, "-EsB", *sys.argv])
+        if deployment.recover():
+            raise RuntimeError("已处理上一次中断的事务，请重新执行命令。")
+        deployment.clear()
+        deployment.gc()
+        for path in APP.glob(".incoming-*"):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
         execute(args)
 
 

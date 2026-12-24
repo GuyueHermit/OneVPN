@@ -43,7 +43,31 @@ EGRESS = {"dual": "IPv4 + IPv6", "ipv4": "仅 IPv4（禁用 IPv6 出口）",
 def resolvers(family):
     if family not in EGRESS:
         raise ValueError("未知的出口地址族")
+    if family == "dual":
+        return PROXY_DNS + PROXY_DNS6
     return PROXY_DNS6 if family == "ipv6" else PROXY_DNS
+
+
+def server_dns(family):
+    """Race the two transports per provider. Defer Google until both primary paths fail."""
+    servers, rules = [], []
+    for i, ip in enumerate(resolvers(family)):
+        name = ("cloudflare", "google")[i % 2] + ("6" if i >= 2 else "")
+        servers.append(dict(type="https", tag=name, server=ip))
+    for provider in ("cloudflare", "google"):
+        tags = [s["tag"] for s in servers if s["tag"].startswith(provider)]
+        for tag in tags:
+            rules.append(dict(action="evaluate", server=tag, tag=tag, timeout="2s"))
+        for tag in tags:
+            rules.append(dict(match_response=tag, response_rcode="NOERROR", action="respond", race=True))
+    # Preserve a genuine negative answer, but never retry a dead default resolver.
+    for server in servers:
+        rules.append(dict(match_response=server["tag"], response_rcode="NXDOMAIN", action="respond"))
+    rules.append(dict(action="predefined", rcode="SERVFAIL"))
+    dns = dict(servers=servers, rules=rules, final="google")
+    if family != "dual":
+        dns["strategy"] = family + "_only"
+    return dns
 
 
 def doh(ip):
@@ -300,13 +324,7 @@ def server_and_clients(settings, cred, cert, key):
         blocked = ["::/0"] if family == "ipv4" else ["0.0.0.0/0", "::ffff:0:0/96"]
         rules.append({"ip_cidr": blocked, "action": "reject"})
     # Some transports pass the destination hostname on to the server.
-    dns = {"servers": [{"type": "https", "tag": tag, "server": ip}
-                       for tag, ip in zip(("cloudflare", "google"), upstream)],
-           "rules": [{"action": "evaluate", "server": "cloudflare", "timeout": "2s"},
-                     {"match_response": True, "response_rcode": "NOERROR", "action": "respond"}],
-           "final": "google"}
-    if family != "dual":
-        dns["strategy"] = strategy
+    dns = server_dns(family)
     config = {"log": {"level": "warn", "timestamp": True}, "dns": dns,
               "inbounds": incoming, "endpoints": endpoints,
               "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -499,6 +517,12 @@ def shadowrocket_docs(proxies, family="dual"):
 def subscriptions(proxies, family="dual"):
     nodes = list(proxies.values())
     docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    if "hy2" in proxies:
+        # Keep initial windows and all generic / compatibility profiles unchanged.
+        larger = {**proxies["hy2"], "max-stream-receive-window": 32 << 20,
+                  "max-connection-receive-window": 80 << 20}
+        optional = [larger if k == "hy2" else v for k, v in proxies.items()]
+        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family))
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
         docs["compat.yaml"] = yaml_text(profile(small, family))
@@ -511,6 +535,9 @@ def native_files(settings, cred):
     result = {}
     family = settings.get("egress", "dual")
     dns = PROXY_DNS6 if family == "ipv6" else DNS
+    if family == "dual":
+        # Interleave families for OS resolvers that cap the nameserver count.
+        dns = [DNS[0], PROXY_DNS6[0], DNS[1], "2620:fe::fe"]
     if "wg" in settings["nodes"]:
         result["wg.conf"] = (
             f"[Interface]\nPrivateKey = {cred['wg_client']['private']}\n"

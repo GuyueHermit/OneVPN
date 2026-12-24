@@ -72,19 +72,20 @@ def udp_probe(local_port, target_port):
 
 
 def pick(used, network="tcp"):
-    while True:
-        with socket.socket(type=socket.SOCK_DGRAM if "udp" in network else socket.SOCK_STREAM) as s:
-            s.bind((IP, 0))
-            port = s.getsockname()[1]
-        if port not in used:
-            if network == "tcp udp":
-                with socket.socket() as s:
-                    try:
-                        s.bind((IP, port))
-                    except OSError:
-                        continue
-            used.add(port)
-            return port
+    # Stay out of the usual ephemeral range used by parallel client requests.
+    for _ in range(100):
+        port = 16000 + secrets.randbelow(15000)
+        if port in used:
+            continue
+        try:
+            for kind in network.split():
+                with socket.socket(type=socket.SOCK_DGRAM if kind == "udp" else socket.SOCK_STREAM) as s:
+                    s.bind((IP, port))
+        except OSError:
+            continue
+        used.add(port)
+        return port
+    raise RuntimeError("No free test port")
 
 
 def wait_ready(port, processes):
@@ -108,7 +109,7 @@ def test_certificates(root, host):
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
             "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", "root.key", "-out", "root.pem")
     openssl(*req, "-subj", "/CN=" + host, "-keyout", "key.pem", "-out", "leaf.csr")
-    san = "DNS:localhost" if host == "localhost" else "IP:127.0.0.1"
+    san = "DNS:localhost" if host == "localhost" else "IP:127.0.0.1,IP:::1"
     (root / "leaf.ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
                                 "subjectAltName=" + san + "\n", encoding="ascii")
     openssl("x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key",
@@ -147,6 +148,7 @@ def main(root):
             Path(f).write_text(v, encoding="utf-8")
         run(SB, "check", "-c", "server.json")
         run(C, "validate", "--config", "web.json")
+        run(M, "-d", str(root), "-t", "-f", "mihomo-bdp.yaml")
         profiles = ["clash.yaml", "compat.yaml"]
         if "--shadowrocket" in sys.argv:
             if os.getenv("SR_GEO"):
@@ -233,10 +235,12 @@ def main(root):
         get("/s/wrong/shadowrocket.yaml", 404, "Shadowrocket")
         get("/s/wrong/clash.yaml", 404, "Shadowrocket/2.2")
         for name in ["clash.yaml", "compat.yaml", "proxies.yaml", "shadowrocket.conf", "shadowrocket.txt",
-                     "shadowrocket.yaml"]:
+                     "shadowrocket.yaml", "mihomo-bdp.yaml"]:
             data = get("/s/" + credentials["token"] + "/" + name, 200)
             assert data == files[name]
         mobile = "--shadowrocket" in sys.argv
+        if "--bdp" in sys.argv:
+            primary = primary.replace("clash.yaml", "mihomo-bdp.yaml")
         clients = yaml.safe_load(get(primary, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
         print("HTTPS subscription and 404 checks passed.", flush=True)
 

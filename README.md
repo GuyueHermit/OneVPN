@@ -1,6 +1,6 @@
 # OneVPN
 
-一条 Linux 命令即可安装。安装菜单默认选择精简模式，启用 4 个节点，也可以启用全部 12 个或自行选择。导入订阅后，Steam 游戏下载直连，登录、商店和社区走代理。其他流量按地区分流，中国大陆默认直连，境外自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
+一条 Linux 命令即可安装。首次安装默认选择精简模式，启用 4 个节点，也可以启用全部 12 个或自行选择。导入订阅后，Steam 游戏下载直连，登录、商店和社区走代理。其他流量按地区分流，中国大陆默认直连，境外自动选择低延迟节点。Mihomo 每天更新 GeoSite 和 GeoIP 规则，服务器自动续期证书。
 
 ## 安装
 
@@ -10,13 +10,13 @@
 curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
 ```
 
-1. **选择模式。** 新装或升级时，在模式菜单直接回车都使用精简模式。要保留服务器上现有的协议，请输入 `4`。
+1. **选择模式。** 首次安装回车使用精简模式。升级回车保留现有协议，包括旧版精简组合。想改用新版精简模式时输入 `1`。
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，回车启用 IPv4 + IPv6，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。只有一侧可用时，脚本会单独询问是否禁用另一侧。
+4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，新装回车启用 IPv4 + IPv6，升级保留原选择，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。只有一侧可用时，脚本会单独询问是否禁用另一侧。
 5. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本优先从 [v2.0.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.0.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.1.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.1.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
@@ -26,10 +26,10 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 | 输入 | 模式 | 启用的节点 |
 | --- | --- | --- |
-| 回车或 `1` | 精简（默认） | Hysteria 2、VLESS REALITY Vision、Snell v6、Shadowsocks 2022 |
+| `1` | 精简（新装默认） | Hysteria 2、VLESS REALITY Vision、Snell v6、Shadowsocks 2022 |
 | `2` | 完整 | 全部 12 个节点，适合兼容性测试和比较 |
 | `3` | 自定义 | 按提示输入编号，用空格或逗号隔开。例如 `1,2` 只启用 Hysteria 2 和 VLESS REALITY Vision |
-| `4` | 保留当前协议（仅升级时显示） | 沿用上次选择的节点，包括旧版精简模式的协议组合 |
+| `4` | 保留当前协议（升级默认） | 沿用上次选择的节点，包括旧版精简模式的协议组合 |
 
 精简模式中，Hysteria 2 使用 UDP，VLESS REALITY Vision 和 Snell v6 使用 TCP，Shadowsocks 2022 同时监听 TCP 和 UDP。Snell v6 和 Shadowsocks 2022 的节点导入后可以独立于公网证书工作。Trojan TLS 仍可在完整和自定义模式中使用。HTTPS 订阅和部分其他节点仍需要有效证书。三种模式共用端口避让、自动优选、国内外分流、Steam 下载直连和证书续期。
 
@@ -143,11 +143,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.1/OneVPN.sh -o OneVPN.sh
-echo '5e3e661aad82a8166709764fff2ee0a18a03641f8ddc81360652f6f619d1ed3e  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.1.0/OneVPN.sh -o OneVPN.sh
+echo '7024ee8cfacfad5289ba6036994dd00688fce0353848d5e7504dad7517b20280  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -156,7 +156,7 @@ echo '5e3e661aad82a8166709764fff2ee0a18a03641f8ddc81360652f6f619d1ed3e  OneVPN.s
 
 ### 只使用 Hysteria 2 和 VLESS REALITY
 
-先用 `--plan` 查看端口，再运行安装。下例在默认端口可用时需要 TCP 80、443、8443 和 UDP 443。
+先用 `--plan` 查看协议和端口增减、出口及性能设置。升级请用 `sudo bash OneVPN.sh --plan`，普通账户只能按新装预览。预览不改系统，实际端口以执行时的占用情况为准。下例在默认端口可用时需要 TCP 80、443、8443 和 UDP 443。
 
 ```bash
 bash OneVPN.sh --plan --only hy2,reality
@@ -177,7 +177,7 @@ sudo bash OneVPN.sh --host vpn.example.com \
 
 ### 重新部署或换端口
 
-重复运行安装脚本会沿用上次的主机、证书模式、可用端口和凭据。**模式菜单直接回车会切换到精简模式**，输入 `4` 可保留当前协议。无交互终端或使用 `--accept-tos`、`--cert`、`--port`、`--acme`、`--plan` 跳过菜单时，未指定 `--mode` 或 `--only` 则新装默认精简，升级保留当前协议。指定 `--mode full` 或旧参数 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
+重复运行安装脚本会沿用上次的主机、证书模式、可用端口和凭据。**升级直接回车保留当前协议**。无交互终端或使用 `--accept-tos`、`--cert`、`--port`、`--acme`、`--plan` 跳过菜单时，未指定 `--mode` 或 `--only` 则新装默认精简，升级保留当前协议。指定 `--mode full` 或旧参数 `--only all` 可恢复 12 个节点。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
 
 ```bash
 sudo onevpn install --mode full --port reality=9444
@@ -215,6 +215,8 @@ sudo bash OneVPN.sh --cache /opt/packages
 | `2` 禁用 IPv6 出口 | `--egress ipv4` | 代理只用 IPv4 访问网站，仅支持 IPv6 的目标不可达 |
 | `3` 禁用 IPv4 出口 | `--egress ipv6` | 代理只用 IPv6 访问网站，仅支持 IPv4 的目标不可达 |
 
+双栈时，服务器同时尝试 Cloudflare 的 IPv4、IPv6 加密 DNS，主服务失败后再尝试 Google 的两条路径。单栈只使用对应地址族。订阅及原生配置会同步更新上游列表，具体的重试顺序由客户端决定。
+
 服务器同时控制域名解析、上游 DNS 地址和实际目标 IP。地址族限制也适用于直接访问 IP 和隧道流量。脚本不修改主机网卡、SSH、节点或订阅入口。客户端本地直连流量仍由本地网络与分流规则处理。出口地址的地区分类取决于目标网站。
 
 ```bash
@@ -250,6 +252,22 @@ sudo onevpn kernel rollback   # 撤销试启动或长期默认项，下次正常
 
 OneVPN 通过 `/etc/modules-load.d/onevpn-bbr.conf` 和 `/etc/sysctl.d/99-onevpn-bbr.conf` 持久化自身的切换。卸载时只清理内容仍与安装器一致的受管文件。若受管 sysctl 文件仍在且当前算法仍是 BBR，卸载会恢复 CUBIC。原先已启用的 BBR 不由安装器接管。预览、证书续期和凭据轮换均不调整拥塞控制。
 
+## 查看性能与排查卡顿
+
+```bash
+sudo onevpn performance
+sudo onevpn diagnose --duration 10
+sudo onevpn performance apply --plan
+```
+
+建议在卡顿时采样。只读检查不发送测速流量。UDP 错误计数包含同一网络命名空间的其他程序。内核 TCP BBR 与 QUIC 的拥塞控制相互独立。
+
+默认保留 Socket 缓冲区上限。若持续观察到本机缓冲区错误，可预览后用 `sudo onevpn performance apply` 尝试提高不足的上限。该设置影响整机，已打开的套接字可能需要等下次服务重启才有变化。方便断开连接时可运行 `sudo onevpn restart`。用 `sudo onevpn performance restore` 撤销受管调整。两条命令都不会换内核或重启服务器。
+
+高速、高延迟线路可用 `sudo onevpn url` 获取单独的 `mihomo-bdp.yaml`（需启用 Hysteria 2）。它只放宽 Mihomo 客户端的 Hysteria 2 接收窗口上限。部分线路下载更快，上行、延迟和内存表现可能变差。切回原链接即可恢复。
+
+安装参数 `--udp-tuning` 可在启动节点前应用上述调整，`--no-udp-tuning` 保留当前值（默认），与 `--no-bbr` 独立。参阅[适用条件、恢复方法与实测数据](PERFORMANCE.md)。
+
 ## 运维与安全
 
 | 命令 | 用途 |
@@ -270,7 +288,8 @@ OneVPN 通过 `/etc/modules-load.d/onevpn-bbr.conf` 和 `/etc/sysctl.d/99-onevpn
 - **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
 - **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网验证端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。
 - **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
-- Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。应用新配置前会校验，切换失败会尝试恢复上一套配置。回滚范围限于配置和凭据，已安装的软件包、UFW 规则和已签发证书不随之退回。
+- Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。更新先用候选程序校验。切换失败会联合恢复程序、管理命令、服务定义、配置、凭据与本次 UDP 调整，再检查旧服务。系统依赖包、外部签发证书和防火墙不随之回退。
+- 存在待确认的内核试启动时，先确认或回退内核再升级。遇到“联合回滚失败”时请保留 `/var/lib/onevpn/.transaction`，按[恢复说明](TESTING.md#恢复中断的更新)处理。
 - 订阅默认仅本机监听混合端口 7890。自动测速使用 `https://www.gstatic.com/generate_204`。服务端收到域名时使用 Cloudflare DoH，失败时可转到 Google DoH，并拒绝访问私有地址、部分保留地址以及目的端口 25。Mihomo 的 WireGuard、OpenVPN 节点在隧道内使用 1.1.1.1 和 8.8.8.8 解析远端域名。单独导入的原生 `wg.conf`、`client.ovpn` 沿用 1.1.1.1 和 9.9.9.9，不包含 Mihomo 分流规则。
 
 ## 证书常见问题

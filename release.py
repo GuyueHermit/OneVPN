@@ -46,7 +46,7 @@ def extract(archive, expected, name, dest):
     dest.chmod(0o755)
 
 
-def install_bins(folder, cache=None):
+def install_bins(folder, cache=None, reuse=None):
     arch = {"amd64": "amd64", "x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(
         platform.machine().lower())
     if not arch:
@@ -57,7 +57,13 @@ def install_bins(folder, cache=None):
         filename = pattern.format(v=version, arch=arch)
         dest = folder / name
         stamp = folder / (name + ".sha256")
-        if dest.is_file() and stamp.is_file() and stamp.read_text() == sums[arch] + " " + digest(dest):
+        previous = (reuse or folder) / name
+        recorded = previous.with_name(stamp.name)
+        if (previous.is_file() and recorded.is_file() and not previous.is_symlink() and not recorded.is_symlink()
+                and recorded.read_text() == sums[arch] + " " + digest(previous)):
+            if previous != dest:
+                os.link(previous, dest)
+                os.link(recorded, stamp)
             continue
         print(f"准备 {name} {version} ({arch})", flush=True)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:

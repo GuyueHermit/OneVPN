@@ -299,10 +299,10 @@ def health(settings, token, directory=LIVE, seconds=15, retired=()):
             time.sleep(0.5)
 
 
-def validate(directory):
+def validate(directory, binaries=BIN):
     # Parser errors can include credentials. Keep the raw output private.
-    for cmd in ([BIN / "sing-box", "check", "-c", directory / "server.json"],
-                [BIN / "caddy", "validate", "--config", directory / "web.json"]):
+    for cmd in ([binaries / "sing-box", "check", "-c", directory / "server.json"],
+                [binaries / "caddy", "validate", "--config", directory / "web.json"]):
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
                               env={**os.environ, "HOME": str(DATA)}, cwd=directory)
         if proc.returncode:
