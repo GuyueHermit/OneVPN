@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import time
 from pathlib import Path
+import kernel
 
 from profiles import bindings, transports
 
@@ -69,7 +70,7 @@ WantedBy=multi-user.target
 
 
 def service_files():
-    return {WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
+    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
 [Unit]
 Description=Check OneVPN TLS certificate and activate renewed certificate
 After=network-online.target

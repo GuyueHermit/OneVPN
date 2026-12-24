@@ -6,7 +6,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 preview=0
 for opt in "$@"; do
-    case "$opt" in --plan|--help|-h) preview=1 ;; esac
+    case "$opt" in --version|--plan|--help|-h) preview=1 ;; esac
 done
 if (( ! preview )); then
     if (( EUID != 0 )); then
@@ -32,7 +32,7 @@ if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>
 fi
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(mktemp -d /tmp/onevpn.XXXXXXXX)
-trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
+trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
@@ -71,6 +71,22 @@ FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
 DNS = ["1.1.1.1", "9.9.9.9"]
 PROXY_DNS = ["1.1.1.1", "8.8.8.8"]
+PROXY_DNS6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
+EGRESS = {"dual": "IPv4 + IPv6", "ipv4": "仅 IPv4（禁用 IPv6 出口）",
+          "ipv6": "仅 IPv6（禁用 IPv4 出口）"}
+
+
+def resolvers(family):
+    if family not in EGRESS:
+        raise ValueError("未知的出口地址族")
+    return PROXY_DNS6 if family == "ipv6" else PROXY_DNS
+
+
+def doh(ip):
+    authority = f"[{ip}]" if ":" in ip else ip
+    return f"https://{authority}/dns-query"
+
+
 CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
 LAN_SUFFIXES = ("localhost", "lan", "local", "home.arpa")
 LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -222,6 +238,8 @@ def server_and_clients(settings, cred, cert, key):
     """Build the listener and corresponding Mihomo entry in the same branch."""
     bindings(settings)
     host, ports = settings["host"], settings["ports"]
+    family = settings.get("egress", "dual")
+    upstream = resolvers(family)
     pw, ids = cred["pw"], cred["uuid"]
     tls = {"enabled": True, "certificate": cert.splitlines(), "key": key.splitlines()}
     verify = {"sni": host, "skip-cert-verify": False}
@@ -284,7 +302,7 @@ def server_and_clients(settings, cred, cert, key):
             client.update(type="wireguard", ip=WG_V4, ipv6=WG_V6, mtu=1380,
                           **{"private-key": cred["wg_client"]["private"],
                              "public-key": cred["wg_server"]["public"], "pre-shared-key": cred["wg_psk"],
-                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": PROXY_DNS})
+                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": upstream})
         elif name == "ovpn":
             vpn = cred["ovpn"]
             server.update(type="openvpn-server", network="udp", system=False,
@@ -295,27 +313,36 @@ def server_and_clients(settings, cred, cert, key):
                                "verify_client_certificate": "require", "client_name": "onevpn-client",
                                "control_wrap": {"type": "tls_crypt", "key": vpn["wrap"].splitlines()}},
                           push={"ping_interval": "10s", "ping_restart": "60s"})
+            if family != "ipv4":
+                server["address"].append("fd33:73::1/64")
             client.update(type="openvpn", proto="udp", ca=vpn["ca.crt"], cert=vpn["client.crt"],
                           key=vpn["client.key"], auth="SHA256", **{"tls-crypt": vpn["wrap"],
-                          "remote-dns-resolve": True, "dns": PROXY_DNS})
+                          "remote-dns-resolve": True, "dns": upstream})
         else:
             raise ValueError("未知协议 " + name)
         (endpoints if name in ("wg", "ovpn") else incoming).append(server)
         proxies[name] = client
 
     # Resolve first, so that a DNS name pointing at a private address is also filtered.
-    rules = [{"action": "resolve", "strategy": "prefer_ipv4"},
+    strategy = "prefer_ipv4" if family == "dual" else family + "_only"
+    rules = [{"action": "resolve", "strategy": strategy},
              {"ip_is_private": True, "action": "reject"},
              {"ip_cidr": ["0.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4",
                           "240.0.0.0/4", "::/128", "::1/128", "fe80::/10", "ff00::/8",
                           "fc00::/7", "168.63.129.16/32"], "action": "reject"},
              {"port": [25], "action": "reject"}]
+    # Resolution alone cannot filter literal destinations or tunneled IP packets.
+    if family != "dual":
+        blocked = ["::/0"] if family == "ipv4" else ["0.0.0.0/0", "::ffff:0:0/96"]
+        rules.append({"ip_cidr": blocked, "action": "reject"})
     # Some transports pass the destination hostname on to the server.
     dns = {"servers": [{"type": "https", "tag": tag, "server": ip}
-                       for tag, ip in zip(("cloudflare", "google"), PROXY_DNS)],
+                       for tag, ip in zip(("cloudflare", "google"), upstream)],
            "rules": [{"action": "evaluate", "server": "cloudflare", "timeout": "2s"},
                      {"match_response": True, "response_rcode": "NOERROR", "action": "respond"}],
            "final": "google"}
+    if family != "dual":
+        dns["strategy"] = strategy
     config = {"log": {"level": "warn", "timestamp": True}, "dns": dns,
               "inbounds": incoming, "endpoints": endpoints,
               "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -339,9 +366,9 @@ def cn_ruleset(name, source, behavior):
             "interval": 86400, "proxy": "OneVPN"}
 
 
-def split_dns(inline=True):
+def split_dns(inline=True, family="dual"):
     local = ["+." + domain for domain in LAN_SUFFIXES]
-    overseas = [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]
+    overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
     for name, domains in STEAM_DOMAINS.items():
         servers = CN_DOH if name == STEAM_DL else overseas
@@ -351,7 +378,7 @@ def split_dns(inline=True):
             policy.update(dict.fromkeys(domains, servers))
     policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
-    return {"enable": True, "ipv6": True, "enhanced-mode": "fake-ip",
+    return {"enable": True, "ipv6": family != "ipv4", "enhanced-mode": "fake-ip",
             "fake-ip-filter": local,
             "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
             "proxy-server-nameserver": CN_DOH,
@@ -385,7 +412,7 @@ def split_rules():
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
-def base_profile(nodes, *, inline):
+def base_profile(nodes, *, inline, family="dual"):
     names = [p["name"] for p in nodes]
     # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
     candidates = [p["name"] for p in nodes if p.get("udp")] or names
@@ -395,11 +422,12 @@ def base_profile(nodes, *, inline):
                "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
                "max-failed-times": 2}]
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline)}
+            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline, family=family),
+            "ipv6": family != "ipv4"}
 
 
-def profile(nodes):
-    cfg = base_profile(nodes, inline=True)
+def profile(nodes, family="dual"):
+    cfg = base_profile(nodes, inline=True, family=family)
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
@@ -445,7 +473,7 @@ def shadowrocket_link(name, node, prefix):
     return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
 
 
-def shadowrocket_profile(proxies, prefix):
+def shadowrocket_profile(proxies, prefix, family="dual"):
     """A single Clash YAML document for Shadowrocket's configuration importer."""
     nodes = []
     for name, original in proxies.items():
@@ -462,7 +490,7 @@ def shadowrocket_profile(proxies, prefix):
         nodes.append(node)
     if not nodes:
         return None
-    cfg = base_profile(nodes, inline=False)
+    cfg = base_profile(nodes, inline=False, family=family)
     # Target the speed test group directly. A previous manual selection in a
     # different profile should not change the default for this configuration.
     auto = cfg["proxy-groups"][1]
@@ -477,11 +505,11 @@ def shadowrocket_profile(proxies, prefix):
     return cfg
 
 
-def shadowrocket_docs(proxies):
+def shadowrocket_docs(proxies, family="dual"):
     # Restrict the optional group to this installation, even with other subscriptions present.
     first = next(iter(proxies.values()))
     prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
-    cfg = shadowrocket_profile(proxies, prefix)
+    cfg = shadowrocket_profile(proxies, prefix, family)
     if cfg is None:
         return {}
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
@@ -492,7 +520,7 @@ def shadowrocket_docs(proxies):
     subscription = base64.b64encode("\n".join(links).encode()).decode()
     config = [
         "[General]",
-        "dns-server = https://1.1.1.1/dns-query#proxy,https://8.8.8.8/dns-query#proxy",
+        "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
         "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
@@ -504,23 +532,25 @@ def shadowrocket_docs(proxies):
     return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
 
 
-def subscriptions(proxies):
+def subscriptions(proxies, family="dual"):
     nodes = list(proxies.values())
-    docs = {"clash.yaml": yaml_text(profile(nodes)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
-        docs["compat.yaml"] = yaml_text(profile(small))
-    docs.update(shadowrocket_docs(proxies))
+        docs["compat.yaml"] = yaml_text(profile(small, family))
+    docs.update(shadowrocket_docs(proxies, family))
     return docs
 
 
 def native_files(settings, cred):
     host, ports = settings["host"], settings["ports"]
     result = {}
+    family = settings.get("egress", "dual")
+    dns = PROXY_DNS6 if family == "ipv6" else DNS
     if "wg" in settings["nodes"]:
         result["wg.conf"] = (
             f"[Interface]\nPrivateKey = {cred['wg_client']['private']}\n"
-            f"Address = {WG_V4}/32, {WG_V6}/128\nDNS = {', '.join(DNS)}\nMTU = 1380\n\n"
+            f"Address = {WG_V4}/32, {WG_V6}/128\nDNS = {', '.join(dns)}\nMTU = 1380\n\n"
             f"[Peer]\nPublicKey = {cred['wg_server']['public']}\nPresharedKey = {cred['wg_psk']}\n"
             f"AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {host}:{ports['wg']}\nPersistentKeepalive = 25\n")
     if "ovpn" in settings["nodes"]:
@@ -528,9 +558,9 @@ def native_files(settings, cred):
         ovpn = ("client\ndev tun\nproto udp\n" + f"remote {host} {ports['ovpn']}\n" +
                 "resolv-retry infinite\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\n"
                 "verify-x509-name onevpn-server name\ntls-version-min 1.2\nauth SHA256\n"
-                "data-ciphers AES-256-GCM:AES-128-GCM\nifconfig-ipv6 fd33:73::2/64 fd33:73::1\n"
-                "redirect-gateway def1 ipv6\nblock-ipv6\n"
-                + "".join("dhcp-option DNS " + ip + "\n" for ip in DNS))
+                "data-ciphers AES-256-GCM:AES-128-GCM\nredirect-gateway def1 ipv6\n"
+                + ("ifconfig-ipv6 fd33:73::2/64 fd33:73::1\nblock-ipv6\n" if family == "ipv4" else "")
+                + "".join("dhcp-option " + ("DNS6 " if ":" in ip else "DNS ") + ip + "\n" for ip in dns))
         for tag, filename in (("ca", "ca.crt"), ("cert", "client.crt"),
                               ("key", "client.key"), ("tls-crypt", "wrap")):
             ovpn += f"<{tag}>\n{vpn[filename]}</{tag}>\n"
@@ -613,7 +643,7 @@ def web_config(settings, token, cert, key, docs):
 
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
-    docs = subscriptions(proxies)
+    docs = subscriptions(proxies, settings.get("egress", "dual"))
     web = web_config(settings, cred["token"], cert, key, docs)
     return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
             **docs, **native_files(settings, cred)}
@@ -705,6 +735,7 @@ import ssl
 import subprocess
 import time
 from pathlib import Path
+import kernel
 
 from profiles import bindings, transports
 
@@ -767,7 +798,7 @@ WantedBy=multi-user.target
 
 
 def service_files():
-    return {WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
+    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE), RENEW: f"""{MARKER}
 [Unit]
 Description=Check OneVPN TLS certificate and activate renewed certificate
 After=network-online.target
@@ -1265,6 +1296,594 @@ def uninstall():
     except OSError as exc:
         print(f"请检查系统 TCP 拥塞控制配置。{exc}", file=sys.stderr)
 ONEVPN_BBR_END
+cat > "$src/kernel.py" <<'ONEVPN_KERNEL_END'
+"""Optional BBRv3 kernel on BIOS/GRUB virtio guests. Never replace the distro kernel."""
+import base64
+import email.utils
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+import bbr
+
+GRUB = Path("/boot/grub")
+CUSTOM = GRUB / "custom.cfg"
+STATE = Path("/var/lib/onevpn/kernel.json")
+IMAGES = Path("/boot/onevpn")
+MODULES = Path("/lib/modules")
+ENTRY = "onevpn-bbr3"
+TIMER = "onevpn-boot-check.timer"
+WINDOW = 600
+KEY_ID = "D38D7D1DA1349567ADED882D86F7D09EE734E623"
+KEY_SHA = "ed26eb39330fd296cd037b8229adccea0197b21989ec0a1ad4f4f74f5a41c7a7"
+BASE = "https://deb.xanmod.org/"
+VERSION = r"\d+\.\d+(?:\.\d+)?-x64v2-xanmod\d+"
+DEFAULT = (
+    'if [ -z "$boot_once" ]; then\n'
+    '  if [ "$default" = "0" ]; then\n'
+    '    set default=' + ENTRY + '\n'
+    '  fi\n'
+    'fi\n'
+)
+ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError, EOFError)
+
+
+def run(*args, timeout=30, **kwargs):
+    proc = subprocess.run(args, check=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                          env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE,
+                          text=True, **kwargs)
+    return proc.stdout.strip()
+
+
+def checked(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+
+def optional(*args):
+    try:
+        return run(*args, stderr=subprocess.DEVNULL)
+    except ERRORS:
+        return ""
+
+
+def text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def version():
+    # v1 often exports no version. Do not equate an absent field with v1.
+    value = text("/sys/module/tcp_bbr/version")
+    if not value:
+        value = optional("modinfo", "-k", platform.release(), "-F", "version", "tcp_bbr")
+    if value:
+        return value if value in ("1", "2", "3") else "?"
+    try:
+        with open("/proc/kallsyms", encoding="ascii", errors="ignore") as symbols:
+            if any(" bbr_lt_bw_sampling" in line for line in symbols):
+                return "1"
+    except OSError:
+        pass
+    return "?"
+
+
+def read_state():
+    if not STATE.exists():
+        return {}
+    return json.loads(STATE.read_text(encoding="utf-8"))
+
+
+def atomic(path, data, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        f.write(data.encode("utf-8"))
+        os.fchmod(f.fileno(), mode)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        tmp.replace(path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def save(state):
+    atomic(STATE, json.dumps(state, indent=2) + "\n")
+
+
+def boot_id():
+    value = text("/proc/sys/kernel/random/boot_id")
+    checked(value, "无法读取启动标识")
+    return value
+
+
+def status():
+    current = bbr.current()
+    extra = ""
+    if current == "bbr":
+        label = version()
+        extra = "（版本未确认）" if label == "?" else f"（BBRv{label}）"
+    print(f"系统默认 TCP 拥塞控制  {current}{extra}")
+    state = read_state()
+    if state:
+        phase = {"trial": "待确认", "active": "已设为长期默认", "rollback": "已恢复系统默认启动项"}
+        print("OneVPN 内核  " + state["version"] + "  " + phase[state["phase"]])
+        if state["phase"] == "trial":
+            print("重启并从外网重新登录后，10 分钟内运行 sudo onevpn kernel confirm。")
+        if state["phase"] == "active":
+            if (platform.release() != state["version"] or CUSTOM.is_symlink()
+                    or text(CUSTOM) != (state["menu"] + DEFAULT).strip()):
+                print("当前内核或长期启动项与已验证的记录不符，请核对 GRUB。")
+            print("独立内核不随系统软件包升级，请定期检查上游安全更新。")
+
+
+def entry(grub, old, new):
+    """Copy only the existing default entry, retaining its root, console and device discovery."""
+    checked(re.fullmatch(VERSION, new), "不支持的目标内核版本")
+    first = re.search(r"^menuentry [^\n]*\{\n(.*?)^\}", grub, re.S | re.M)
+    checked(first and 'set default="0"' in grub and 'set boot_once=true' in grub
+            and "save_env next_entry" in grub and re.search(r"source [^\n]*/custom\.cfg", grub),
+            "需要标准 GRUB 默认项、单次启动和 custom.cfg 支持")
+    body = first[1]
+    kernel = "/boot/vmlinuz-" + old
+    initrd = "/boot/initrd.img-" + old
+    checked(re.search(r"^\s*linux\s+" + re.escape(kernel) + r"\s+root=", body, re.M)
+            and re.search(r"^\s*initrd\s+" + re.escape(initrd) + r"\s*$", body, re.M)
+            and body.count(kernel) == body.count(initrd) == 1, "当前内核与默认启动项不匹配或引导布局特殊")
+    body = re.sub(r"^[ \t]*echo[ \t].*\n", "", body, flags=re.M)
+    body = body.replace(kernel, f"/boot/onevpn/{new}/vmlinuz").replace(initrd, f"/boot/onevpn/{new}/initrd.img")
+    body = re.sub(r"^([ \t]*linux\s+[^\n]+)", r"\1 panic=20", body, flags=re.M)
+    return (f"# OneVPN managed file\nmenuentry 'OneVPN BBRv3 {new}' --id {ENTRY} {{\n"
+            + body + "}\n")
+
+
+def grub_env():
+    return dict(line.split("=", 1) for line in run("grub-editenv", "-", "list").splitlines() if "=" in line)
+
+
+def distro():
+    items = dict(x.split("=", 1) for x in text("/etc/os-release").splitlines() if "=" in x)
+    system = items.get("ID", "").strip('"')
+    code = items.get("VERSION_CODENAME", "").strip('"')
+    supported = {"debian": ("bookworm", "trixie"), "ubuntu": ("noble", "resolute")}
+    checked(code in supported.get(system, ()), "此发行版暂不支持自动换核")
+    return code
+
+
+def preflight():
+    checked(sys.platform == "linux" and platform.machine() == "x86_64", "自动换核仅支持 AMD64")
+    code = distro()
+    checked(optional("systemd-detect-virt") in ("kvm", "qemu"), "仅在可自行引导的 KVM/QEMU 服务器上提供换核")
+    checked(not Path("/sys/firmware/efi").exists(), "UEFI 或安全启动环境保留原内核")
+    checked(not Path("/run/reboot-required").exists(), "系统已有待重启的更新")
+    checked(not any(Path("/var/lib/dkms").glob("*/[0-9]*")), "检测到 DKMS 模块")
+    checked(text("/proc/sys/kernel/modules_disabled") == "0", "系统禁止加载模块")
+    tools = ("grub-probe grub-script-check grub-editenv grub-reboot gpgv curl dpkg-deb "
+             "mkinitramfs lsinitramfs modinfo depmod systemctl findmnt ip").split()
+    missing = [cmd for cmd in tools if not shutil.which(cmd)]
+    checked(not missing, "缺少工具 " + " ".join(missing))
+    flags = re.findall(r"^flags\s*:\s*(.*)$", text("/proc/cpuinfo"), re.M)
+    required = set("cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2".split())
+    checked(flags and all(required <= set(f.split()) for f in flags), "CPU 未提供完整 x86-64-v2 指令集")
+    checked(re.fullmatch(r"/dev/vd[a-z]\d*\s+ext4", run("findmnt", "-n", "-o", "SOURCE,FSTYPE", "/"))
+            and not os.path.ismount("/boot") and not run("grub-probe", "-t", "abstraction", str(GRUB)),
+            "需要 virtio 根盘、普通 ext4 分区且 /boot 位于根分区")
+    for folder in ("/boot", "/var/tmp", "/lib/modules"):
+        checked(shutil.disk_usage(folder).free >= 3 * 1024**3, f"{folder} 需要 3 GiB 可用空间")
+    checked(not IMAGES.is_symlink() and not CUSTOM.exists() and not CUSTOM.is_symlink(),
+            "已有自定义启动配置，保留原设置")
+    checked((GRUB / "grubenv").is_file() and not (GRUB / "grubenv").is_symlink()
+            and (GRUB / "grubenv").stat().st_size == 1024, "无法确认 GRUB 环境块")
+    env = grub_env()
+    checked(not any(env.get(k) for k in ("next_entry", "prev_saved_entry", "env_block", "initrdfail")),
+            "已有待处理的 GRUB 任务")
+    route = run("ip", "-4", "route", "show", "default")
+    nic = re.search(r"\bdev ([a-zA-Z0-9_.-]+)", route)
+    checked(nic and (Path("/sys/class/net") / nic[1] / "device/driver").resolve().name == "virtio_net",
+            "未检测到使用 virtio_net 的默认 IPv4 路由")
+    checked(optional("systemctl", "is-failed", "networking.service") != "failed" and
+            not (text("/proc/sys/net/ipv6/conf/all/disable_ipv6") == "1" and
+                 re.search(r"^iface\s+\S+\s+inet6\s+(static|auto|dhcp)", text("/etc/network/interfaces"), re.M)),
+            "存在网络配置冲突，请先核对 IPv6 和网卡启动配置")
+    checked(ssh_ready(), "未检测到正常的 SSH 服务")
+    for unit in ("onevpn-core.service", "onevpn-web.service", "onevpn-renew.timer"):
+        checked(optional("systemctl", "is-enabled", unit) == "enabled" and
+                optional("systemctl", "is-active", unit) == "active", unit + " 需要运行并启用自启动")
+    checked(bbr.current() in ("cubic", "bbr"), "保留管理员配置的 TCP 算法")
+    old = platform.release()
+    checked((Path("/boot") / ("vmlinuz-" + old)).is_file() and
+            (Path("/boot") / ("initrd.img-" + old)).is_file(), "原内核或 initrd 不完整")
+    grub = text(GRUB / "grub.cfg")
+    entry(grub, old, "0.0.0-x64v2-xanmod1")
+    run("grub-script-check", str(GRUB / "grub.cfg"))
+    return code, grub
+
+
+def ssh_ready():
+    return any(optional("systemctl", "is-active", unit) == "active"
+               for unit in ("ssh.service", "sshd.service", "ssh.socket"))
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for part in iter(lambda: f.read(1024*1024), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def fetch(url, path, limit):
+    run("curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+        "--retry", "2", "--max-filesize", str(limit), "--connect-timeout", "12",
+        "--max-time", "300", url, "-o", str(path), timeout=930)
+    checked(path.stat().st_size <= limit, "内核下载文件超出大小限制")
+
+
+def packages(index, code, archive):
+    checked(f"Codename: {code}" in index.splitlines(), "软件源发行版不符")
+    stamp = re.search(r"^Date: (.+)$", index, re.M)
+    checked(stamp and -86400 < time.time()-email.utils.parsedate_to_datetime(stamp[1]).timestamp() < 45*86400,
+            "仓库时间不正确或元数据已过期")
+    match = re.search(r"^ ([0-9a-f]{64}) (\d+) main/binary-amd64/Packages\.gz$", index, re.M)
+    checked(match and archive.stat().st_size == int(match[2]) and sha(archive) == match[1],
+            "内核索引摘要不符")
+    with gzip.open(archive) as f:
+        raw = f.read(16*1024*1024)
+        checked(not f.read(1), "内核索引解压后过大")
+    data = {}
+    for block in raw.decode().split("\n\n"):
+        fields = dict(x.split(": ", 1) for x in block.splitlines() if not x.startswith(" ") and ": " in x)
+        if fields.get("Architecture") == "amd64":
+            data[fields.get("Package")] = fields
+    for meta in ("linux-xanmod-x64v2", "linux-xanmod-lts-x64v2"):
+        deps = data.get(meta, {}).get("Depends", "")
+        found = re.search(r"(?:^|, )linux-image-(" + VERSION + r")(?=,|$| \()", deps)
+        if found and "linux-image-" + found[1] in data:
+            return found[1], data["linux-image-" + found[1]]
+    raise RuntimeError("官方源未提供可用的稳定版内核")
+
+
+def download(root, code):
+    # Authenticate before parsing the signed contents. Never add a global APT trust key.
+    asc, key = root / "archive.asc", root / "archive.gpg"
+    signed, index = root / "InRelease", root / "Packages.gz"
+    fetch("https://dl.xanmod.org/archive.key", asc, 65536)
+    checked(sha(asc) == KEY_SHA, "XanMod 仓库公钥已变化，请等待 OneVPN 更新")
+    armor = asc.read_text(encoding="ascii").split("\n\n", 1)[1].split("\n=", 1)[0]
+    key.write_bytes(base64.b64decode(armor))
+    fetch(BASE + f"dists/{code}/InRelease", signed, 1024*1024)
+    plain = root / "Release"
+    result = run("gpgv", "--keyring", str(key), "--status-fd", "1", "--output", str(plain), str(signed))
+    checked("[GNUPG:] VALIDSIG " + KEY_ID + " " in result, "无法确认内核仓库签名")
+    fetch(BASE + f"dists/{code}/main/binary-amd64/Packages.gz", index, 4*1024*1024)
+    ver, record = packages(plain.read_text(), code, index)
+    filename = record.get("Filename", "")
+    checked(re.fullmatch(r"pool/[a-zA-Z0-9_./+~-]+\.deb", filename) and ".." not in filename, "内核包路径有误")
+    deb = root / "linux.deb"
+    print("已验证仓库签名，下载内核 " + ver, flush=True)
+    fetch(BASE + filename, deb, 384*1024*1024)
+    checked(str(deb.stat().st_size) == record.get("Size") and sha(deb) == record.get("SHA256"),
+            "内核包大小或 SHA-256 不符")
+    checked(run("dpkg-deb", "-f", str(deb), "Package") == "linux-image-" + ver, "内核包名不符")
+    return ver, deb
+
+
+def image_hashes(image):
+    return {name: sha(image / name) for name in ("vmlinuz", "config", "initrd.img", "System.map")}
+
+
+def prepare(root, ver, deb):
+    """Stage the package outside dpkg's boot hooks, retaining the distribution's entire boot path."""
+    checked(re.fullmatch(VERSION, ver), "内核版本无效")
+    modules, image = MODULES / ver, IMAGES / ver
+    config = Path("/boot") / ("config-" + ver)
+    # A previous rollback retains the exact signed image and its generated initrd.
+    record = image / ".onevpn.json"
+    if record.is_file() and not image.is_symlink() and not modules.is_symlink():
+        saved = json.loads(text(record))
+        checked(saved.get("package") == sha(deb) and saved.get("files") == image_hashes(image)
+                and run("modinfo", "-k", ver, "-F", "version", "tcp_bbr") == "3",
+                "试用镜像已变化，停止以免覆盖")
+        return image
+    for path in (modules, image, config):
+        checked(not path.exists() and not path.is_symlink(), f"已存在 {path}，停止以免覆盖")
+    extracted = root / "unpack"
+    run("dpkg-deb", "-x", str(deb), str(extracted), timeout=480)
+    files = extracted / "boot"
+    options = set(text(files / ("config-" + ver)).splitlines())
+    for feature in ("BLK_DEV_INITRD", "EXT4_FS", "VIRTIO_BLK", "VIRTIO_PCI", "EFI_PARTITION",
+                    "TCP_CONG_BBR", "DEFAULT_BBR"):
+        checked("CONFIG_" + feature + "=y" in options, "新内核缺少内建支持 " + feature)
+    source = extracted / "lib/modules" / ver
+    if not source.is_dir():
+        source = extracted / "usr/lib/modules" / ver
+    checked(b"tcp_bbr.version=3" in (source / "modules.builtin.modinfo").read_bytes().split(b"\0"),
+            "无法确认新内核包含 BBRv3")
+    IMAGES.mkdir(mode=0o700, exist_ok=True)
+    image.mkdir(mode=0o700)
+    copied = False
+    try:
+        for prefix, dest in (("vmlinuz", "vmlinuz"), ("config", "config"), ("System.map", "System.map")):
+            original = files / (prefix + "-" + ver)
+            shutil.copyfile(original, image / dest)
+            checked(sha(original) == sha(image / dest), "内核复制校验失败")
+        modules.mkdir(mode=0o755)
+        copied = True
+        shutil.copytree(source, modules, symlinks=True, dirs_exist_ok=True)
+        run("depmod", "-a", ver, timeout=240)
+        checked(run("modinfo", "-k", ver, "-F", "version", "tcp_bbr") == "3", "模块版本校验失败")
+        config.symlink_to(image / "config")
+        try:
+            initrd = image / "initrd.img"
+            run("mkinitramfs", "-o", str(initrd), ver, timeout=600)
+        finally:
+            if config.is_symlink() and config.readlink() == image / "config":
+                config.unlink()
+        listing = run("lsinitramfs", str(initrd), timeout=180)
+        checked("init" in listing.splitlines(), "initrd 缺少 init")
+        checked("CONFIG_VIRTIO_NET=y" in options or re.search(r"/virtio_net\.ko(\.\w+)?$", listing, re.M),
+                "initrd 缺少 virtio_net，取消试启动")
+        atomic(record, json.dumps({"package": sha(deb), "files": image_hashes(image)}))
+    except BaseException:
+        if copied:
+            shutil.rmtree(modules)
+        shutil.rmtree(image)
+        raise
+    return image
+
+
+def unit_files():
+    return {"onevpn-boot-check.service": """# OneVPN managed file
+[Unit]
+Description=Verify the first OneVPN kernel boot or restore the original default
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/onevpn/kernel.py guard
+TimeoutStartSec=100
+UMask=0077
+""", TIMER: """# OneVPN managed file
+[Unit]
+Description=Guard the first OneVPN kernel boot
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=25s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
+"""}
+
+
+def managed(state):
+    checked(not CUSTOM.is_symlink() and CUSTOM.is_file(), "未找到受管的 GRUB 配置")
+    contents = CUSTOM.read_text()
+    checked(contents in (state["menu"], state["menu"] + DEFAULT),
+            "GRUB 自定义配置已被修改，停止自动操作")
+    return contents
+
+
+def verify_menu(contents):
+    with tempfile.TemporaryDirectory(dir=GRUB) as folder:
+        test = Path(folder) / "menu.cfg"
+        test.write_text(contents)
+        run("grub-script-check", str(test))
+
+
+def write_menu(contents):
+    verify_menu(contents)
+    atomic(CUSTOM, contents)
+
+
+def arm(ver, grub):
+    checked(not CUSTOM.exists() and not CUSTOM.is_symlink() and grub == text(GRUB / "grub.cfg"),
+            "引导配置已变化，取消启动")
+    checked(not grub_env().get("next_entry"), "已有单次启动项")
+    menu = entry(grub, platform.release(), ver)
+    verify_menu(menu + DEFAULT)
+    pending = dict(phase="trial", version=ver, original=platform.release(), boot=boot_id(),
+                   uid=os.environ.get("SUDO_UID", str(os.getuid())), menu=menu)
+    run("systemctl", "enable", TIMER)
+    try:
+        checked(run("systemctl", "is-enabled", TIMER) == "enabled", "启动保护定时器未启用")
+        save(pending)
+        write_menu(menu)
+        run("grub-reboot", ENTRY)
+        checked(grub_env().get("next_entry") == ENTRY, "GRUB 无法写入单次启动项")
+        os.sync()
+    except BaseException:
+        rollback(pending)
+        raise
+
+
+def rollback(state, reboot=False):
+    # Restore the distribution default BEFORE any restart. Never retry a reboot in a loop.
+    if CUSTOM.exists() or CUSTOM.is_symlink():
+        managed(state)
+        CUSTOM.unlink()
+    if grub_env().get("next_entry") == ENTRY:
+        run("grub-editenv", "-", "unset", "next_entry")
+    save(dict(state, phase="rollback"))
+    os.sync()
+    optional("systemctl", "disable", "--now", TIMER)
+    print("已恢复原系统默认启动项，保留原内核和试用镜像。", flush=True)
+    if reboot:
+        run("systemctl", "--no-block", "reboot")
+
+
+def healthy(state):
+    checked(platform.release() == state["version"] and version() == "3" and bbr.current() == "bbr",
+            "运行内核、BBRv3 或默认算法不符合预期")
+    with socket.socket() as probe:
+        algo = probe.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, 32)
+        checked(algo.rstrip(b"\0") == b"bbr", "新 TCP 连接未使用 BBR")
+    checked(ssh_ready() and run("ip", "-4", "route", "show", "default"), "SSH 或默认路由未恢复")
+    checked(optional("systemctl", "is-failed", "networking.service") != "failed", "网络服务启动失败")
+    checked(not grub_env().get("next_entry"), "GRUB 没有清除单次启动项")
+    import onevpn
+    import services as svc
+    settings, cred = onevpn.read_state()
+    checked(settings and all(svc.active(unit) for unit in (svc.WEB, svc.CORE, svc.TIMER)), "OneVPN 未就绪")
+    onevpn.check_egress(settings.get("egress", "dual"))
+    svc.health(settings, cred["token"])
+
+
+def confirm(state):
+    checked(state.get("phase") == "trial" and state["boot"] != boot_id(), "需要先启动待验证的内核")
+    healthy(state)
+    managed(state)
+    write_menu(state["menu"] + DEFAULT)
+    try:
+        save(dict(state, phase="active"))
+    except BaseException:
+        write_menu(state["menu"])
+        raise
+    os.sync()
+    optional("systemctl", "disable", "--now", TIMER)
+    print("BBRv3 已通过验证并设为长期默认。原系统内核仍可从 GRUB 选择。")
+
+
+def remote_login(uid):
+    for line in optional("loginctl", "list-sessions", "--no-legend", "--no-pager").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[1] != uid or not re.fullmatch(r"[0-9a-zA-Z_-]+", parts[0]):
+            continue
+        info = optional("loginctl", "show-session", parts[0], "-p", "Remote", "-p", "Service",
+                        "-p", "Active").splitlines()
+        if {"Remote=yes", "Service=sshd", "Active=yes"} <= set(info):
+            return True
+    return False
+
+
+def guard():
+    state = read_state()
+    if state.get("phase") != "trial" or boot_id() == state["boot"]:
+        return
+    if platform.release() != state["version"]:
+        rollback(state)
+        return
+    if float(text("/proc/uptime").split()[0]) >= WINDOW:
+        print("未在时限内验证远程访问和 OneVPN，恢复原内核。", flush=True)
+        rollback(state, reboot=True)
+    elif remote_login(state["uid"]):
+        confirm(state)
+
+
+def check_uninstall():
+    checked(read_state().get("phase") != "trial", "有待确认的内核，请先执行 onevpn kernel confirm 或 rollback")
+    if read_state().get("phase") == "active":
+        print("将保留正在使用的内核和 GRUB 设置。如需恢复原启动项，请在卸载前执行 onevpn kernel rollback。")
+
+
+def prompt(question):
+    return input(question + " [y/N] ").strip().lower() in ("y", "yes", "是")
+
+
+def install(menu):
+    checked(sys.stdin.isatty(), "更换内核需交互确认。可通过 sudo onevpn kernel install 主动安装。")
+    code, grub = preflight()
+    print("\n当前内核未确认支持 BBRv3。安装 XanMod 后需重启整台服务器。")
+    if menu:
+        print("  1  BBRv3（推荐，默认）另装内核，验证后设为长期默认")
+        print("  2  使用当前内核提供的 BBR（通常为 BBRv1），无需重启")
+        while True:
+            answer = input("输入 1 或 2，回车选择 1 > ").strip() or "1"
+            if answer == "2":
+                print("已保留系统内核及当前 TCP 设置。")
+                return
+            if answer == "1":
+                break
+    print("原内核会保留。重启会中断 SSH 和 VPN，早期启动失败可能需要服务商控制台恢复。")
+    print("首次重启后请在 10 分钟内用原管理员账号重新 SSH 登录并执行 sudo onevpn kernel confirm。")
+    print("验证通过会长期使用新内核。超时将尝试回退并重启。独立内核不随系统软件包自动升级。")
+    if not prompt("确认能使用服务商控制台，安装第三方内核并设置下次启动？"):
+        print("保留当前内核。")
+        return
+    with tempfile.TemporaryDirectory(prefix="onevpn-", dir="/var/tmp") as folder:
+        root = Path(folder)
+        ver, deb = download(root, code)
+        prepare(root, ver, deb)
+        # Do not overwrite a pending change made during the download or initrd build.
+        checked((code, grub) == preflight(), "系统配置已变化，请重新预检")
+        arm(ver, grub)
+    print("准备完成。重启后 10 分钟内登录，执行 sudo onevpn kernel confirm。")
+    if prompt("现在重启整台服务器？"):
+        run("systemctl", "--no-block", "reboot")
+    else:
+        print("请在维护时间手动重启。取消待启动任务可运行 sudo onevpn kernel rollback。")
+
+
+def command(operation, installed):
+    if operation == "status":
+        status()
+    elif operation == "plan":
+        status()
+        if version() == "3":
+            print("当前内核已提供 BBRv3，无需更换。")
+        else:
+            print(f"{preflight()[0]} 通过本机预检，安装时还会验证仓库、内核和驱动。")
+    elif operation == "rollback":
+        state = read_state()
+        checked(state.get("phase") in ("active", "trial"), "没有受管的启动项")
+        rollback(state)
+        print("当前内核不变，正常重启后恢复系统内核。")
+    elif operation == "confirm":
+        state = read_state()
+        if state.get("phase") == "active":
+            managed(state)
+            status()
+        else:
+            confirm(state)
+    elif operation == "install":
+        checked(installed, "请先安装并自检 OneVPN")
+        if version() == "3":
+            bbr.enable()
+            status()
+        else:
+            checked(read_state().get("phase") not in ("active", "trial"), "已有受管启动项，请先查看 kernel status")
+            install(False)
+
+
+def offer(policy, fresh):
+    try:
+        status()
+        if policy == "system" or not (fresh or policy == "v3") or version() == "3":
+            return
+        if policy == "auto" and bbr.current() == "bbr" and version() == "?":
+            print("无法确认已启用的 BBR 版本，保留原内核。可用 sudo onevpn kernel plan 单独预检。")
+            return
+        if read_state().get("phase") in ("active", "trial"):
+            return
+        install(policy == "auto")
+    except ERRORS as exc:
+        print(f"OneVPN 已安装。BBRv3 内核操作未完成，请查看 sudo onevpn kernel status。{exc}", file=sys.stderr)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["guard"]:
+    import fcntl
+    with (STATE.parent / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        guard()
+ONEVPN_KERNEL_END
 cat > "$src/onevpn.py" <<'ONEVPN_ONEVPN_END'
 #!/usr/bin/env python3
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
@@ -1283,13 +1902,15 @@ import tempfile
 
 import bbr
 import certs
+import kernel
 import profiles as p
 import release
 import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "onevpn.py")
+VERSION = "v2.0.0"
+MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -1298,6 +1919,8 @@ def parser():
     cli = argparse.ArgumentParser(prog="onevpn", description="管理个人 VPN 和 Mihomo 订阅")
     cmds = cli.add_subparsers(dest="action")
     deploy = cmds.add_parser("install", help="初次安装或更新，默认复用现有密钥及设置", prog="bash OneVPN.sh")
+    for target in (cli, deploy):
+        target.add_argument("--version", action="version", version="OneVPN " + VERSION)
     deploy.add_argument("--host", help="已解析的域名或公网 IPv4")
     deploy.add_argument("--email", help="可选的 Let's Encrypt 账户邮箱")
     deploy.add_argument("--accept-tos", action="store_true", help="同意 Let's Encrypt 服务条款")
@@ -1310,8 +1933,15 @@ def parser():
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
-    deploy.add_argument("--no-bbr", action="store_true",
-                        help="本次不调整系统 TCP 拥塞控制。默认在内核支持时将 CUBIC 切换为 BBR")
+    deploy.add_argument("--egress", choices=p.EGRESS, help="代理出口。dual 双栈，ipv4 仅 IPv4，ipv6 仅 IPv6")
+    tuning = deploy.add_mutually_exclusive_group()
+    tuning.add_argument("--no-bbr", action="store_true", help="本次不调整 TCP 和内核")
+    tuning.add_argument("--bbr", choices=("auto", "system", "v3"), default="auto",
+                        help="新装默认推荐 BBRv3。system 沿用系统内核，v3 主动进入预检，换核需交互确认")
+    family = cmds.add_parser("egress", help="查看或切换代理出口，不修改服务器的 SSH 和网卡")
+    family.add_argument("family", choices=p.EGRESS, nargs="?")
+    boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
+    boot.add_argument("operation", choices=("plan", "install", "confirm", "status", "rollback"))
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
     deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
@@ -1407,8 +2037,34 @@ def fixed_ports(args):
     return {item.split("=")[0] for item in args.port}
 
 
+def choose_egress(default):
+    choices = dict(enumerate(p.EGRESS, 1))
+    print("\n选择代理访问网站时使用的出口。保留 SSH、订阅与节点入口。")
+    for i, name in choices.items():
+        print(f"  {i}  {p.EGRESS[name]}" + ("（默认）" if name == default else ""))
+    while True:
+        answer = input("输入 1、2、3，回车使用默认出口 > ").strip()
+        if not answer:
+            return default
+        if answer in ("1", "2", "3"):
+            return choices[int(answer)]
+        print("请输入有效编号。")
+
+
+def check_egress(family):
+    if family == "dual":
+        return
+    version = socket.AF_INET6 if family == "ipv6" else socket.AF_INET
+    try:
+        with socket.socket(version, socket.SOCK_DGRAM) as sock:
+            sock.connect((p.resolvers(family)[0], 443))
+    except OSError as exc:
+        raise ValueError(f"服务器没有可用的 {family.upper()} 出口路由，保留现有配置。") from exc
+
+
 def check_params(args, old):
     cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
     for item in args.port:
         name, eq, port = item.partition("=")
@@ -1443,6 +2099,7 @@ def check_params(args, old):
 
 def show_ports(cfg):
     print(mode_summary(cfg["nodes"]))
+    print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
     for (net, port), name in svc.ports_for(cfg).items():
@@ -1590,6 +2247,7 @@ def firewall(ports):
 
 
 def uninstall():
+    kernel.check_uninstall()
     check_owned()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
@@ -1613,19 +2271,28 @@ def execute(args):
         if sys.platform.startswith("linux"):
             svc.preflight(cfg, previous, fixed_ports(args))
         show_ports(cfg)
-        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else "内核支持时将系统默认 CUBIC 切换为 BBR"))
+        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else
+              "使用系统内核 BBR" if args.bbr == "system" else "优先 BBRv3，换核需预检及确认，可选系统 BBR"))
         return
     previous, cred = read_state()
     op = args.action
+    if op == "kernel":
+        kernel.command(args.operation, previous is not None)
+        return
     if op == "uninstall":
         uninstall()
         return
     retired = set()
     if op == "install":
         cfg = check_params(args, previous)
+        interactive = sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
+        if args.egress is None and interactive and args.mode is None and args.only is None:
+            cfg["egress"] = choose_egress(cfg["egress"])
+        check_egress(cfg["egress"])
+        print("代理出口  " + p.EGRESS[cfg["egress"]])
         print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
         if not args.no_bbr:
-            print("自检通过后，如内核支持，将系统默认 TCP 拥塞控制从 CUBIC 切换为 BBR。")
+            print("自检后优先启用内核已有的 BBR。另装 BBRv3 内核需通过预检并单独确认。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
@@ -1650,7 +2317,17 @@ def execute(args):
     else:
         cfg = previous
 
-    if op == "url":
+    if op == "egress":
+        if args.family is None:
+            print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
+            return
+        check_egress(args.family)
+        cfg["egress"] = args.family
+        pem = live_pem()
+        files = p.render(cfg, cred, pem["certificate"], pem["key"])
+        activate(cfg, cred, files)
+        print("代理出口  " + p.EGRESS[args.family] + "。请刷新订阅或重新导入原生配置。")
+    elif op == "url":
         urls(cfg, cred)
     elif op == "ports":
         show_ports(cfg)
@@ -1658,7 +2335,8 @@ def execute(args):
         if op == "restart":
             svc.ctl("restart", WEB, CORE)
         print(f"{cfg['host']}  ·  {mode_summary(cfg['nodes'])}")
-        print(f"系统默认 TCP 拥塞控制  {bbr.current()}")
+        print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
+        kernel.status()
         print(svc.port_summary(cfg))
         for unit in (CORE, WEB, TIMER):
             print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
@@ -1711,6 +2389,8 @@ def execute(args):
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":
             urls(cfg, cred, brief=op == "install")
+        if op == "install" and not args.no_bbr:
+            kernel.offer(args.bbr, previous is None and interactive)
 
 
 def main():
@@ -1718,7 +2398,7 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if args.action == "install" and args.plan:
+    if (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status")):
         execute(args)
         return
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():

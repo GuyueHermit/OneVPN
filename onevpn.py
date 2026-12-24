@@ -15,13 +15,15 @@ import tempfile
 
 import bbr
 import certs
+import kernel
 import profiles as p
 import release
 import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "onevpn.py")
+VERSION = "v2.0.0"
+MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -30,6 +32,8 @@ def parser():
     cli = argparse.ArgumentParser(prog="onevpn", description="管理个人 VPN 和 Mihomo 订阅")
     cmds = cli.add_subparsers(dest="action")
     deploy = cmds.add_parser("install", help="初次安装或更新，默认复用现有密钥及设置", prog="bash OneVPN.sh")
+    for target in (cli, deploy):
+        target.add_argument("--version", action="version", version="OneVPN " + VERSION)
     deploy.add_argument("--host", help="已解析的域名或公网 IPv4")
     deploy.add_argument("--email", help="可选的 Let's Encrypt 账户邮箱")
     deploy.add_argument("--accept-tos", action="store_true", help="同意 Let's Encrypt 服务条款")
@@ -42,8 +46,15 @@ def parser():
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="可选，固定指定端口，如 --port web=7443。省略时自动避开占用")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
-    deploy.add_argument("--no-bbr", action="store_true",
-                        help="本次不调整系统 TCP 拥塞控制。默认在内核支持时将 CUBIC 切换为 BBR")
+    deploy.add_argument("--egress", choices=p.EGRESS, help="代理出口。dual 双栈，ipv4 仅 IPv4，ipv6 仅 IPv6")
+    tuning = deploy.add_mutually_exclusive_group()
+    tuning.add_argument("--no-bbr", action="store_true", help="本次不调整 TCP 和内核")
+    tuning.add_argument("--bbr", choices=("auto", "system", "v3"), default="auto",
+                        help="新装默认推荐 BBRv3。system 沿用系统内核，v3 主动进入预检，换核需交互确认")
+    family = cmds.add_parser("egress", help="查看或切换代理出口，不修改服务器的 SSH 和网卡")
+    family.add_argument("family", choices=p.EGRESS, nargs="?")
+    boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
+    boot.add_argument("operation", choices=("plan", "install", "confirm", "status", "rollback"))
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
     deploy.add_argument("--plan", action="store_true", help="只列出所需端口，不安装")
     for cmd, hint in (("url", "显示私密订阅地址"), ("ports", "查看所需入站端口"),
@@ -139,8 +150,34 @@ def fixed_ports(args):
     return {item.split("=")[0] for item in args.port}
 
 
+def choose_egress(default):
+    choices = dict(enumerate(p.EGRESS, 1))
+    print("\n选择代理访问网站时使用的出口。保留 SSH、订阅与节点入口。")
+    for i, name in choices.items():
+        print(f"  {i}  {p.EGRESS[name]}" + ("（默认）" if name == default else ""))
+    while True:
+        answer = input("输入 1、2、3，回车使用默认出口 > ").strip()
+        if not answer:
+            return default
+        if answer in ("1", "2", "3"):
+            return choices[int(answer)]
+        print("请输入有效编号。")
+
+
+def check_egress(family):
+    if family == "dual":
+        return
+    version = socket.AF_INET6 if family == "ipv6" else socket.AF_INET
+    try:
+        with socket.socket(version, socket.SOCK_DGRAM) as sock:
+            sock.connect((p.resolvers(family)[0], 443))
+    except OSError as exc:
+        raise ValueError(f"服务器没有可用的 {family.upper()} 出口路由，保留现有配置。") from exc
+
+
 def check_params(args, old):
     cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
     for item in args.port:
         name, eq, port = item.partition("=")
@@ -175,6 +212,7 @@ def check_params(args, old):
 
 def show_ports(cfg):
     print(mode_summary(cfg["nodes"]))
+    print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
     for (net, port), name in svc.ports_for(cfg).items():
@@ -322,6 +360,7 @@ def firewall(ports):
 
 
 def uninstall():
+    kernel.check_uninstall()
     check_owned()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
@@ -345,19 +384,28 @@ def execute(args):
         if sys.platform.startswith("linux"):
             svc.preflight(cfg, previous, fixed_ports(args))
         show_ports(cfg)
-        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else "内核支持时将系统默认 CUBIC 切换为 BBR"))
+        print("TCP 拥塞控制  " + ("保留系统设置" if args.no_bbr else
+              "使用系统内核 BBR" if args.bbr == "system" else "优先 BBRv3，换核需预检及确认，可选系统 BBR"))
         return
     previous, cred = read_state()
     op = args.action
+    if op == "kernel":
+        kernel.command(args.operation, previous is not None)
+        return
     if op == "uninstall":
         uninstall()
         return
     retired = set()
     if op == "install":
         cfg = check_params(args, previous)
+        interactive = sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
+        if args.egress is None and interactive and args.mode is None and args.only is None:
+            cfg["egress"] = choose_egress(cfg["egress"])
+        check_egress(cfg["egress"])
+        print("代理出口  " + p.EGRESS[cfg["egress"]])
         print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  自动优选线路")
         if not args.no_bbr:
-            print("自检通过后，如内核支持，将系统默认 TCP 拥塞控制从 CUBIC 切换为 BBR。")
+            print("自检后优先启用内核已有的 BBR。另装 BBRv3 内核需通过预检并单独确认。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
@@ -382,7 +430,17 @@ def execute(args):
     else:
         cfg = previous
 
-    if op == "url":
+    if op == "egress":
+        if args.family is None:
+            print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
+            return
+        check_egress(args.family)
+        cfg["egress"] = args.family
+        pem = live_pem()
+        files = p.render(cfg, cred, pem["certificate"], pem["key"])
+        activate(cfg, cred, files)
+        print("代理出口  " + p.EGRESS[args.family] + "。请刷新订阅或重新导入原生配置。")
+    elif op == "url":
         urls(cfg, cred)
     elif op == "ports":
         show_ports(cfg)
@@ -390,7 +448,8 @@ def execute(args):
         if op == "restart":
             svc.ctl("restart", WEB, CORE)
         print(f"{cfg['host']}  ·  {mode_summary(cfg['nodes'])}")
-        print(f"系统默认 TCP 拥塞控制  {bbr.current()}")
+        print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
+        kernel.status()
         print(svc.port_summary(cfg))
         for unit in (CORE, WEB, TIMER):
             print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
@@ -443,6 +502,8 @@ def execute(args):
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":
             urls(cfg, cred, brief=op == "install")
+        if op == "install" and not args.no_bbr:
+            kernel.offer(args.bbr, previous is None and interactive)
 
 
 def main():
@@ -450,7 +511,7 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if args.action == "install" and args.plan:
+    if (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status")):
         execute(args)
         return
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():

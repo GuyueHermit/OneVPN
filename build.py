@@ -6,7 +6,7 @@ import sys
 def bundle():
     root = Path(__file__).resolve().parent
     script = (root / "bootstrap.sh").read_text(encoding="utf-8")
-    files = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "onevpn.py")
+    files = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py", "onevpn.py")
     lines = ['src=$(mktemp -d /tmp/onevpn.XXXXXXXX)',
              "trap 'rm -f -- " + " ".join('"$src/' + f + '"' for f in files) + '; rmdir -- "$src"\' EXIT']
     for name in files:

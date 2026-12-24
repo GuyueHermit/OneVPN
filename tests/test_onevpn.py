@@ -164,6 +164,61 @@ class Tests(unittest.TestCase):
         self.cred["wg_server"]["private"] = "wg-host-private"
         self.files = profiles.render(self.cfg, self.cred, "test-crt", "test-host-key")
 
+    def test_egress_upgrade_and_menus(self):
+        self.assertEqual(config()["egress"], "dual")
+        args = onevpn.parser().parse_args(["install", "--accept-tos"])
+        old = config("--egress", "ipv4")
+        self.assertEqual(onevpn.check_params(args, old)["egress"], "ipv4")
+        del old["egress"]
+        self.assertEqual(onevpn.check_params(args, old)["egress"], "dual")
+        for key, expected in (("", "dual"), ("1", "dual"), ("2", "ipv4"), ("3", "ipv6")):
+            with patch("builtins.input", side_effect=["invalid", key]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(onevpn.choose_egress("dual"), expected)
+
+    def test_single_stack_resolvers_and_literal_addresses(self):
+        for family in ("dual", "ipv4", "ipv6"):
+            cfg = dict(self.cfg, egress=family)
+            files = profiles.render(cfg, self.cred, "crt", "key")
+            server = json.loads(files["server.json"])
+            rules = server["route"]["rules"]
+            strategy = "prefer_ipv4" if family == "dual" else family + "_only"
+            self.assertEqual(rules[0]["strategy"], strategy)
+            if family != "dual":
+                self.assertEqual(server["dns"]["strategy"], strategy)
+                self.assertEqual(rules[-1]["action"], "reject")
+                self.assertIn("::/0" if family == "ipv4" else "0.0.0.0/0", rules[-1]["ip_cidr"])
+            upstream = profiles.PROXY_DNS6 if family == "ipv6" else profiles.PROXY_DNS
+            self.assertEqual([x["server"] for x in server["dns"]["servers"]], upstream)
+            for name in ("clash.yaml", "shadowrocket.yaml", "compat.yaml"):
+                data = yaml.safe_load(files[name])
+                self.assertEqual(data["dns"]["ipv6"], family != "ipv4")
+                self.assertIn(profiles.doh(upstream[0]) + "#OneVPN", data["dns"]["nameserver"])
+            self.assertEqual("block-ipv6" in files["client.ovpn"], family == "ipv4")
+            self.assertIn(upstream[0], files["wg.conf"])
+            self.assertIn(profiles.doh(upstream[0]), files["shadowrocket.conf"])
+            self.assertEqual(len(server["inbounds"] + server["endpoints"]), len(profiles.NODES))
+
+    def test_egress_change_preserves_identity(self):
+        with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch.object(onevpn, "live_pem", return_value={"certificate": "crt", "key": "key"}), \
+             patch.object(onevpn, "activate") as activate, patch.object(onevpn, "check_egress") as check, \
+             contextlib.redirect_stdout(io.StringIO()):
+            onevpn.execute(onevpn.parser().parse_args(["egress", "ipv4"]))
+            check.assert_called_once_with("ipv4")
+            settings, cred, files = activate.call_args.args
+            self.assertEqual(settings["egress"], "ipv4")
+            self.assertIs(cred, self.cred)
+            self.assertEqual(files["proxies.yaml"].count("server:"), self.files["proxies.yaml"].count("server:"))
+            self.assertNotIn("install", activate.call_args.kwargs)
+
+    def test_unavailable_family_refused_before_change(self):
+        with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch.object(onevpn, "activate") as activate, patch("socket.socket", side_effect=OSError):
+            with self.assertRaisesRegex(ValueError, "出口路由"):
+                onevpn.execute(onevpn.parser().parse_args(["egress", "ipv6"]))
+            self.assertEqual(self.cfg["egress"], "dual")
+            activate.assert_not_called()
+
     def test_invalid_host(self):
         for bad in ["https://x.org", "x:999", "x.org/foo", "x.org\nwww.org", "-x.org",
                     "10.0.0.1", "169.254.169.254", "999.0.0.1", "::1", "x$(id).org"]:
@@ -735,6 +790,10 @@ class Tests(unittest.TestCase):
         launcher = (onevpn.SOURCE / "install.sh").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest(), launcher)
         self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
+        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", launcher)
+        readme = (onevpn.SOURCE / "README.md").read_text(encoding="utf-8")
+        self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", readme)
+        self.assertIn("/tag/" + onevpn.VERSION, readme)
 
     def test_secrets_separation(self):
         for name, body in self.files.items():

@@ -13,11 +13,12 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 1. **选择模式。** 新装或升级时，在模式菜单直接回车都使用精简模式。要保留服务器上现有的协议，请输入 `4`。
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
-4. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
+4. **选择代理出口。** 回车启用 IPv4 + IPv6。输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。升级时默认保留原选择。
+5. **导入订阅。** 在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，默认已选「自动优选」。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
 
-入口脚本优先从 [v1.6.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v1.6.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.0.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.0.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
-**系统 TCP 拥塞控制**　安装和升级通过自检后，脚本默认尝试将服务器的 CUBIC 切换为内核自带的 BBR。此项影响整台服务器的新 TCP 连接。要保留原设置，可在上面命令末尾将 `bash` 换成 `bash -s -- --no-bbr`。
+**默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
 **旧版升级**时在原服务器再运行一次上面的命令，然后在客户端刷新现有订阅。切换到新版精简模式后，请按安装器的提示为 Snell v6 放行端口（默认 TCP 13443）。既有凭据和仍可用的端口会保留。应用新配置时服务会短暂重启。如果订阅端口变化，脚本会提醒你重新导入新地址。
 
@@ -142,11 +143,11 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v1.6.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v1.6.0/OneVPN.sh -o OneVPN.sh
-echo '89bd61c59cd830a2b336e5ade9e6e23a29708ff31379976cbff7379561cb43a0  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.0/OneVPN.sh -o OneVPN.sh
+echo '71db97959ee0faa2159576296d78045e442f0e955412e9f3a91c4c1ae0a19690  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -200,14 +201,46 @@ sudo bash OneVPN.sh --cache /opt/packages
 
 本地包与在线下载均按 `release.py` 中的 SHA-256 校验。缺少系统依赖时仍需访问 APT。自动申请证书也需要公网验证。源代码目录中的 `sudo bash install.sh` 与单文件安装命令等效。
 
-## TCP 拥塞控制
+## 代理出口
 
-精简、完整和自定义模式共用相同策略。仅当当前算法为 `cubic` 时，安装器才会检查内核是否提供 `bbr`，必要时尝试加载 `tcp_bbr` 模块。已使用 BBR 或其他算法时保留现状。内核不支持、权限不足或发现同名非受管文件时会提示并继续完成安装。脚本不更换内核、不重启系统、不改变队列规则。BBR 版本由系统内核决定。Hysteria 2 的 QUIC 传输不使用此 TCP 参数。
+| 安装菜单 | 安装参数 | 生效范围 |
+| --- | --- | --- |
+| `1` 新装默认 | `--egress dual` | 允许 IPv4 和 IPv6，服务端解析优先使用 IPv4 |
+| `2` 禁用 IPv6 出口 | `--egress ipv4` | 代理只用 IPv4 访问网站，仅支持 IPv6 的目标不可达 |
+| `3` 禁用 IPv4 出口 | `--egress ipv6` | 代理只用 IPv6 访问网站，仅支持 IPv4 的目标不可达 |
+
+服务器同时控制域名解析、上游 DNS 地址和实际目标 IP。地址族限制也适用于直接访问 IP 和隧道流量。脚本不修改主机网卡、SSH、节点或订阅入口。客户端本地直连流量仍由本地网络与分流规则处理。出口地址的地区分类取决于目标网站。
 
 ```bash
-sudo bash OneVPN.sh --no-bbr    # 仅本次跳过调整，已生效的 BBR 会保留
-sudo onevpn status              # 查看系统默认算法
+sudo onevpn egress         # 查看当前选择
+sudo onevpn egress ipv4    # 仅 IPv4
+sudo onevpn egress ipv6    # 仅 IPv6
+sudo onevpn egress dual    # 恢复双栈
 ```
+
+切换单栈前会检查所选地址族的出口路由，无法保证远端网站或 DNS 服务可达。切换会短暂重启服务，自检失败时恢复原配置。链接与凭据保持不变，请刷新客户端订阅或重新导入原生配置。使用 `--mode`、`--only` 或其他非交互安装参数时，可直接加 `--egress` 指定出口。
+
+## TCP 拥塞控制
+
+**启用策略。** 所有模式共用同一策略。自检后在当前算法为 CUBIC 时尝试加载并启用 BBR，保留自定义算法和队列规则。此设置影响整台服务器新建的 TCP 连接，Hysteria 2 的 QUIC 不使用此 TCP 参数。单独看到 `bbr` 无法确定版本。版本证据不足时显示「版本未确认」，不自动更换内核。
+
+- 已有 BBRv3 时直接使用。普通升级、无人值守安装保留当前内核。可用 `--bbr system` 选择系统内核，`--no-bbr` 跳过所有 TCP 和内核调整。显式指定 `--bbr v3` 会在有终端时进入换核预检与确认。
+- 换核限于 Debian 12/13、Ubuntu 24.04/26.04 上符合条件的 AMD64 KVM/QEMU 主机。要求 x86-64-v2 指令集、BIOS、标准 GRUB、普通 ext4 virtio 根盘、virtio 网卡、可用 IPv4 默认路由及至少 3 GiB 空间。遇到 UEFI、DKMS、特殊磁盘布局、已占用的 custom.cfg、待处理的启动任务或网卡冲突时保留原内核。无法使用 BBR 时保留现有算法，已安装的 VPN 可继续运行。
+- 安装器核对 [XanMod](https://xanmod.org/) 公钥、仓库签名、索引时效、软件包摘要、内核 BBR 版本及启动驱动。优先匹配该发行版提供的稳定 x64v2 镜像。x64v2 是 CPU 要求。独立镜像放在 `/boot/onevpn/`，保留发行版内核和原 GRUB 配置。
+
+**首次启动。** 重启会断开 SSH 和 VPN。请事先确认可以使用服务商控制台。安装器通过 [GRUB 单次启动](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html) 试运行新内核。重启后请在 **10 分钟内** 用原管理员账号重新 SSH 登录，执行 `sudo onevpn kernel confirm`。定时器也会尝试识别该账号的远程登录。通过内核版本、新 TCP 套接字、路由、SSH、服务、端口与 HTTPS 订阅验证后，才将该内核设为以后每次正常启动的默认项。
+
+**恢复。** 超时未通过验证时，启动保护服务会恢复原启动项并尝试重启一次。若已回到原内核，只清理试用设置。若机器在 GRUB、加载内核、挂载根盘等阶段卡住，系统内的定时器无法运行。请从服务商控制台重启或在 GRUB 选择发行版原内核。手工更改过的自定义菜单不会被自动覆盖。
+
+```bash
+sudo onevpn kernel status     # 当前算法、可识别的版本及启动状态
+sudo onevpn kernel plan       # 查看本机是否满足换核条件
+sudo onevpn kernel install    # 已安装用户主动申请换核
+sudo onevpn kernel confirm    # 首次启动后从 SSH 确认
+sudo onevpn kernel rollback   # 撤销试启动或长期默认项，下次正常重启回系统内核
+```
+
+**后续维护。** 独立镜像不随 APT 更新。请定期检查上游安全公告。更新时先确认系统内核可用，执行 `kernel rollback` 并重启，再运行 `sudo onevpn kernel install` 安装上游最新兼容版并重新验证。回退和卸载都会保留独立镜像及模块。希望卸载后使用系统内核时，请先完成回退与重启。
 
 OneVPN 通过 `/etc/modules-load.d/onevpn-bbr.conf` 和 `/etc/sysctl.d/99-onevpn-bbr.conf` 持久化自身的切换。卸载时只清理内容仍与安装器一致的受管文件。若受管 sysctl 文件仍在且当前算法仍是 BBR，卸载会恢复 CUBIC。原先已启用的 BBR 不由安装器接管。预览、证书续期和凭据轮换均不调整拥塞控制。
 
@@ -226,7 +259,7 @@ OneVPN 通过 `/etc/modules-load.d/onevpn-bbr.conf` 和 `/etc/sysctl.d/99-onevpn
 | `sudo onevpn uninstall` | 停止服务并移除程序，保留密钥、证书、配置和防火墙规则 |
 
 - **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 所有订阅共用同一个访问令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
-- 启用对应协议后，原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。每种协议只有一个客户端身份，同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，按 IPv4 隧道配置并请求阻止 IPv6。
+- 启用对应协议后，原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。每种协议只有一个客户端身份，同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，仅 IPv4 出口模式下请求阻止 IPv6。
 - 所有敏感文件位于 `/var/lib/onevpn`，仅 root 可读。请加密备份整个目录，包含 `current` 符号链接及其目标。不要公开 `state.json`、订阅、终端截图或原始日志。
 - **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
 - **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网验证端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。

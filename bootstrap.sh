@@ -6,7 +6,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 preview=0
 for opt in "$@"; do
-    case "$opt" in --plan|--help|-h) preview=1 ;; esac
+    case "$opt" in --version|--plan|--help|-h) preview=1 ;; esac
 done
 if (( ! preview )); then
     if (( EUID != 0 )); then

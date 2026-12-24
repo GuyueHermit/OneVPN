@@ -4,13 +4,13 @@ set -euo pipefail
 umask 077
 
 onevpn_start() {
-    local wanted='89bd61c59cd830a2b336e5ade9e6e23a29708ff31379976cbff7379561cb43a0'
-    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v1.6.0/OneVPN.sh'
+    local wanted='71db97959ee0faa2159576296d78045e442f0e955412e9f3a91c4c1ae0a19690'
+    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.0.0/OneVPN.sh'
     local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/OneVPN.sh'
     local file='' script_dir='' option preview=0
     local -a run=(bash)
     for option in "$@"; do
-        case "$option" in --plan|--help|-h) preview=1 ;; esac
+        case "$option" in --version|--plan|--help|-h) preview=1 ;; esac
     done
     if (( EUID != 0 && ! preview )); then
         if ! command -v sudo >/dev/null; then

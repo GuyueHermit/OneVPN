@@ -35,6 +35,22 @@ FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
 DNS = ["1.1.1.1", "9.9.9.9"]
 PROXY_DNS = ["1.1.1.1", "8.8.8.8"]
+PROXY_DNS6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
+EGRESS = {"dual": "IPv4 + IPv6", "ipv4": "仅 IPv4（禁用 IPv6 出口）",
+          "ipv6": "仅 IPv6（禁用 IPv4 出口）"}
+
+
+def resolvers(family):
+    if family not in EGRESS:
+        raise ValueError("未知的出口地址族")
+    return PROXY_DNS6 if family == "ipv6" else PROXY_DNS
+
+
+def doh(ip):
+    authority = f"[{ip}]" if ":" in ip else ip
+    return f"https://{authority}/dns-query"
+
+
 CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
 LAN_SUFFIXES = ("localhost", "lan", "local", "home.arpa")
 LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -186,6 +202,8 @@ def server_and_clients(settings, cred, cert, key):
     """Build the listener and corresponding Mihomo entry in the same branch."""
     bindings(settings)
     host, ports = settings["host"], settings["ports"]
+    family = settings.get("egress", "dual")
+    upstream = resolvers(family)
     pw, ids = cred["pw"], cred["uuid"]
     tls = {"enabled": True, "certificate": cert.splitlines(), "key": key.splitlines()}
     verify = {"sni": host, "skip-cert-verify": False}
@@ -248,7 +266,7 @@ def server_and_clients(settings, cred, cert, key):
             client.update(type="wireguard", ip=WG_V4, ipv6=WG_V6, mtu=1380,
                           **{"private-key": cred["wg_client"]["private"],
                              "public-key": cred["wg_server"]["public"], "pre-shared-key": cred["wg_psk"],
-                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": PROXY_DNS})
+                             "allowed-ips": ["0.0.0.0/0", "::/0"], "remote-dns-resolve": True, "dns": upstream})
         elif name == "ovpn":
             vpn = cred["ovpn"]
             server.update(type="openvpn-server", network="udp", system=False,
@@ -259,27 +277,36 @@ def server_and_clients(settings, cred, cert, key):
                                "verify_client_certificate": "require", "client_name": "onevpn-client",
                                "control_wrap": {"type": "tls_crypt", "key": vpn["wrap"].splitlines()}},
                           push={"ping_interval": "10s", "ping_restart": "60s"})
+            if family != "ipv4":
+                server["address"].append("fd33:73::1/64")
             client.update(type="openvpn", proto="udp", ca=vpn["ca.crt"], cert=vpn["client.crt"],
                           key=vpn["client.key"], auth="SHA256", **{"tls-crypt": vpn["wrap"],
-                          "remote-dns-resolve": True, "dns": PROXY_DNS})
+                          "remote-dns-resolve": True, "dns": upstream})
         else:
             raise ValueError("未知协议 " + name)
         (endpoints if name in ("wg", "ovpn") else incoming).append(server)
         proxies[name] = client
 
     # Resolve first, so that a DNS name pointing at a private address is also filtered.
-    rules = [{"action": "resolve", "strategy": "prefer_ipv4"},
+    strategy = "prefer_ipv4" if family == "dual" else family + "_only"
+    rules = [{"action": "resolve", "strategy": strategy},
              {"ip_is_private": True, "action": "reject"},
              {"ip_cidr": ["0.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4",
                           "240.0.0.0/4", "::/128", "::1/128", "fe80::/10", "ff00::/8",
                           "fc00::/7", "168.63.129.16/32"], "action": "reject"},
              {"port": [25], "action": "reject"}]
+    # Resolution alone cannot filter literal destinations or tunneled IP packets.
+    if family != "dual":
+        blocked = ["::/0"] if family == "ipv4" else ["0.0.0.0/0", "::ffff:0:0/96"]
+        rules.append({"ip_cidr": blocked, "action": "reject"})
     # Some transports pass the destination hostname on to the server.
     dns = {"servers": [{"type": "https", "tag": tag, "server": ip}
-                       for tag, ip in zip(("cloudflare", "google"), PROXY_DNS)],
+                       for tag, ip in zip(("cloudflare", "google"), upstream)],
            "rules": [{"action": "evaluate", "server": "cloudflare", "timeout": "2s"},
                      {"match_response": True, "response_rcode": "NOERROR", "action": "respond"}],
            "final": "google"}
+    if family != "dual":
+        dns["strategy"] = strategy
     config = {"log": {"level": "warn", "timestamp": True}, "dns": dns,
               "inbounds": incoming, "endpoints": endpoints,
               "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -303,9 +330,9 @@ def cn_ruleset(name, source, behavior):
             "interval": 86400, "proxy": "OneVPN"}
 
 
-def split_dns(inline=True):
+def split_dns(inline=True, family="dual"):
     local = ["+." + domain for domain in LAN_SUFFIXES]
-    overseas = [f"https://{ip}/dns-query#OneVPN" for ip in PROXY_DNS]
+    overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
     for name, domains in STEAM_DOMAINS.items():
         servers = CN_DOH if name == STEAM_DL else overseas
@@ -315,7 +342,7 @@ def split_dns(inline=True):
             policy.update(dict.fromkeys(domains, servers))
     policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
-    return {"enable": True, "ipv6": True, "enhanced-mode": "fake-ip",
+    return {"enable": True, "ipv6": family != "ipv4", "enhanced-mode": "fake-ip",
             "fake-ip-filter": local,
             "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
             "proxy-server-nameserver": CN_DOH,
@@ -349,7 +376,7 @@ def split_rules():
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
-def base_profile(nodes, *, inline):
+def base_profile(nodes, *, inline, family="dual"):
     names = [p["name"] for p in nodes]
     # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
     candidates = [p["name"] for p in nodes if p.get("udp")] or names
@@ -359,11 +386,12 @@ def base_profile(nodes, *, inline):
                "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
                "max-failed-times": 2}]
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline)}
+            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline, family=family),
+            "ipv6": family != "ipv4"}
 
 
-def profile(nodes):
-    cfg = base_profile(nodes, inline=True)
+def profile(nodes, family="dual"):
+    cfg = base_profile(nodes, inline=True, family=family)
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
@@ -409,7 +437,7 @@ def shadowrocket_link(name, node, prefix):
     return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
 
 
-def shadowrocket_profile(proxies, prefix):
+def shadowrocket_profile(proxies, prefix, family="dual"):
     """A single Clash YAML document for Shadowrocket's configuration importer."""
     nodes = []
     for name, original in proxies.items():
@@ -426,7 +454,7 @@ def shadowrocket_profile(proxies, prefix):
         nodes.append(node)
     if not nodes:
         return None
-    cfg = base_profile(nodes, inline=False)
+    cfg = base_profile(nodes, inline=False, family=family)
     # Target the speed test group directly. A previous manual selection in a
     # different profile should not change the default for this configuration.
     auto = cfg["proxy-groups"][1]
@@ -441,11 +469,11 @@ def shadowrocket_profile(proxies, prefix):
     return cfg
 
 
-def shadowrocket_docs(proxies):
+def shadowrocket_docs(proxies, family="dual"):
     # Restrict the optional group to this installation, even with other subscriptions present.
     first = next(iter(proxies.values()))
     prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
-    cfg = shadowrocket_profile(proxies, prefix)
+    cfg = shadowrocket_profile(proxies, prefix, family)
     if cfg is None:
         return {}
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
@@ -456,7 +484,7 @@ def shadowrocket_docs(proxies):
     subscription = base64.b64encode("\n".join(links).encode()).decode()
     config = [
         "[General]",
-        "dns-server = https://1.1.1.1/dns-query#proxy,https://8.8.8.8/dns-query#proxy",
+        "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
         "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
@@ -468,23 +496,25 @@ def shadowrocket_docs(proxies):
     return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
 
 
-def subscriptions(proxies):
+def subscriptions(proxies, family="dual"):
     nodes = list(proxies.values())
-    docs = {"clash.yaml": yaml_text(profile(nodes)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
-        docs["compat.yaml"] = yaml_text(profile(small))
-    docs.update(shadowrocket_docs(proxies))
+        docs["compat.yaml"] = yaml_text(profile(small, family))
+    docs.update(shadowrocket_docs(proxies, family))
     return docs
 
 
 def native_files(settings, cred):
     host, ports = settings["host"], settings["ports"]
     result = {}
+    family = settings.get("egress", "dual")
+    dns = PROXY_DNS6 if family == "ipv6" else DNS
     if "wg" in settings["nodes"]:
         result["wg.conf"] = (
             f"[Interface]\nPrivateKey = {cred['wg_client']['private']}\n"
-            f"Address = {WG_V4}/32, {WG_V6}/128\nDNS = {', '.join(DNS)}\nMTU = 1380\n\n"
+            f"Address = {WG_V4}/32, {WG_V6}/128\nDNS = {', '.join(dns)}\nMTU = 1380\n\n"
             f"[Peer]\nPublicKey = {cred['wg_server']['public']}\nPresharedKey = {cred['wg_psk']}\n"
             f"AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {host}:{ports['wg']}\nPersistentKeepalive = 25\n")
     if "ovpn" in settings["nodes"]:
@@ -492,9 +522,9 @@ def native_files(settings, cred):
         ovpn = ("client\ndev tun\nproto udp\n" + f"remote {host} {ports['ovpn']}\n" +
                 "resolv-retry infinite\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\n"
                 "verify-x509-name onevpn-server name\ntls-version-min 1.2\nauth SHA256\n"
-                "data-ciphers AES-256-GCM:AES-128-GCM\nifconfig-ipv6 fd33:73::2/64 fd33:73::1\n"
-                "redirect-gateway def1 ipv6\nblock-ipv6\n"
-                + "".join("dhcp-option DNS " + ip + "\n" for ip in DNS))
+                "data-ciphers AES-256-GCM:AES-128-GCM\nredirect-gateway def1 ipv6\n"
+                + ("ifconfig-ipv6 fd33:73::2/64 fd33:73::1\nblock-ipv6\n" if family == "ipv4" else "")
+                + "".join("dhcp-option " + ("DNS6 " if ":" in ip else "DNS ") + ip + "\n" for ip in dns))
         for tag, filename in (("ca", "ca.crt"), ("cert", "client.crt"),
                               ("key", "client.key"), ("tls-crypt", "wrap")):
             ovpn += f"<{tag}>\n{vpn[filename]}</{tag}>\n"
@@ -577,7 +607,7 @@ def web_config(settings, token, cert, key, docs):
 
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
-    docs = subscriptions(proxies)
+    docs = subscriptions(proxies, settings.get("egress", "dual"))
     web = web_config(settings, cred["token"], cert, key, docs)
     return {"server.json": json.dumps(config, indent=2), "web.json": json.dumps(web, indent=2),
             **docs, **native_files(settings, cred)}
