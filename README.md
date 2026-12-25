@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 默认按规则分流，局域网、国内网站和 Steam 游戏下载一般直连，境外网站和 Steam 商店通过 VPS 访问。支持自动检查证书续期。
 
-入口脚本优先从 [v2.2.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.2.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.3.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.3.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](TESTING.md#v221-验收)。
 
@@ -140,12 +140,6 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ### 浏览器导入
 
-**v2.3.0-beta.2 本地测试版，尚未发布。** 远程安装保持 v2.2.1。测试目录中的 `bash install.sh --version` 使用同目录测试包，并单独核验摘要。
-
-```text
-32039134290abdb07e66276f4327bfe7a8726a5b916503d241e0ea40b837e87e  OneVPN.sh
-```
-
 在 Windows 浏览器中打开主链接，点击「导入 Clash Verge」并允许打开应用。浏览器使用 [Clash Verge Rev 的 URL Scheme](https://www.clashverge.dev/guide/url_schemes.html)。如果系统没有注册该协议或其他应用接管了它，请直接复制地址栏链接，在 Clash Verge 的「订阅」中手动导入。
 
 在安卓浏览器中打开主链接，推荐「导入 FlClash」，也可以选择「Clash Meta for Android」。多个应用注册相同协议时，请在系统弹窗中选择目标应用。浏览器拦截唤起时可手动粘贴原链接。
@@ -199,11 +193,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.2.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.3.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.2.1/OneVPN.sh -o OneVPN.sh
-echo 'c86e830d986768759830c776dfad9bf44064b7d18952a60e7afd32ab5f2e884a  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.3.0/OneVPN.sh -o OneVPN.sh
+echo 'b7511fbb0282b8a457405ad72b5236ff0a916d20278eff92904ea3f75688faa3  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

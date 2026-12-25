@@ -1,5 +1,12 @@
 # OneVPN 测试说明
 
+## v2.3.0 验收
+
+- 通过 `python3 -B -m unittest discover -s tests` 检查 186 项。Windows 跳过一项 POSIX SIGKILL 测试。
+- `python3 tests/smoke.py --recommended --uris`、`python3 tests/smoke.py --shadowrocket` 及 `python3 tests/device_health.py` 使用本地服务校验 HTTPS 路由、个人链接、下载响应、复制脚本完整性和导入地址。运行环境变量见下文。
+- `python3 tests/routing.py` 与 `python3 tests/routing.py --shadowrocket` 验证远程规则不可用时的国内直连、DNS 选择及相似域名的边界。
+- 浏览器和客户端注册协议属于不同环节。真实导入仍受系统权限及应用版本影响。多目标测速只在显式请求时访问公网，自动化单测使用模拟响应。
+
 ## v2.2.1 验收
 
 本次从 v2.2.0 升级。保留原 158 项单元测试，新增 24 项，检查端口历史迁移、跳跃范围冲突、服务凭据容量、防火墙状态、预检结果和轮换失败提示。三个原本依赖真实路由的测试改用明确的双栈输入。出口检测及策略矩阵仍独立执行。

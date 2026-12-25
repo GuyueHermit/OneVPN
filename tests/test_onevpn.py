@@ -914,16 +914,10 @@ class Tests(unittest.TestCase):
         launcher = (onevpn.SOURCE / "install.sh").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest(), launcher)
         self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
-        remote = onevpn.VERSION
-        if "-beta." in remote:
-            remote = "v2.2.1"
-            self.assertIn("wanted='c86e830d986768759830c776dfad9bf44064b7d18952a60e7afd32ab5f2e884a'", launcher)
-            self.assertNotIn("/download/" + onevpn.VERSION, launcher)
-            self.assertIn("wanted='" + hashlib.sha256(code).hexdigest() + "'", launcher)
-        self.assertIn("/download/" + remote + "/OneVPN.sh", launcher)
+        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", launcher)
         readme = (onevpn.SOURCE / "README.md").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", readme)
-        self.assertIn("/tag/" + remote, readme)
+        self.assertIn("/tag/" + onevpn.VERSION, readme)
         self.assertIn(onevpn.VERSION, readme)
 
     def test_secrets_separation(self):
