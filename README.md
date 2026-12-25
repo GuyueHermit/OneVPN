@@ -140,6 +140,16 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ### 浏览器导入
 
+**v2.4.0-beta.1 测试版** 仅在测试分支提供，公开安装入口仍使用 v2.3.0。同目录安装包摘要如下。
+
+```text
+6bca7baa2a4acb3a84f8f6dcac67294543abdf55d9fcb5a966d6d89cbf2df3cd  OneVPN.sh
+```
+
+用浏览器打开原主链接，选择 Windows x64 的 Clash Verge Rev 或 Android ARM64 的 FlClash 下载按钮。iOS 使用 App Store。安装后回到本页点导入。仅在请求下载时由 VPS 访问 GitHub，用户无需直接连接 GitHub。每个平台复用五分钟内的成功检查，失败后等待 30 秒再重试。若无法更新会提供已校验的缓存版本，请看文件名确认版本。
+
+安装包来自 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases) 和 [FlClash](https://github.com/concord-net/FlClash/releases)，原样提供，源码及 GPLv3 许可见对应版本。服务核对 GitHub 发布的 SHA-256、文件长度和格式标识，未独立验证厂商签名。请核对系统安装提示。缓存占用 VPS 磁盘和流量，替换时需留出新版空间，卸载时自动清理。订阅链接同时授权下载，请勿公开。
+
 在 Windows 浏览器中打开主链接，点击「导入 Clash Verge」并允许打开应用。浏览器使用 [Clash Verge Rev 的 URL Scheme](https://www.clashverge.dev/guide/url_schemes.html)。如果系统没有注册该协议或其他应用接管了它，请直接复制地址栏链接，在 Clash Verge 的「订阅」中手动导入。
 
 在安卓浏览器中打开主链接，推荐「导入 FlClash」，也可以选择「Clash Meta for Android」。多个应用注册相同协议时，请在系统弹窗中选择目标应用。浏览器拦截唤起时可手动粘贴原链接。

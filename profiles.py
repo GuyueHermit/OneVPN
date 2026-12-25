@@ -623,6 +623,32 @@ def subscription_base(settings, token):
 
 COPY_JS = """const button = document.querySelector('button');
 const input = document.querySelector('input');
+const more = document.querySelector('details');
+const cards = Array.from(document.querySelectorAll('article'));
+const main = cards.find(card => getComputedStyle(card).order === '-1') || cards[0];
+const status = document.createElement('p');
+status.setAttribute('role', 'status');
+main.append(status);
+for (const card of cards) {
+  if (card !== main) more.append(card);
+}
+const extra = document.querySelector('nav');
+more.append(extra);
+for (const link of document.querySelectorAll('a[download]')) {
+  const win = link.getAttribute('href') === 'windows';
+  const repo = win ? 'clash-verge-rev/clash-verge-rev' : 'concord-net/FlClash';
+  const source = document.createElement('a');
+  source.href = 'https://github.com/' + repo + '/releases';
+  source.textContent = (win ? 'Clash Verge' : 'FlClash') + ' 源码 · GPLv3 ↗';
+  source.rel = 'noreferrer';
+  extra.append(source);
+  link.addEventListener('click', () => {
+    link.closest('article').append(status);
+    status.textContent = '正在准备安装包，首次下载请稍候。上游不可用时使用已校验的缓存版本。';
+    setTimeout(() => status.textContent = '', 45000);
+  });
+}
+more.hidden = false;
 button.hidden = false;
 button.onclick = async () => {
   const url = new URL('clash.yaml', location.href).href;
@@ -644,66 +670,85 @@ COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest
 
 IMPORT_CSS = """
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(ellipse at top,#e1f1f1,transparent 70%),#f2f5f8;
- color:#172b3d;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;display:grid;
- place-items:center;min-height:100vh;min-height:100svh;padding:20px 14px}
-main{width:min(100%,448px);min-width:0;background:white;box-shadow:0 22px 64px #143a521a;
- border-radius:26px;overflow:hidden}
-header{isolation:isolate;position:relative;overflow:hidden;background:linear-gradient(120deg,#102939,#113f4d);
- color:#fff;padding:28px 7% 30px}
+body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;
+ background:radial-gradient(ellipse at 25% 5%,#dcf1ec,transparent 65%),#eef3f7;
+ color:#162f3c;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;padding:20px 14px}
+main{width:min(100%,452px);min-width:0;background:white;overflow:hidden;border-radius:26px;
+ box-shadow:0 20px 64px #17395019,0 2px 6px #17395008}
+header{position:relative;isolation:isolate;overflow:hidden;padding:26px 7% 28px;
+ background:linear-gradient(120deg,#0e2535,#124956);color:white}
 header:before,header:after{content:"";position:absolute;z-index:-1;border-radius:100%}
-header:before{right:-112px;top:-48px;width:238px;height:238px;
- background:repeating-radial-gradient(circle,#89f4dc44 0 1px,transparent 1.6px 15px)}
-header:after{right:49px;top:48px;width:12px;height:12px;background:#87f5d2;
- box-shadow:0 0 0 7px #74eacc22,0 0 20px #69ffe7}
-b{font-size:19px;letter-spacing:-.6px;display:flex;align-items:center;gap:11px}
-b:before{content:"";width:14px;height:14px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
-h1{font-size:29px;line-height:1.25;margin:32px 0 9px}
-header span{font-size:14px;color:#c0e4e6}
-section{padding:24px 7% 18px;display:flex;flex-direction:column;gap:12px}
-article{position:relative;border:1px solid #dce4ec;border-radius:16px;padding:16px 18px}
-a{color:#146859;text-underline-offset:3px}
-article>a{display:flex;justify-content:space-between;align-items:center;text-decoration:none;
- font-size:17px;font-weight:650;color:#183448;gap:6px}
-article>a:after{content:"↗";font-size:19px}
-article>a:before{white-space:nowrap}
-article p a{position:relative;z-index:1}
-article>a span:after{content:"";position:absolute;inset:0;border-radius:16px}
-article>a:before{content:attr(data-os);font:600 12px system-ui;color:#496379;
- background:#edf2f7;padding:4px 9px;border-radius:7px;margin-right:auto;order:0}
-p{font-size:13px;color:#53697b;margin:12px 0 0}
-aside{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:14px;color:#53697b;margin-top:8px}
-button{font:inherit;font-weight:650;background:#0b655b;color:#fff;border:0;border-radius:10px;padding:11px 15px;cursor:pointer}
-button:hover{background:#084c45}
+header:before{top:-42px;right:-107px;width:245px;height:245px;
+ background:repeating-radial-gradient(circle,#76f1d44d 0 1px,transparent 1.6px 16px)}
+header:after{right:72px;top:42px;width:11px;height:11px;background:#7af9d5;
+ box-shadow:0 0 0 6px #74eacc22,0 0 20px #69ffe7}
+b{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.6px}
+b:before{content:"";width:13px;height:13px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
+h1{font-size:28px;line-height:1.3;margin:25px 0 7px}
+header span{color:#c4e2e6;font-size:14px}
+section{display:flex;flex-direction:column;padding:0 7%}
+article{display:grid;grid-template-columns:1fr 1fr;gap:18px 12px;padding:26px 0;border-bottom:1px solid #e6ecef}
+h2{display:flex;gap:12px;align-items:center;margin:0;grid-column:1/-1;font-size:21px;line-height:1.35}
+h2 small{display:block;color:#58707c;font-weight:450;font-size:13px;margin-top:3px}
+h2:before{content:"";background:#155d76;border-radius:14px;flex:none;width:48px;height:48px}
+.win h2:before{background:linear-gradient(#e8f4ff 0 0) center/2px 100% no-repeat,
+ linear-gradient(#e8f4ff 0 0) center/100% 2px no-repeat,#2374be;border:12px solid #e8f4ff;box-sizing:border-box}
+.android h2:before{background:radial-gradient(circle at 40% 54%,white 1.4px,transparent 1.6px),
+ radial-gradient(circle at 60% 54%,white 1.4px,transparent 1.6px),
+ linear-gradient(transparent 60%,#dff6ed 60%),radial-gradient(circle at 50% 60%,#078160 12px,#dff6ed 12.5px)}
+.ios h2:before{background:radial-gradient(circle at 50% 73%,#5958ac 1px,transparent 1.5px),#efedff;
+ border:2px solid #5958ac;border-radius:5px;width:15px;height:24px;box-shadow:0 0 0 9px #efedff;margin:0 14px}
+a{color:#086857;text-underline-offset:3px}
+article a,button{display:flex;align-items:center;justify-content:center;border-radius:12px;
+ font:inherit;font-weight:600;min-height:48px;text-decoration:none;cursor:pointer;transition:background .15s}
+article a{background:#e5f5f0;color:#086653}
+article a:hover{background:#d5ede5}
+article a+a{background:#08745f;color:white}
+article a+a:hover{background:#055d4c}
+article p{grid-column:1/-1;font-size:13px;margin:0;color:#4c6977}
+p:empty{display:none}
+summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;min-height:56px;color:#405966}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px;transform:rotate(45deg);margin-right:5px}
+details[open] summary:after{transform:rotate(225deg)}
+details article{padding:16px 0;gap:12px}
+details h2{font-size:17px}
+nav{display:flex;gap:8px 18px;flex-wrap:wrap;padding:18px 0;font-size:13px}
+aside{border-top:1px solid #e6ecef;display:flex;align-items:center;justify-content:space-between;
+ gap:6px;flex-wrap:wrap;color:#58707c;font-size:14px;padding:9px 0}
+button{background:none;border:0;color:#086653;padding:0}
+button[hidden]{display:none}
 input{width:100%;font-size:16px;border:1px solid #9bbab6;border-radius:8px;padding:8px}
-@media(max-width:365px){aside{font-size:13px}button{padding:10px}}
-footer{padding:16px 7%;text-align:center;color:#516477;background:#f6f9fb;font-size:13px}
-article:hover{border-color:#319c88}
-a:focus-visible{outline:3px solid #298ac4;outline-offset:3px}
-@media(max-height:760px){header{padding-block:19px}h1{margin-top:14px}section{padding-block:17px;gap:9px}aside{margin-top:5px}}
-@media(max-width:380px){article{padding:14px 10px}article>a{font-size:15px}header span{font-size:13px}}
+footer{text-align:center;color:#5b707d;background:#f6f9fb;padding:15px;font-size:13px}
+:focus-visible{outline:3px solid #298ac4;outline-offset:3px}
+@media(max-width:365px){header span,aside{font-size:13px}h1{font-size:25px}article{gap:14px 8px}}
 """
 
 
 def import_styles(tokens):
-    # Keep the device-specific styles shared across tokens. Only fixed selectors enter CSS.
-    yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/copy.js" for t in tokens]}],
-           "handle": [{"handler": "static_response", "status_code": 200, "body": COPY_JS,
-                       "headers": {"Content-Type": ["text/javascript; charset=utf-8"],
-                                   "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
-                                   "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
-    paths = [f"/s/{t}/import.css" for t in tokens]
-    for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
-                               ("", ".win")):
-        match = {"method": ["GET", "HEAD"], "path": paths}
+    # Individual private paths share a single response body.
+    def asset(name, body, mime, platform=""):
+        match = {"method": ["GET", "HEAD"], "path": [f"/s/{t}/{name}" for t in tokens]}
         if platform:
             match["header_regexp"] = {"User-Agent": {"pattern": "(?i)" + platform}}
-        styles = (IMPORT_CSS + selector + "{order:-1;background:#e9faf4;border-color:#93dec9}" +
-                  selector + ">a{color:#09594c}" + selector + ">a:before{color:white;background:#087763}")
-        yield {"match": [match], "handle": [{"handler": "static_response", "status_code": 200,
-               "body": styles, "headers": {"Content-Type": ["text/css; charset=utf-8"],
-               "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
-               "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
+        return {"match": [match], "handle": [{"handler": "static_response", "status_code": 200,
+                "body": body, "headers": {"Content-Type": [mime + "; charset=utf-8"],
+                "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
+                "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
+
+    yield asset("copy.js", COPY_JS, "text/javascript")
+    yield asset("base.css", IMPORT_CSS, "text/css")
+    for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
+                               ("", ".win")):
+        styles = selector + "{order:-1;}"
+        yield asset("import.css", styles, "text/css", platform)
+    # Match the full private path before stripping the credential and forwarding locally.
+    for key in ("windows", "android"):
+        yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/{key}" for t in tokens]}],
+               "handle": [{"handler": "rewrite", "uri": "/" + key + "?"},
+                          {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
+                           "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
+               "terminal": True}
 
 
 def import_route(settings, token):
@@ -713,27 +758,31 @@ def import_route(settings, token):
     count = sum(n != "ovpn" for n in settings["nodes"])
     ios = ""
     if count:
-        ios = f"""<article class="ios">
-<a data-os="iOS" href="shadowrocket://config/add/{url}" rel="noreferrer"><span>导入 Shadowrocket</span></a>
-<p>确认下载并选用配置，或长按复制<a href="{url}" rel="noreferrer">配置地址</a>。</p></article>"""
+        ios = f"""<article class="ios"><h2><span>Shadowrocket<small>iPhone · iPad</small></span></h2>
+<a href="https://apps.apple.com/app/id932747118" rel="noreferrer">App Store ↗</a>
+<a href="shadowrocket://config/add/{url}">一键导入</a></article>"""
+    manual = f'<a href="{url}">小火箭配置地址</a>' if count else ""
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>OneVPN · 导入订阅</title>
-<link rel="stylesheet" href="import.css"></head>
+<meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
 <body><main><header><b>OneVPN</b>
-<h1>导入订阅</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
-<section><article class="win">
-<a data-os="Windows" href="clash://install-config?url={clash}" rel="noreferrer"><span>导入 Clash Verge</span></a>
-<p>允许打开应用，再到「订阅」选用新配置。</p></article>
+<h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
+<section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
+<a download href="windows">↓ 下载客户端</a>
+<a href="clash://install-config?url={clash}">一键导入</a></article>
 {ios}
-<article class="android">
-<a data-os="Android" href="flclash://install-config?url={clash}" rel="noreferrer"><span>导入 FlClash</span></a>
-<p>也可以用 <a href="clashmeta://install-config?url={clash}" rel="noreferrer">Clash Meta for Android</a> 导入。</p></article>
+<article class="android"><h2><span>FlClash<small>Android · ARM64</small></span></h2>
+<a download href="android">↓ 下载 APK</a>
+<a href="flclash://install-config?url={clash}">一键导入</a></article>
+<details hidden><summary>其他设备与客户端</summary></details>
+<nav><a href="clashmeta://install-config?url={clash}">导入 Clash Meta</a>{manual}</nav>
 <aside>没有列出你的客户端？<button hidden aria-live="polite">一键复制链接</button>
 <input hidden readonly aria-label="订阅链接"><noscript>请复制地址栏链接</noscript></aside></section>
 <script src="copy.js" integrity="{COPY_HASH}" defer></script>
 <footer>此链接包含个人凭据，请勿分享</footer></main></body></html>"""
+    page = page.replace(">\n<", "><")
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                    "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android))"},

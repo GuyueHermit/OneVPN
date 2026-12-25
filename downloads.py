@@ -1,0 +1,280 @@
+"""On-demand client mirror. Only Caddy can delegate requests to this Unix socket."""
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import socketserver
+import struct
+import threading
+import time
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+CLIENTS = {
+    "windows": ("clash-verge-rev/clash-verge-rev", "Clash.Verge_{}_x64-setup.exe", b"MZ"),
+    "android": ("concord-net/FlClash", "FlClash-{}-android-arm64.apk", b"PK\x03\x04"),
+}
+ROOT = Path("/var/cache/onevpn-download")
+BLOCK = 256 * 1024
+MAX_SIZE = 200 << 20
+RESERVE = 128 << 20
+HEADER = 256
+TTL = 300
+LOCKS = {k: threading.Lock() for k in CLIENTS}
+CHECKS = {}
+
+
+class Redirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urlsplit(newurl)
+        if url.scheme != "https" or url.netloc not in (
+                "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"):
+            raise ValueError("unexpected redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url):
+    # Never forward browser request headers, subscriber tokens or proxy credentials.
+    return build_opener(ProxyHandler({}), Redirects()).open(
+        Request(url, headers={"User-Agent": "OneVPN-client-cache"}), timeout=20)
+
+
+def validate(info):
+    version, digest, size = info
+    if (not isinstance(version, str) or not re.fullmatch(r"\d{1,8}\.\d{1,8}\.\d{1,8}", version)
+            or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
+            or type(size) is not int or not 4 <= size <= MAX_SIZE):
+        raise ValueError("invalid package metadata")
+    return tuple(map(int, version.split(".")))
+
+
+def latest(key):
+    repo, template, _ = CLIENTS[key]
+    with fetch(f"https://api.github.com/repos/{repo}/releases/latest") as response:
+        release = json.loads(response.read(2 << 20))
+    tag = release["tag_name"]
+    if release["draft"] or release["prerelease"] or not tag.startswith("v"):
+        raise ValueError("not a stable release")
+    version = tag[1:]
+    name = template.format(version)
+    asset, = [a for a in release["assets"] if a["name"] == name]
+    digest = asset["digest"]
+    if not digest.startswith("sha256:") or asset["state"] != "uploaded":
+        raise ValueError("missing SHA-256")
+    info = (version, digest[7:], asset["size"])
+    validate(info)
+    return info
+
+
+def check_stream(source, key, info, dest=None):
+    remaining = info[2]
+    deadline = time.monotonic() + 180
+    h = hashlib.sha256()
+    first = True
+    while remaining:
+        chunk = source.read(min(BLOCK, remaining))
+        if not chunk or time.monotonic() > deadline:
+            raise ValueError("incomplete transfer")
+        if first and not chunk.startswith(CLIENTS[key][2]):
+            raise ValueError("unexpected package format")
+        first = False
+        h.update(chunk)
+        if dest:
+            dest.write(chunk)
+        remaining -= len(chunk)
+    if source.read(1) or h.hexdigest() != info[1]:
+        raise ValueError("package digest mismatch")
+
+
+def cached(path, key):
+    try:
+        with path.open("rb") as f:
+            info = tuple(json.loads(f.read(HEADER)))
+            validate(info)
+            check_stream(f, key, info)
+            return info
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def replace(path, key, info):
+    repo, template, _ = CLIENTS[key]
+    name = template.format(info[0])
+    url = f"https://github.com/{repo}/releases/download/v{info[0]}/{name}"
+    if shutil.disk_usage(ROOT).free < info[2] + RESERVE:
+        raise OSError("low disk space")
+    # Metadata and bytes share a single atomic commit. Existing readers keep their old fd.
+    tmp = path.with_suffix(".part")
+    try:
+        with tmp.open("xb") as out:
+            out.write(json.dumps(info).encode().ljust(HEADER))
+            with fetch(url) as response:
+                check_stream(response, key, info, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+        if os.name == "posix":
+            fd = os.open(ROOT, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def acquire(key, refresh=True):
+    path = ROOT / (key + ".pkg")
+    with LOCKS[key]:
+        old = cached(path, key)
+        until, status = CHECKS.get(key, (0, "cached"))
+        if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
+            try:
+                path.with_suffix(".part").unlink(missing_ok=True)
+                info = latest(key)
+                if old and validate(info) < validate(old):
+                    raise ValueError("refusing downgrade")
+                if old != info:
+                    replace(path, key, info)
+                status = "verified"
+            except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, http.client.HTTPException):
+                status = "fallback"
+            CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
+            old = cached(path, key)
+        if not old:
+            raise OSError("no verified download")
+        return path.open("rb"), old, status
+
+
+def byte_range(value, size):
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+    if not match or not any(match.groups()):
+        raise ValueError
+    left, right = match.groups()
+    start = int(left) if left else max(0, size - int(right))
+    end = min(size - 1, int(right)) if left and right else size - 1
+    if start > end:
+        raise ValueError
+    return start, end
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        key = self.path.removeprefix("/")
+        if key not in CLIENTS:
+            return self.send_error(404)
+        if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
+            return self.send_error(403)
+        try:
+            file, (version, digest, size), status = acquire(key, self.command == "GET")
+        except OSError:
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Retry-After", "30")
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write("暂时无法获取已校验的安装包，请稍后重试。".encode())
+            return
+        with file:
+            repo, template, _ = CLIENTS[key]
+            etag = '"' + digest + '"'
+            partial = self.headers.get("Range") if self.headers.get("If-Range", etag) == etag else None
+            try:
+                start, end = byte_range(partial, size) if partial else (0, size - 1)
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(206 if partial else 200)
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            length = end - start + 1
+            self.send_header("Content-Length", str(length))
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{template.format(version)}"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-OneVPN-Cache", status)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
+            self.send_header("Link", f'<https://github.com/{repo}/tree/v{version}>; rel="describedby"')
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            file.seek(HEADER + start)
+            while length:
+                chunk = file.read(min(BLOCK, length))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                length -= len(chunk)
+
+    do_HEAD = do_GET
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
+    slots = threading.BoundedSemaphore(6)
+
+    def fileno(self):
+        return self.socket.fileno()
+
+    def get_request(self):
+        conn, _ = self.socket.accept()
+        conn.settimeout(45)
+        return conn, ("localhost", 0)
+
+    def close_request(self, conn):
+        conn.close()
+
+    def handle_timeout(self):
+        self.idle = threading.active_count() == 1
+
+    def verify_request(self, conn, address):
+        import pwd
+        _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        try:
+            return uid == pwd.getpwnam("onevpn-web").pw_uid
+        except KeyError:
+            return False
+
+    def process_request(self, conn, address):
+        if not self.slots.acquire(False):
+            try:
+                conn.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 5\r\n\r\n")
+            finally:
+                self.shutdown_request(conn)
+            return
+        super().process_request(conn, address)
+
+    def process_request_thread(self, conn, address):
+        try:
+            super().process_request_thread(conn, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    if os.getenv("LISTEN_PID") != str(os.getpid()) or os.getenv("LISTEN_FDS") != "1":
+        raise SystemExit("systemd socket required")
+    for platform in CLIENTS:
+        (ROOT / (platform + ".part")).unlink(missing_ok=True)
+    with socket.socket(fileno=3) as listener:
+        server = Server(listener.getsockname(), Handler)
+        server.socket = listener
+        server.timeout = TTL
+        server.idle = False
+        while not server.idle:
+            server.handle_request()

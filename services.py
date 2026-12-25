@@ -20,6 +20,8 @@ CLI = Path("/usr/local/sbin/onevpn")
 UNITS = Path("/etc/systemd/system")
 WEB = "onevpn-web.service"
 CORE = "onevpn-core.service"
+DOWNLOAD_SOCKET = "onevpn-download.socket"
+DOWNLOAD_SERVICE = "onevpn-download.service"
 TIMER = "onevpn-renew.timer"
 RENEW = "onevpn-renew.service"
 MARKER = "# OneVPN managed file"
@@ -34,8 +36,8 @@ def service(which):
     return f"""{MARKER}
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
-After=network-online.target{"" if web else " " + WEB + " onevpn-hop.service"}
-Wants=network-online.target{"" if web else " onevpn-hop.service"}
+After=network-online.target{" " + DOWNLOAD_SOCKET if web else " " + WEB + " onevpn-hop.service"}
+Wants=network-online.target{" " + DOWNLOAD_SOCKET if web else " onevpn-hop.service"}
 
 [Service]
 Type=simple
@@ -72,6 +74,45 @@ WantedBy=multi-user.target
 
 def service_files():
     return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE),
+            DOWNLOAD_SOCKET: f"""{MARKER}
+[Unit]
+Description=OneVPN client downloads (local socket)
+PartOf={WEB}
+StopWhenUnneeded=yes
+
+[Socket]
+ListenStream=/run/onevpn-download.sock
+SocketMode=0666
+RemoveOnStop=yes
+""",
+            DOWNLOAD_SERVICE: f"""{MARKER}
+[Unit]
+Description=OneVPN verified client downloads
+BindsTo={DOWNLOAD_SOCKET}
+After={DOWNLOAD_SOCKET}
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B {APP}/downloads.py
+DynamicUser=yes
+CacheDirectory=onevpn-download
+CacheDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+MemoryMax=256M
+TasksMax=24
+TimeoutStopSec=10
+""",
             "onevpn-hop.service": f"""{MARKER}
 [Unit]
 Description=Restore optional OneVPN Hysteria 2 UDP redirects

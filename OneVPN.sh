@@ -62,7 +62,7 @@ if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>
 fi
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(mktemp -d /tmp/onevpn.XXXXXXXX)
-trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
+trap 'rm -f -- "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/downloads.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
@@ -689,6 +689,32 @@ def subscription_base(settings, token):
 
 COPY_JS = """const button = document.querySelector('button');
 const input = document.querySelector('input');
+const more = document.querySelector('details');
+const cards = Array.from(document.querySelectorAll('article'));
+const main = cards.find(card => getComputedStyle(card).order === '-1') || cards[0];
+const status = document.createElement('p');
+status.setAttribute('role', 'status');
+main.append(status);
+for (const card of cards) {
+  if (card !== main) more.append(card);
+}
+const extra = document.querySelector('nav');
+more.append(extra);
+for (const link of document.querySelectorAll('a[download]')) {
+  const win = link.getAttribute('href') === 'windows';
+  const repo = win ? 'clash-verge-rev/clash-verge-rev' : 'concord-net/FlClash';
+  const source = document.createElement('a');
+  source.href = 'https://github.com/' + repo + '/releases';
+  source.textContent = (win ? 'Clash Verge' : 'FlClash') + ' 源码 · GPLv3 ↗';
+  source.rel = 'noreferrer';
+  extra.append(source);
+  link.addEventListener('click', () => {
+    link.closest('article').append(status);
+    status.textContent = '正在准备安装包，首次下载请稍候。上游不可用时使用已校验的缓存版本。';
+    setTimeout(() => status.textContent = '', 45000);
+  });
+}
+more.hidden = false;
 button.hidden = false;
 button.onclick = async () => {
   const url = new URL('clash.yaml', location.href).href;
@@ -710,66 +736,85 @@ COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest
 
 IMPORT_CSS = """
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(ellipse at top,#e1f1f1,transparent 70%),#f2f5f8;
- color:#172b3d;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;display:grid;
- place-items:center;min-height:100vh;min-height:100svh;padding:20px 14px}
-main{width:min(100%,448px);min-width:0;background:white;box-shadow:0 22px 64px #143a521a;
- border-radius:26px;overflow:hidden}
-header{isolation:isolate;position:relative;overflow:hidden;background:linear-gradient(120deg,#102939,#113f4d);
- color:#fff;padding:28px 7% 30px}
+body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;
+ background:radial-gradient(ellipse at 25% 5%,#dcf1ec,transparent 65%),#eef3f7;
+ color:#162f3c;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;padding:20px 14px}
+main{width:min(100%,452px);min-width:0;background:white;overflow:hidden;border-radius:26px;
+ box-shadow:0 20px 64px #17395019,0 2px 6px #17395008}
+header{position:relative;isolation:isolate;overflow:hidden;padding:26px 7% 28px;
+ background:linear-gradient(120deg,#0e2535,#124956);color:white}
 header:before,header:after{content:"";position:absolute;z-index:-1;border-radius:100%}
-header:before{right:-112px;top:-48px;width:238px;height:238px;
- background:repeating-radial-gradient(circle,#89f4dc44 0 1px,transparent 1.6px 15px)}
-header:after{right:49px;top:48px;width:12px;height:12px;background:#87f5d2;
- box-shadow:0 0 0 7px #74eacc22,0 0 20px #69ffe7}
-b{font-size:19px;letter-spacing:-.6px;display:flex;align-items:center;gap:11px}
-b:before{content:"";width:14px;height:14px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
-h1{font-size:29px;line-height:1.25;margin:32px 0 9px}
-header span{font-size:14px;color:#c0e4e6}
-section{padding:24px 7% 18px;display:flex;flex-direction:column;gap:12px}
-article{position:relative;border:1px solid #dce4ec;border-radius:16px;padding:16px 18px}
-a{color:#146859;text-underline-offset:3px}
-article>a{display:flex;justify-content:space-between;align-items:center;text-decoration:none;
- font-size:17px;font-weight:650;color:#183448;gap:6px}
-article>a:after{content:"↗";font-size:19px}
-article>a:before{white-space:nowrap}
-article p a{position:relative;z-index:1}
-article>a span:after{content:"";position:absolute;inset:0;border-radius:16px}
-article>a:before{content:attr(data-os);font:600 12px system-ui;color:#496379;
- background:#edf2f7;padding:4px 9px;border-radius:7px;margin-right:auto;order:0}
-p{font-size:13px;color:#53697b;margin:12px 0 0}
-aside{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:14px;color:#53697b;margin-top:8px}
-button{font:inherit;font-weight:650;background:#0b655b;color:#fff;border:0;border-radius:10px;padding:11px 15px;cursor:pointer}
-button:hover{background:#084c45}
+header:before{top:-42px;right:-107px;width:245px;height:245px;
+ background:repeating-radial-gradient(circle,#76f1d44d 0 1px,transparent 1.6px 16px)}
+header:after{right:72px;top:42px;width:11px;height:11px;background:#7af9d5;
+ box-shadow:0 0 0 6px #74eacc22,0 0 20px #69ffe7}
+b{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.6px}
+b:before{content:"";width:13px;height:13px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
+h1{font-size:28px;line-height:1.3;margin:25px 0 7px}
+header span{color:#c4e2e6;font-size:14px}
+section{display:flex;flex-direction:column;padding:0 7%}
+article{display:grid;grid-template-columns:1fr 1fr;gap:18px 12px;padding:26px 0;border-bottom:1px solid #e6ecef}
+h2{display:flex;gap:12px;align-items:center;margin:0;grid-column:1/-1;font-size:21px;line-height:1.35}
+h2 small{display:block;color:#58707c;font-weight:450;font-size:13px;margin-top:3px}
+h2:before{content:"";background:#155d76;border-radius:14px;flex:none;width:48px;height:48px}
+.win h2:before{background:linear-gradient(#e8f4ff 0 0) center/2px 100% no-repeat,
+ linear-gradient(#e8f4ff 0 0) center/100% 2px no-repeat,#2374be;border:12px solid #e8f4ff;box-sizing:border-box}
+.android h2:before{background:radial-gradient(circle at 40% 54%,white 1.4px,transparent 1.6px),
+ radial-gradient(circle at 60% 54%,white 1.4px,transparent 1.6px),
+ linear-gradient(transparent 60%,#dff6ed 60%),radial-gradient(circle at 50% 60%,#078160 12px,#dff6ed 12.5px)}
+.ios h2:before{background:radial-gradient(circle at 50% 73%,#5958ac 1px,transparent 1.5px),#efedff;
+ border:2px solid #5958ac;border-radius:5px;width:15px;height:24px;box-shadow:0 0 0 9px #efedff;margin:0 14px}
+a{color:#086857;text-underline-offset:3px}
+article a,button{display:flex;align-items:center;justify-content:center;border-radius:12px;
+ font:inherit;font-weight:600;min-height:48px;text-decoration:none;cursor:pointer;transition:background .15s}
+article a{background:#e5f5f0;color:#086653}
+article a:hover{background:#d5ede5}
+article a+a{background:#08745f;color:white}
+article a+a:hover{background:#055d4c}
+article p{grid-column:1/-1;font-size:13px;margin:0;color:#4c6977}
+p:empty{display:none}
+summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;min-height:56px;color:#405966}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px;transform:rotate(45deg);margin-right:5px}
+details[open] summary:after{transform:rotate(225deg)}
+details article{padding:16px 0;gap:12px}
+details h2{font-size:17px}
+nav{display:flex;gap:8px 18px;flex-wrap:wrap;padding:18px 0;font-size:13px}
+aside{border-top:1px solid #e6ecef;display:flex;align-items:center;justify-content:space-between;
+ gap:6px;flex-wrap:wrap;color:#58707c;font-size:14px;padding:9px 0}
+button{background:none;border:0;color:#086653;padding:0}
+button[hidden]{display:none}
 input{width:100%;font-size:16px;border:1px solid #9bbab6;border-radius:8px;padding:8px}
-@media(max-width:365px){aside{font-size:13px}button{padding:10px}}
-footer{padding:16px 7%;text-align:center;color:#516477;background:#f6f9fb;font-size:13px}
-article:hover{border-color:#319c88}
-a:focus-visible{outline:3px solid #298ac4;outline-offset:3px}
-@media(max-height:760px){header{padding-block:19px}h1{margin-top:14px}section{padding-block:17px;gap:9px}aside{margin-top:5px}}
-@media(max-width:380px){article{padding:14px 10px}article>a{font-size:15px}header span{font-size:13px}}
+footer{text-align:center;color:#5b707d;background:#f6f9fb;padding:15px;font-size:13px}
+:focus-visible{outline:3px solid #298ac4;outline-offset:3px}
+@media(max-width:365px){header span,aside{font-size:13px}h1{font-size:25px}article{gap:14px 8px}}
 """
 
 
 def import_styles(tokens):
-    # Keep the device-specific styles shared across tokens. Only fixed selectors enter CSS.
-    yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/copy.js" for t in tokens]}],
-           "handle": [{"handler": "static_response", "status_code": 200, "body": COPY_JS,
-                       "headers": {"Content-Type": ["text/javascript; charset=utf-8"],
-                                   "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
-                                   "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
-    paths = [f"/s/{t}/import.css" for t in tokens]
-    for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
-                               ("", ".win")):
-        match = {"method": ["GET", "HEAD"], "path": paths}
+    # Individual private paths share a single response body.
+    def asset(name, body, mime, platform=""):
+        match = {"method": ["GET", "HEAD"], "path": [f"/s/{t}/{name}" for t in tokens]}
         if platform:
             match["header_regexp"] = {"User-Agent": {"pattern": "(?i)" + platform}}
-        styles = (IMPORT_CSS + selector + "{order:-1;background:#e9faf4;border-color:#93dec9}" +
-                  selector + ">a{color:#09594c}" + selector + ">a:before{color:white;background:#087763}")
-        yield {"match": [match], "handle": [{"handler": "static_response", "status_code": 200,
-               "body": styles, "headers": {"Content-Type": ["text/css; charset=utf-8"],
-               "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
-               "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
+        return {"match": [match], "handle": [{"handler": "static_response", "status_code": 200,
+                "body": body, "headers": {"Content-Type": [mime + "; charset=utf-8"],
+                "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
+                "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
+
+    yield asset("copy.js", COPY_JS, "text/javascript")
+    yield asset("base.css", IMPORT_CSS, "text/css")
+    for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
+                               ("", ".win")):
+        styles = selector + "{order:-1;}"
+        yield asset("import.css", styles, "text/css", platform)
+    # Match the full private path before stripping the credential and forwarding locally.
+    for key in ("windows", "android"):
+        yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/{key}" for t in tokens]}],
+               "handle": [{"handler": "rewrite", "uri": "/" + key + "?"},
+                          {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
+                           "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
+               "terminal": True}
 
 
 def import_route(settings, token):
@@ -779,27 +824,31 @@ def import_route(settings, token):
     count = sum(n != "ovpn" for n in settings["nodes"])
     ios = ""
     if count:
-        ios = f"""<article class="ios">
-<a data-os="iOS" href="shadowrocket://config/add/{url}" rel="noreferrer"><span>导入 Shadowrocket</span></a>
-<p>确认下载并选用配置，或长按复制<a href="{url}" rel="noreferrer">配置地址</a>。</p></article>"""
+        ios = f"""<article class="ios"><h2><span>Shadowrocket<small>iPhone · iPad</small></span></h2>
+<a href="https://apps.apple.com/app/id932747118" rel="noreferrer">App Store ↗</a>
+<a href="shadowrocket://config/add/{url}">一键导入</a></article>"""
+    manual = f'<a href="{url}">小火箭配置地址</a>' if count else ""
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>OneVPN · 导入订阅</title>
-<link rel="stylesheet" href="import.css"></head>
+<meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
 <body><main><header><b>OneVPN</b>
-<h1>导入订阅</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
-<section><article class="win">
-<a data-os="Windows" href="clash://install-config?url={clash}" rel="noreferrer"><span>导入 Clash Verge</span></a>
-<p>允许打开应用，再到「订阅」选用新配置。</p></article>
+<h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
+<section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
+<a download href="windows">↓ 下载客户端</a>
+<a href="clash://install-config?url={clash}">一键导入</a></article>
 {ios}
-<article class="android">
-<a data-os="Android" href="flclash://install-config?url={clash}" rel="noreferrer"><span>导入 FlClash</span></a>
-<p>也可以用 <a href="clashmeta://install-config?url={clash}" rel="noreferrer">Clash Meta for Android</a> 导入。</p></article>
+<article class="android"><h2><span>FlClash<small>Android · ARM64</small></span></h2>
+<a download href="android">↓ 下载 APK</a>
+<a href="flclash://install-config?url={clash}">一键导入</a></article>
+<details hidden><summary>其他设备与客户端</summary></details>
+<nav><a href="clashmeta://install-config?url={clash}">导入 Clash Meta</a>{manual}</nav>
 <aside>没有列出你的客户端？<button hidden aria-live="polite">一键复制链接</button>
 <input hidden readonly aria-label="订阅链接"><noscript>请复制地址栏链接</noscript></aside></section>
 <script src="copy.js" integrity="{COPY_HASH}" defer></script>
 <footer>此链接包含个人凭据，请勿分享</footer></main></body></html>"""
+    page = page.replace(">\n<", "><")
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                    "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android))"},
@@ -1011,6 +1060,8 @@ CLI = Path("/usr/local/sbin/onevpn")
 UNITS = Path("/etc/systemd/system")
 WEB = "onevpn-web.service"
 CORE = "onevpn-core.service"
+DOWNLOAD_SOCKET = "onevpn-download.socket"
+DOWNLOAD_SERVICE = "onevpn-download.service"
 TIMER = "onevpn-renew.timer"
 RENEW = "onevpn-renew.service"
 MARKER = "# OneVPN managed file"
@@ -1025,8 +1076,8 @@ def service(which):
     return f"""{MARKER}
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
-After=network-online.target{"" if web else " " + WEB + " onevpn-hop.service"}
-Wants=network-online.target{"" if web else " onevpn-hop.service"}
+After=network-online.target{" " + DOWNLOAD_SOCKET if web else " " + WEB + " onevpn-hop.service"}
+Wants=network-online.target{" " + DOWNLOAD_SOCKET if web else " onevpn-hop.service"}
 
 [Service]
 Type=simple
@@ -1063,6 +1114,45 @@ WantedBy=multi-user.target
 
 def service_files():
     return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE),
+            DOWNLOAD_SOCKET: f"""{MARKER}
+[Unit]
+Description=OneVPN client downloads (local socket)
+PartOf={WEB}
+StopWhenUnneeded=yes
+
+[Socket]
+ListenStream=/run/onevpn-download.sock
+SocketMode=0666
+RemoveOnStop=yes
+""",
+            DOWNLOAD_SERVICE: f"""{MARKER}
+[Unit]
+Description=OneVPN verified client downloads
+BindsTo={DOWNLOAD_SOCKET}
+After={DOWNLOAD_SOCKET}
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B {APP}/downloads.py
+DynamicUser=yes
+CacheDirectory=onevpn-download
+CacheDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+MemoryMax=256M
+TasksMax=24
+TimeoutStopSec=10
+""",
             "onevpn-hop.service": f"""{MARKER}
 [Unit]
 Description=Restore optional OneVPN Hysteria 2 UDP redirects
@@ -3362,6 +3452,288 @@ if __name__ == "__main__":
     # The dedicated oneshot owns no listener and runs only on opted-in systems.
     redirect(None, load(LIVE).get("hop"))
 ONEVPN_EXPOSURE_END
+cat > "$src/downloads.py" <<'ONEVPN_DOWNLOADS_END'
+"""On-demand client mirror. Only Caddy can delegate requests to this Unix socket."""
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import socketserver
+import struct
+import threading
+import time
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+CLIENTS = {
+    "windows": ("clash-verge-rev/clash-verge-rev", "Clash.Verge_{}_x64-setup.exe", b"MZ"),
+    "android": ("concord-net/FlClash", "FlClash-{}-android-arm64.apk", b"PK\x03\x04"),
+}
+ROOT = Path("/var/cache/onevpn-download")
+BLOCK = 256 * 1024
+MAX_SIZE = 200 << 20
+RESERVE = 128 << 20
+HEADER = 256
+TTL = 300
+LOCKS = {k: threading.Lock() for k in CLIENTS}
+CHECKS = {}
+
+
+class Redirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urlsplit(newurl)
+        if url.scheme != "https" or url.netloc not in (
+                "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"):
+            raise ValueError("unexpected redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url):
+    # Never forward browser request headers, subscriber tokens or proxy credentials.
+    return build_opener(ProxyHandler({}), Redirects()).open(
+        Request(url, headers={"User-Agent": "OneVPN-client-cache"}), timeout=20)
+
+
+def validate(info):
+    version, digest, size = info
+    if (not isinstance(version, str) or not re.fullmatch(r"\d{1,8}\.\d{1,8}\.\d{1,8}", version)
+            or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
+            or type(size) is not int or not 4 <= size <= MAX_SIZE):
+        raise ValueError("invalid package metadata")
+    return tuple(map(int, version.split(".")))
+
+
+def latest(key):
+    repo, template, _ = CLIENTS[key]
+    with fetch(f"https://api.github.com/repos/{repo}/releases/latest") as response:
+        release = json.loads(response.read(2 << 20))
+    tag = release["tag_name"]
+    if release["draft"] or release["prerelease"] or not tag.startswith("v"):
+        raise ValueError("not a stable release")
+    version = tag[1:]
+    name = template.format(version)
+    asset, = [a for a in release["assets"] if a["name"] == name]
+    digest = asset["digest"]
+    if not digest.startswith("sha256:") or asset["state"] != "uploaded":
+        raise ValueError("missing SHA-256")
+    info = (version, digest[7:], asset["size"])
+    validate(info)
+    return info
+
+
+def check_stream(source, key, info, dest=None):
+    remaining = info[2]
+    deadline = time.monotonic() + 180
+    h = hashlib.sha256()
+    first = True
+    while remaining:
+        chunk = source.read(min(BLOCK, remaining))
+        if not chunk or time.monotonic() > deadline:
+            raise ValueError("incomplete transfer")
+        if first and not chunk.startswith(CLIENTS[key][2]):
+            raise ValueError("unexpected package format")
+        first = False
+        h.update(chunk)
+        if dest:
+            dest.write(chunk)
+        remaining -= len(chunk)
+    if source.read(1) or h.hexdigest() != info[1]:
+        raise ValueError("package digest mismatch")
+
+
+def cached(path, key):
+    try:
+        with path.open("rb") as f:
+            info = tuple(json.loads(f.read(HEADER)))
+            validate(info)
+            check_stream(f, key, info)
+            return info
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def replace(path, key, info):
+    repo, template, _ = CLIENTS[key]
+    name = template.format(info[0])
+    url = f"https://github.com/{repo}/releases/download/v{info[0]}/{name}"
+    if shutil.disk_usage(ROOT).free < info[2] + RESERVE:
+        raise OSError("low disk space")
+    # Metadata and bytes share a single atomic commit. Existing readers keep their old fd.
+    tmp = path.with_suffix(".part")
+    try:
+        with tmp.open("xb") as out:
+            out.write(json.dumps(info).encode().ljust(HEADER))
+            with fetch(url) as response:
+                check_stream(response, key, info, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+        if os.name == "posix":
+            fd = os.open(ROOT, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def acquire(key, refresh=True):
+    path = ROOT / (key + ".pkg")
+    with LOCKS[key]:
+        old = cached(path, key)
+        until, status = CHECKS.get(key, (0, "cached"))
+        if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
+            try:
+                path.with_suffix(".part").unlink(missing_ok=True)
+                info = latest(key)
+                if old and validate(info) < validate(old):
+                    raise ValueError("refusing downgrade")
+                if old != info:
+                    replace(path, key, info)
+                status = "verified"
+            except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, http.client.HTTPException):
+                status = "fallback"
+            CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
+            old = cached(path, key)
+        if not old:
+            raise OSError("no verified download")
+        return path.open("rb"), old, status
+
+
+def byte_range(value, size):
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+    if not match or not any(match.groups()):
+        raise ValueError
+    left, right = match.groups()
+    start = int(left) if left else max(0, size - int(right))
+    end = min(size - 1, int(right)) if left and right else size - 1
+    if start > end:
+        raise ValueError
+    return start, end
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        key = self.path.removeprefix("/")
+        if key not in CLIENTS:
+            return self.send_error(404)
+        if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
+            return self.send_error(403)
+        try:
+            file, (version, digest, size), status = acquire(key, self.command == "GET")
+        except OSError:
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Retry-After", "30")
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write("暂时无法获取已校验的安装包，请稍后重试。".encode())
+            return
+        with file:
+            repo, template, _ = CLIENTS[key]
+            etag = '"' + digest + '"'
+            partial = self.headers.get("Range") if self.headers.get("If-Range", etag) == etag else None
+            try:
+                start, end = byte_range(partial, size) if partial else (0, size - 1)
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(206 if partial else 200)
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            length = end - start + 1
+            self.send_header("Content-Length", str(length))
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{template.format(version)}"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-OneVPN-Cache", status)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
+            self.send_header("Link", f'<https://github.com/{repo}/tree/v{version}>; rel="describedby"')
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            file.seek(HEADER + start)
+            while length:
+                chunk = file.read(min(BLOCK, length))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                length -= len(chunk)
+
+    do_HEAD = do_GET
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
+    slots = threading.BoundedSemaphore(6)
+
+    def fileno(self):
+        return self.socket.fileno()
+
+    def get_request(self):
+        conn, _ = self.socket.accept()
+        conn.settimeout(45)
+        return conn, ("localhost", 0)
+
+    def close_request(self, conn):
+        conn.close()
+
+    def handle_timeout(self):
+        self.idle = threading.active_count() == 1
+
+    def verify_request(self, conn, address):
+        import pwd
+        _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        try:
+            return uid == pwd.getpwnam("onevpn-web").pw_uid
+        except KeyError:
+            return False
+
+    def process_request(self, conn, address):
+        if not self.slots.acquire(False):
+            try:
+                conn.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 5\r\n\r\n")
+            finally:
+                self.shutdown_request(conn)
+            return
+        super().process_request(conn, address)
+
+    def process_request_thread(self, conn, address):
+        try:
+            super().process_request_thread(conn, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    if os.getenv("LISTEN_PID") != str(os.getpid()) or os.getenv("LISTEN_FDS") != "1":
+        raise SystemExit("systemd socket required")
+    for platform in CLIENTS:
+        (ROOT / (platform + ".part")).unlink(missing_ok=True)
+    with socket.socket(fileno=3) as listener:
+        server = Server(listener.getsockname(), Handler)
+        server.socket = listener
+        server.timeout = TTL
+        server.idle = False
+        while not server.idle:
+            server.handle_request()
+ONEVPN_DOWNLOADS_END
 cat > "$src/onevpn.py" <<'ONEVPN_ONEVPN_END'
 #!/usr/bin/env python3
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
@@ -3396,9 +3768,9 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.3.0"
+VERSION = "v2.4.0-beta.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -3935,6 +4307,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
             svc.ctl("restart", TIMER)
+        if install and not svc.active(svc.DOWNLOAD_SOCKET):
+            raise RuntimeError("客户端下载套接字未运行。")
         for unit in (WEB, CORE, TIMER):
             if not svc.active(unit):
                 raise RuntimeError(f"{unit} 未运行。")
@@ -3974,6 +4348,8 @@ def uninstall():
     performance.restore()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
+    svc.ctl("stop", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE)
+    svc.ctl("clean", "--what=cache", svc.DOWNLOAD_SERVICE)
     for name in svc.service_files():
         (UNITS / name).unlink(missing_ok=True)
     svc.ctl("daemon-reload")

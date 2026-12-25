@@ -31,9 +31,9 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.3.0"
+VERSION = "v2.4.0-beta.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
 
@@ -570,6 +570,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
             svc.ctl("restart", TIMER)
+        if install and not svc.active(svc.DOWNLOAD_SOCKET):
+            raise RuntimeError("客户端下载套接字未运行。")
         for unit in (WEB, CORE, TIMER):
             if not svc.active(unit):
                 raise RuntimeError(f"{unit} 未运行。")
@@ -609,6 +611,8 @@ def uninstall():
     performance.restore()
     svc.ctl("disable", "--now", TIMER, CORE, WEB)
     svc.ctl("stop", RENEW, check=False)
+    svc.ctl("stop", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE)
+    svc.ctl("clean", "--what=cache", svc.DOWNLOAD_SERVICE)
     for name in svc.service_files():
         (UNITS / name).unlink(missing_ok=True)
     svc.ctl("daemon-reload")

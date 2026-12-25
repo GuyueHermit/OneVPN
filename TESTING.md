@@ -1,5 +1,13 @@
 # OneVPN 测试说明
 
+## v2.4.0-beta.1 验收
+
+在 Ubuntu 26.04.1 LTS x86_64 的隔离 QEMU 中，从 v2.3.0 七协议、独立设备和 HY2 跳跃配置升级，比较升级前后 `settings` 和 `credentials`。重建后安装包逐字节相同。运行 `unshare -n python3 -Bm unittest discover -s tests`，194 项全部通过。Windows Python 3.9 和 3.14 各通过 192 项，跳过两项 POSIX 专属测试。
+
+- 用 `python3 -B -m unittest discover -s tests -p test_downloads.py` 重放缓存、并发、下载校验与 Range 用例，不需要外网。推荐模式、Shadowrocket、Concord、设备健康和两组分流集成测试均通过。
+- 隔离机通过临时 systemd 覆盖，仅替换下载服务的 `fetch` 函数。依次返回旧包、截断新版、断网、完整新版。实际 Caddy 和 Unix 套接字返回正确的 200、206、416，更新中断时旧版仍可用。错误令牌和 POST 返回 404，预取被拒绝。卸载后缓存、套接字均已清理。勿在生产环境注入测试包。
+- 浏览器检查包括 Windows Chrome 和 Edge 实际加载、390 px 手机布局预览。点击下载前，订阅访问不触发上游请求。核对安装包 SHA-256，并对相同 ETag 请求 256 至 1023 字节，确认 206 响应逐字节一致。未在 Android 或 iOS 真机安装客户端。
+
 ## v2.3.0 验收
 
 - 通过 `python3 -B -m unittest discover -s tests` 检查 186 项。Windows 跳过一项 POSIX SIGKILL 测试。

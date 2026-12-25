@@ -245,7 +245,11 @@ def main(root):
         assert get(primary, 200, windows) == files["clash.yaml"]
         assert get(primary, 200, "Clash-Verge", "text/html") == files["clash.yaml"]
         css = get(primary.replace("clash.yaml", "import.css"), 200, windows)
-        assert "body{margin:0" in css and ".win{order:-1;" in css
+        assert "body{margin:0" in get(primary.replace("clash.yaml", "base.css"), 200, windows)
+        assert ".win{order:-1;" in css
+        for kind in ("windows", "android"):
+            assert f'download href="{kind}"' in desktop
+            get("/s/wrong/" + kind, 404)
         android = "Mozilla/5.0 (Linux; Android 15) Chrome/131 Mobile Safari/537.36"
         mobile = get(primary, 200, android, "text/html")
         assert get(primary, 200, android) == files["clash.yaml"]
