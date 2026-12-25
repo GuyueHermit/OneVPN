@@ -62,6 +62,25 @@ class Cache(unittest.TestCase):
             f.seek(d.HEADER)
             return info[0], status, f.read()
 
+    def test_range_reuses_only_unchanged_cache(self):
+        self.get()
+        with patch.object(d, "check_stream", wraps=d.check_stream) as check:
+            self.assertEqual(self.get()[2], self.data)
+            check.assert_not_called()
+            with (self.root / "windows.pkg").open("ab") as f:
+                f.write(b"x")
+            with self.assertRaises(OSError):
+                d.acquire("windows", False)
+            check.assert_called_once()
+
+    def test_linux_assets(self):
+        for arch in ("amd64", "arm64"):
+            for ext in ("deb", "rpm", "AppImage"):
+                repo, template, magic = d.CLIENTS[f"linux-{arch}-{ext.lower()}"]
+                self.assertEqual(repo, "concord-net/FlClash")
+                self.assertEqual(template.format("1.2.3"), f"FlClash-1.2.3-linux-{arch}.{ext}")
+                self.assertTrue(magic)
+
     def test_lazy_and_concurrent(self):
         with self.assertRaises(OSError):
             d.acquire("windows", False)

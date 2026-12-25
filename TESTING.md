@@ -1,5 +1,19 @@
 # OneVPN 测试说明
 
+## v2.5.0 验收
+
+Ubuntu 26.04.1 LTS x86_64 隔离 QEMU，从 v2.4.0 七协议、HY2 跳跃及独立设备升级。对比完整凭据和配置，允许新增 `web_h3`。单文件重建一致，`unshare -n python3 -Bm unittest discover -s tests` 通过 198 项。Windows Python 3.9、3.14 各通过 196 项，另跳过两项 POSIX 测试。运行推荐模式、Shadowrocket、Concord、设备健康检查和两种路由测试。
+
+在一次性虚拟机中用独立 UDP 进程占用网页同号端口，以及显式传入 `--no-http3`，分别验证 TCP 下载正常且无 Alt-Svc，释放端口重新安装后确认恢复。下载服务使用模拟上游验证正常更新、断流、离线、缓存回退、Range、越界、无效令牌和预取拒绝。另核对 FlClash v0.9.7 的六个 Linux 包及对应发布摘要。未测试各发行版桌面安装与协议注册。
+
+可选 HTTP/3 端到端复测需要 aioquic。在可信终端执行以下命令，输入隔离环境的主订阅 URL。测试检查 ALPN、页面、2 MiB 测速与 DEB 前 32 字节。首次获取可能在服务器缓存完整安装包。公网受信任证书可省略 CA 路径。
+
+```bash
+read -rs url
+printf '%s\n' "$url" | python3 tests/http3_client.py /path/to/lab-ca.crt --range
+unset url
+```
+
 ## v2.4.0 验收
 
 在 Ubuntu 26.04.1 LTS x86_64 的隔离 QEMU 中，从 v2.3.0 七协议、独立设备和 HY2 跳跃配置升级，比较升级前后 `settings` 和 `credentials`。重建后安装包逐字节相同。运行 `unshare -n python3 -Bm unittest discover -s tests`，194 项全部通过。Windows Python 3.9 和 3.14 各通过 192 项，跳过两项 POSIX 专属测试。

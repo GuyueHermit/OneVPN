@@ -247,6 +247,11 @@ def main(root):
         css = get(primary.replace("clash.yaml", "import.css"), 200, windows)
         assert "body{margin:0" in get(primary.replace("clash.yaml", "base.css"), 200, windows)
         assert ".win{order:-1;" in css
+        linux = "Mozilla/5.0 (X11; Linux x86_64) Firefox/140"
+        assert ".linux{order:-1;" in get(primary.replace("clash.yaml", "import.css"), 200, linux)
+        assert "nextHopProtocol" in get(primary.replace("clash.yaml", "copy.js"), 200, linux)
+        for kind in ("speed", "linux-amd64-deb", "linux-arm64-rpm", "linux-arm64-appimage"):
+            get("/s/wrong/" + kind, 404)
         for kind in ("windows", "android"):
             assert f'download href="{kind}"' in desktop
             get("/s/wrong/" + kind, 404)

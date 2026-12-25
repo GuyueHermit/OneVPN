@@ -19,6 +19,10 @@ CLIENTS = {
     "windows": ("clash-verge-rev/clash-verge-rev", "Clash.Verge_{}_x64-setup.exe", b"MZ"),
     "android": ("concord-net/FlClash", "FlClash-{}-android-arm64.apk", b"PK\x03\x04"),
 }
+for arch in ("amd64", "arm64"):
+    for ext, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb"), ("AppImage", b"\x7fELF")):
+        CLIENTS[f"linux-{arch}-{ext.lower()}"] = (
+            "concord-net/FlClash", "FlClash-{}-linux-" + arch + "." + ext, magic)
 ROOT = Path("/var/cache/onevpn-download")
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
@@ -27,6 +31,7 @@ HEADER = 256
 TTL = 300
 LOCKS = {k: threading.Lock() for k in CLIENTS}
 CHECKS = {}
+VERIFIED = {}
 
 
 class Redirects(HTTPRedirectHandler):
@@ -91,12 +96,23 @@ def check_stream(source, key, info, dest=None):
         raise ValueError("package digest mismatch")
 
 
+def signature(f):
+    s = os.fstat(f.fileno())
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
 def cached(path, key):
     try:
         with path.open("rb") as f:
+            stamp = signature(f)
+            if VERIFIED.get(key, (None,))[0] == stamp:
+                return VERIFIED[key][1]
             info = tuple(json.loads(f.read(HEADER)))
             validate(info)
             check_stream(f, key, info)
+            if signature(f) != stamp:
+                return None
+            VERIFIED[key] = (stamp, info)
             return info
     except (OSError, ValueError, TypeError, RecursionError):
         return None
@@ -148,7 +164,11 @@ def acquire(key, refresh=True):
             old = cached(path, key)
         if not old:
             raise OSError("no verified download")
-        return path.open("rb"), old, status
+        file = path.open("rb")
+        if signature(file) != VERIFIED[key][0]:
+            file.close()
+            raise OSError("cache changed")
+        return file, old, status
 
 
 def byte_range(value, size):
@@ -169,10 +189,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         key = self.path.removeprefix("/")
-        if key not in CLIENTS:
+        if key not in CLIENTS and key != "speed":
             return self.send_error(404)
         if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
             return self.send_error(403)
+        if key == "speed":
+            # Explicit same-origin test, never a GitHub request or a background probe.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "private, no-store, no-transform")
+            self.send_header("Content-Length", str(2 << 20))
+            self.end_headers()
+            if self.command == "GET":
+                block = os.urandom(BLOCK)
+                for _ in range((2 << 20) // BLOCK):
+                    self.wfile.write(block)
+            return
         try:
             file, (version, digest, size), status = acquire(key, self.command == "GET")
         except OSError:
@@ -211,13 +243,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command == "HEAD":
                 return
-            file.seek(HEADER + start)
-            while length:
-                chunk = file.read(min(BLOCK, length))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                length -= len(chunk)
+            # socket.sendfile falls back to ordinary sends where needed.
+            self.connection.sendfile(file, offset=HEADER + start, count=length)
 
     do_HEAD = do_GET
 

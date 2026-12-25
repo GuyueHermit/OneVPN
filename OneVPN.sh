@@ -233,6 +233,11 @@ def bindings(settings, pending=()):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
+    if settings.get("web_h3"):
+        endpoint = ("udp", settings["ports"]["web"])
+        if endpoint in used:
+            raise ValueError("HTTP/3 与现有节点 UDP 端口冲突。")
+        used[endpoint] = "web"
     return used
 
 
@@ -690,6 +695,37 @@ def subscription_base(settings, token):
 COPY_JS = """const button = document.querySelector('button');
 const input = document.querySelector('input');
 const more = document.querySelector('details');
+function protocol(value) {
+  if (/^h3(-|$)/.test(value)) return 'HTTP/3 · QUIC';
+  if (value === 'h2') return 'HTTP/2 · TCP';
+  if (value === 'http/1.1') return 'HTTP/1.1 · TCP';
+  return '协议未报告';
+}
+const timing = (type) => performance.getEntriesByType?.(type) || [];
+const footer = document.querySelector('footer');
+const badge = document.createElement('strong');
+badge.textContent = '页面连接  ' + protocol(timing('navigation')[0]?.nextHopProtocol);
+footer.prepend(badge);
+
+const linux = document.createElement('article');
+linux.className = 'linux';
+linux.innerHTML = '<h2><span>FlClash<small>Linux · 请核对系统与架构</small></span></h2>' +
+  '<label>安装包<select aria-label="安装包"><option value="deb">DEB · Ubuntu / Debian</option>' +
+  '<option value="rpm">RPM · Fedora / RHEL</option><option value="appimage">AppImage</option></select></label>' +
+  '<label>处理器<select aria-label="处理器"><option value="amd64">x64</option><option value="arm64">ARM64</option></select></label>' +
+  '<a download>↓ 下载客户端</a>';
+linux.append(document.querySelector('.android a:last-child').cloneNode(true));
+document.querySelector('.android').after(linux);
+const [format, arch] = linux.querySelectorAll('select');
+function choosePackage() {
+  linux.querySelector('[download]').href = 'linux-' + arch.value + '-' + format.value;
+}
+const platform = navigator.platform + ' ' + navigator.userAgent;
+if (/aarch64|arm64/i.test(platform)) arch.value = 'arm64';
+if (/fedora|red hat|centos|suse/i.test(platform)) format.value = 'rpm';
+if (/arch linux|manjaro/i.test(platform)) format.value = 'appimage';
+linux.addEventListener('change', choosePackage);
+choosePackage();
 const cards = Array.from(document.querySelectorAll('article'));
 const main = cards.find(card => getComputedStyle(card).order === '-1') || cards[0];
 const status = document.createElement('p');
@@ -707,13 +743,42 @@ for (const link of document.querySelectorAll('a[download]')) {
   source.href = 'https://github.com/' + repo + '/releases';
   source.textContent = (win ? 'Clash Verge' : 'FlClash') + ' 源码 · GPLv3 ↗';
   source.rel = 'noreferrer';
-  extra.append(source);
+  if (!link.closest('.linux')) extra.append(source);
   link.addEventListener('click', () => {
     link.closest('article').append(status);
     status.textContent = '正在准备安装包，首次下载请稍候。上游不可用时使用已校验的缓存版本。';
     setTimeout(() => status.textContent = '', 45000);
   });
 }
+const speed = document.createElement('button');
+speed.textContent = '下载测速 · 2 MiB';
+const output = document.createElement('output');
+output.setAttribute('aria-live', 'polite');
+more.append(speed, output);
+speed.onclick = async () => {
+  speed.disabled = true;
+  output.textContent = '正在从当前服务器下载…';
+  const url = new URL('speed', location.href);
+  url.searchParams.set('sample', Date.now());
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const start = performance.now();
+    const response = await fetch(url, {cache: 'no-store', signal: controller.signal, redirect: 'error'});
+    if (!response.ok) throw Error();
+    const bytes = (await response.arrayBuffer()).byteLength;
+    const elapsed = performance.now() - start;
+    if (bytes !== 2097152 || elapsed <= 0) throw Error();
+    const entry = performance.getEntriesByName(url.href).pop();
+    output.textContent = (bytes * 8 / elapsed / 1000).toFixed(2) + ' Mbps · ' +
+      protocol(entry?.nextHopProtocol) + '（含首包等待）';
+  } catch {
+    output.textContent = '未完成测速，请稍后再试。';
+  } finally {
+    clearTimeout(timer);
+    speed.disabled = false;
+  }
+};
 more.hidden = false;
 button.hidden = false;
 button.onclick = async () => {
@@ -785,6 +850,14 @@ aside{border-top:1px solid #e6ecef;display:flex;align-items:center;justify-conte
 button{background:none;border:0;color:#086653;padding:0}
 button[hidden]{display:none}
 input{width:100%;font-size:16px;border:1px solid #9bbab6;border-radius:8px;padding:8px}
+footer strong{display:block;color:#196753;margin-bottom:4px;font-weight:600}
+.linux label{color:#53697b;font-size:13px;min-width:0}
+select{display:block;box-sizing:border-box;width:100%;min-height:40px;margin-top:4px;
+ background:white;border:1px solid #cedde1;border-radius:9px;color:#173a46;font-size:14px}
+.linux h2:before{content:"$_";display:grid;place-items:center;font:700 19px monospace;color:#d4ffee;background:#173848}
+details>button{border-top:1px solid #e6ecef;border-radius:0;width:100%;justify-content:start;font-size:14px}
+output{display:block;color:#20584d;font-size:14px;margin-bottom:12px}
+output:empty{display:none}
 footer{text-align:center;color:#5b707d;background:#f6f9fb;padding:15px;font-size:13px}
 :focus-visible{outline:3px solid #298ac4;outline-offset:3px}
 @media(max-width:365px){header span,aside{font-size:13px}h1{font-size:25px}article{gap:14px 8px}}
@@ -805,13 +878,15 @@ def import_styles(tokens):
     yield asset("copy.js", COPY_JS, "text/javascript")
     yield asset("base.css", IMPORT_CSS, "text/css")
     for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
-                               ("", ".win")):
+                               ("linux|x11", ".linux"), ("", ".win")):
         styles = selector + "{order:-1;}"
         yield asset("import.css", styles, "text/css", platform)
     # Match the full private path before stripping the credential and forwarding locally.
-    for key in ("windows", "android"):
+    for key in ("windows", "android", "linux-*", "speed"):
+        # The Unix backend accepts only fixed filenames, never paths or URLs.
+        filename = "{http.request.uri.path.file}" if key == "linux-*" else key
         yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/{key}" for t in tokens]}],
-               "handle": [{"handler": "rewrite", "uri": "/" + key + "?"},
+               "handle": [{"handler": "rewrite", "uri": "/" + filename + "?"},
                           {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
                            "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
                "terminal": True}
@@ -851,12 +926,12 @@ def import_route(settings, token):
     page = page.replace(">\n<", "><")
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
-                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android))"},
+                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android|linux|x11))"},
                                      "Accept": {"pattern": "(?i)text/html"}}}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": page, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
-            "Content-Security-Policy": [f"default-src 'none'; script-src '{COPY_HASH}'; style-src 'self'; base-uri 'none'; "
+            "Content-Security-Policy": [f"default-src 'none'; script-src '{COPY_HASH}'; style-src 'self'; connect-src 'self'; base-uri 'none'; "
                                         "form-action 'none'; frame-ancestors 'none'"],
             "X-Content-Type-Options": ["nosniff"], "X-Robots-Tag": ["noindex, nofollow"]}}],
         "terminal": True}
@@ -876,16 +951,14 @@ def web_config(settings, token, cert, key, docs):
         route = {
             "match": match,
             "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
-                "Content-Type": [mime + "; charset=utf-8"], "Cache-Control": ["private, no-store"],
-                "Vary": ["User-Agent, Accept"],
-                "X-Content-Type-Options": ["nosniff"], "Content-Disposition": ["attachment; filename=" + filename]}}],
+                "Content-Type": [mime + "; charset=utf-8"], "Content-Disposition": ["attachment; filename=" + filename]}}],
             "terminal": True}
         if filename == "shadowrocket.yaml":
             routes.insert(0, route)
         else:
             routes.append(route)
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
-    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
+    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2", "h3"] if settings.get("web_h3") else ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],
            "automatic_https": {"disable": True}, "routes": routes,
            "read_header_timeout": "10s", "idle_timeout": "45s", "max_header_bytes": 16384}
@@ -950,6 +1023,11 @@ def render(settings, cred, cert, key):
         tokens.append(token)
         other = web_config(cfg, token, cert, key, extra)
         routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
+    # Share static document headers across devices to stay within the credential limit.
+    routes.insert(0, {"match": [{"path": [f"/s/{t}/*" for t in tokens]}],
+                      "handle": [{"handler": "headers", "response": {"set": {
+                          "Cache-Control": ["private, no-store"], "Vary": ["User-Agent, Accept"],
+                          "X-Content-Type-Options": ["nosniff"]}}}]})
     routes[-1:-1] = import_styles(tokens)
     return {"server.json": credential_json("server.json", config), "web.json": credential_json("web.json", web),
             **docs, **native_files(settings, cred)}
@@ -1395,6 +1473,13 @@ def preflight(settings, previous, fixed=(), credentials=None):
         assigned.update((net, replacement) for net in nets)
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+    # UDP for the web server has the lowest priority. Never move a node for H3.
+    settings.pop("web_h3", None)
+    udp_web = ("udp", ports["web"])
+    if (udp_web not in assigned and ports["web"] not in reserved and ports["web"] not in extras
+            and (free(*udp_web, allow_own=False) or (previous and previous.get("web_h3")
+                 and taken.get(udp_web) and taken[udp_web].issubset(service_sockets(WEB))))):
+        settings["web_h3"] = True
     bindings(settings)
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
@@ -3321,6 +3406,13 @@ def matches(lines, key):
     return matched
 
 
+def web_udp_denied(port):
+    if not shutil.which("ufw") or not run("ufw", "status").startswith("Status: active"):
+        return False
+    lines = matches(ufw_state(), f"{port}/udp")
+    return any(re.search(r"\b(deny|reject|limit)\b", line.partition(" comment ")[0]) for line in lines)
+
+
 def owned(lines, key, tag):
     return matches(lines, key) in ([f"ufw allow {key} comment '{tag}'"], [f"ufw allow {key} comment {tag}"])
 
@@ -3474,6 +3566,10 @@ CLIENTS = {
     "windows": ("clash-verge-rev/clash-verge-rev", "Clash.Verge_{}_x64-setup.exe", b"MZ"),
     "android": ("concord-net/FlClash", "FlClash-{}-android-arm64.apk", b"PK\x03\x04"),
 }
+for arch in ("amd64", "arm64"):
+    for ext, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb"), ("AppImage", b"\x7fELF")):
+        CLIENTS[f"linux-{arch}-{ext.lower()}"] = (
+            "concord-net/FlClash", "FlClash-{}-linux-" + arch + "." + ext, magic)
 ROOT = Path("/var/cache/onevpn-download")
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
@@ -3482,6 +3578,7 @@ HEADER = 256
 TTL = 300
 LOCKS = {k: threading.Lock() for k in CLIENTS}
 CHECKS = {}
+VERIFIED = {}
 
 
 class Redirects(HTTPRedirectHandler):
@@ -3546,12 +3643,23 @@ def check_stream(source, key, info, dest=None):
         raise ValueError("package digest mismatch")
 
 
+def signature(f):
+    s = os.fstat(f.fileno())
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
 def cached(path, key):
     try:
         with path.open("rb") as f:
+            stamp = signature(f)
+            if VERIFIED.get(key, (None,))[0] == stamp:
+                return VERIFIED[key][1]
             info = tuple(json.loads(f.read(HEADER)))
             validate(info)
             check_stream(f, key, info)
+            if signature(f) != stamp:
+                return None
+            VERIFIED[key] = (stamp, info)
             return info
     except (OSError, ValueError, TypeError, RecursionError):
         return None
@@ -3603,7 +3711,11 @@ def acquire(key, refresh=True):
             old = cached(path, key)
         if not old:
             raise OSError("no verified download")
-        return path.open("rb"), old, status
+        file = path.open("rb")
+        if signature(file) != VERIFIED[key][0]:
+            file.close()
+            raise OSError("cache changed")
+        return file, old, status
 
 
 def byte_range(value, size):
@@ -3624,10 +3736,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         key = self.path.removeprefix("/")
-        if key not in CLIENTS:
+        if key not in CLIENTS and key != "speed":
             return self.send_error(404)
         if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
             return self.send_error(403)
+        if key == "speed":
+            # Explicit same-origin test, never a GitHub request or a background probe.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "private, no-store, no-transform")
+            self.send_header("Content-Length", str(2 << 20))
+            self.end_headers()
+            if self.command == "GET":
+                block = os.urandom(BLOCK)
+                for _ in range((2 << 20) // BLOCK):
+                    self.wfile.write(block)
+            return
         try:
             file, (version, digest, size), status = acquire(key, self.command == "GET")
         except OSError:
@@ -3666,13 +3790,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command == "HEAD":
                 return
-            file.seek(HEADER + start)
-            while length:
-                chunk = file.read(min(BLOCK, length))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                length -= len(chunk)
+            # socket.sendfile falls back to ordinary sends where needed.
+            self.connection.sendfile(file, offset=HEADER + start, count=length)
 
     do_HEAD = do_GET
 
@@ -3768,7 +3887,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.4.0"
+VERSION = "v2.5.0"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -3795,6 +3914,7 @@ def parser():
     hop = deploy.add_mutually_exclusive_group()
     hop.add_argument("--hy2-hop", metavar="START-END", help="为 Mihomo 启用额外的 HY2 跳跃端口，需 nft 和云端放行")
     hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
+    deploy.add_argument("--no-http3", action="store_true", help="仅使用 HTTP/1.1 与 HTTP/2，不新增网页 UDP 监听")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
@@ -4085,6 +4205,7 @@ def check_egress(family):
 
 def check_params(args, old):
     cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    cfg.pop("web_h3", None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
     if args.hy2_hop is not None:
@@ -4135,6 +4256,8 @@ def show_ports(cfg):
     for (net, port), name in svc.ports_for(cfg).items():
         method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
         label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
+        if name == "web" and net == "udp":
+            label = "HTTP/3 订阅和下载"
         print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
     print("请同时检查云安全组与主机防火墙。")
 
@@ -4459,6 +4582,12 @@ def install_plan(args, previous, limited=False, credentials=None):
     if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
         raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
     svc.preflight(cfg, previous, fixed_ports(args), credentials)
+    if args.no_http3 or (cfg.get("web_h3") and exposure.web_udp_denied(cfg["ports"]["web"])):
+        cfg.pop("web_h3", None)
+    if cfg.get("web_h3"):
+        print(f"订阅及下载支持 HTTP/3，请确认云安全组允许 UDP {cfg['ports']['web']}。仍支持 HTTP/2 和 HTTP/1.1。")
+    else:
+        print("网页 UDP 端口不可用或已禁用 HTTP/3，保留 HTTP/2 和 HTTP/1.1。")
     if args.plan:
         exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
     return cfg, interactive

@@ -57,6 +57,23 @@ class History(Isolated):
         svc.preflight(cfg, previous, app.fixed_ports(parsed), cred)
         return json.loads(json.dumps(cfg))
 
+    def test_h3_yields_to_node_and_foreign_socket(self):
+        first = self.step(None, "--port", "web=443", "--port", "hy2=443")
+        self.assertFalse(first.get("web_h3"))
+        active = self.step(first, "--port", "hy2=19115")
+        self.assertTrue(active["web_h3"])
+        self.table.return_value = {("udp", 443): {999}}
+        fallback = self.step(active)
+        self.assertFalse(fallback.get("web_h3"))
+        self.assertEqual(active["ports"], fallback["ports"])
+
+    def test_h3_respects_udp_firewall_denials(self):
+        self.mock(fw.shutil, "which", return_value="ufw")
+        self.mock(fw, "run", return_value="Status: active")
+        self.mock(fw, "ufw_state", return_value=["ufw deny 443/tcp", "ufw reject 500:600/udp"])
+        self.assertFalse(fw.web_udp_denied(443))
+        self.assertTrue(fw.web_udp_denied(555))
+
     def pause(self):
         first = self.step(None, "--mode", "lite", "--port", "ss=17888", "--port", "snell=17889")
         return self.step(first, "--only", "reality,hy2")

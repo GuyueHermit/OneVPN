@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.4.0"
+VERSION = "v2.5.0"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -58,6 +58,7 @@ def parser():
     hop = deploy.add_mutually_exclusive_group()
     hop.add_argument("--hy2-hop", metavar="START-END", help="为 Mihomo 启用额外的 HY2 跳跃端口，需 nft 和云端放行")
     hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
+    deploy.add_argument("--no-http3", action="store_true", help="仅使用 HTTP/1.1 与 HTTP/2，不新增网页 UDP 监听")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
@@ -348,6 +349,7 @@ def check_egress(family):
 
 def check_params(args, old):
     cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    cfg.pop("web_h3", None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
     if args.hy2_hop is not None:
@@ -398,6 +400,8 @@ def show_ports(cfg):
     for (net, port), name in svc.ports_for(cfg).items():
         method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
         label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
+        if name == "web" and net == "udp":
+            label = "HTTP/3 订阅和下载"
         print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
     print("请同时检查云安全组与主机防火墙。")
 
@@ -722,6 +726,12 @@ def install_plan(args, previous, limited=False, credentials=None):
     if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
         raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
     svc.preflight(cfg, previous, fixed_ports(args), credentials)
+    if args.no_http3 or (cfg.get("web_h3") and exposure.web_udp_denied(cfg["ports"]["web"])):
+        cfg.pop("web_h3", None)
+    if cfg.get("web_h3"):
+        print(f"订阅及下载支持 HTTP/3，请确认云安全组允许 UDP {cfg['ports']['web']}。仍支持 HTTP/2 和 HTTP/1.1。")
+    else:
+        print("网页 UDP 端口不可用或已禁用 HTTP/3，保留 HTTP/2 和 HTTP/1.1。")
     if args.plan:
         exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
     return cfg, interactive

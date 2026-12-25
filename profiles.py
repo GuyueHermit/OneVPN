@@ -167,6 +167,11 @@ def bindings(settings, pending=()):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
+    if settings.get("web_h3"):
+        endpoint = ("udp", settings["ports"]["web"])
+        if endpoint in used:
+            raise ValueError("HTTP/3 与现有节点 UDP 端口冲突。")
+        used[endpoint] = "web"
     return used
 
 
@@ -624,6 +629,37 @@ def subscription_base(settings, token):
 COPY_JS = """const button = document.querySelector('button');
 const input = document.querySelector('input');
 const more = document.querySelector('details');
+function protocol(value) {
+  if (/^h3(-|$)/.test(value)) return 'HTTP/3 · QUIC';
+  if (value === 'h2') return 'HTTP/2 · TCP';
+  if (value === 'http/1.1') return 'HTTP/1.1 · TCP';
+  return '协议未报告';
+}
+const timing = (type) => performance.getEntriesByType?.(type) || [];
+const footer = document.querySelector('footer');
+const badge = document.createElement('strong');
+badge.textContent = '页面连接  ' + protocol(timing('navigation')[0]?.nextHopProtocol);
+footer.prepend(badge);
+
+const linux = document.createElement('article');
+linux.className = 'linux';
+linux.innerHTML = '<h2><span>FlClash<small>Linux · 请核对系统与架构</small></span></h2>' +
+  '<label>安装包<select aria-label="安装包"><option value="deb">DEB · Ubuntu / Debian</option>' +
+  '<option value="rpm">RPM · Fedora / RHEL</option><option value="appimage">AppImage</option></select></label>' +
+  '<label>处理器<select aria-label="处理器"><option value="amd64">x64</option><option value="arm64">ARM64</option></select></label>' +
+  '<a download>↓ 下载客户端</a>';
+linux.append(document.querySelector('.android a:last-child').cloneNode(true));
+document.querySelector('.android').after(linux);
+const [format, arch] = linux.querySelectorAll('select');
+function choosePackage() {
+  linux.querySelector('[download]').href = 'linux-' + arch.value + '-' + format.value;
+}
+const platform = navigator.platform + ' ' + navigator.userAgent;
+if (/aarch64|arm64/i.test(platform)) arch.value = 'arm64';
+if (/fedora|red hat|centos|suse/i.test(platform)) format.value = 'rpm';
+if (/arch linux|manjaro/i.test(platform)) format.value = 'appimage';
+linux.addEventListener('change', choosePackage);
+choosePackage();
 const cards = Array.from(document.querySelectorAll('article'));
 const main = cards.find(card => getComputedStyle(card).order === '-1') || cards[0];
 const status = document.createElement('p');
@@ -641,13 +677,42 @@ for (const link of document.querySelectorAll('a[download]')) {
   source.href = 'https://github.com/' + repo + '/releases';
   source.textContent = (win ? 'Clash Verge' : 'FlClash') + ' 源码 · GPLv3 ↗';
   source.rel = 'noreferrer';
-  extra.append(source);
+  if (!link.closest('.linux')) extra.append(source);
   link.addEventListener('click', () => {
     link.closest('article').append(status);
     status.textContent = '正在准备安装包，首次下载请稍候。上游不可用时使用已校验的缓存版本。';
     setTimeout(() => status.textContent = '', 45000);
   });
 }
+const speed = document.createElement('button');
+speed.textContent = '下载测速 · 2 MiB';
+const output = document.createElement('output');
+output.setAttribute('aria-live', 'polite');
+more.append(speed, output);
+speed.onclick = async () => {
+  speed.disabled = true;
+  output.textContent = '正在从当前服务器下载…';
+  const url = new URL('speed', location.href);
+  url.searchParams.set('sample', Date.now());
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const start = performance.now();
+    const response = await fetch(url, {cache: 'no-store', signal: controller.signal, redirect: 'error'});
+    if (!response.ok) throw Error();
+    const bytes = (await response.arrayBuffer()).byteLength;
+    const elapsed = performance.now() - start;
+    if (bytes !== 2097152 || elapsed <= 0) throw Error();
+    const entry = performance.getEntriesByName(url.href).pop();
+    output.textContent = (bytes * 8 / elapsed / 1000).toFixed(2) + ' Mbps · ' +
+      protocol(entry?.nextHopProtocol) + '（含首包等待）';
+  } catch {
+    output.textContent = '未完成测速，请稍后再试。';
+  } finally {
+    clearTimeout(timer);
+    speed.disabled = false;
+  }
+};
 more.hidden = false;
 button.hidden = false;
 button.onclick = async () => {
@@ -719,6 +784,14 @@ aside{border-top:1px solid #e6ecef;display:flex;align-items:center;justify-conte
 button{background:none;border:0;color:#086653;padding:0}
 button[hidden]{display:none}
 input{width:100%;font-size:16px;border:1px solid #9bbab6;border-radius:8px;padding:8px}
+footer strong{display:block;color:#196753;margin-bottom:4px;font-weight:600}
+.linux label{color:#53697b;font-size:13px;min-width:0}
+select{display:block;box-sizing:border-box;width:100%;min-height:40px;margin-top:4px;
+ background:white;border:1px solid #cedde1;border-radius:9px;color:#173a46;font-size:14px}
+.linux h2:before{content:"$_";display:grid;place-items:center;font:700 19px monospace;color:#d4ffee;background:#173848}
+details>button{border-top:1px solid #e6ecef;border-radius:0;width:100%;justify-content:start;font-size:14px}
+output{display:block;color:#20584d;font-size:14px;margin-bottom:12px}
+output:empty{display:none}
 footer{text-align:center;color:#5b707d;background:#f6f9fb;padding:15px;font-size:13px}
 :focus-visible{outline:3px solid #298ac4;outline-offset:3px}
 @media(max-width:365px){header span,aside{font-size:13px}h1{font-size:25px}article{gap:14px 8px}}
@@ -739,13 +812,15 @@ def import_styles(tokens):
     yield asset("copy.js", COPY_JS, "text/javascript")
     yield asset("base.css", IMPORT_CSS, "text/css")
     for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
-                               ("", ".win")):
+                               ("linux|x11", ".linux"), ("", ".win")):
         styles = selector + "{order:-1;}"
         yield asset("import.css", styles, "text/css", platform)
     # Match the full private path before stripping the credential and forwarding locally.
-    for key in ("windows", "android"):
+    for key in ("windows", "android", "linux-*", "speed"):
+        # The Unix backend accepts only fixed filenames, never paths or URLs.
+        filename = "{http.request.uri.path.file}" if key == "linux-*" else key
         yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/{key}" for t in tokens]}],
-               "handle": [{"handler": "rewrite", "uri": "/" + key + "?"},
+               "handle": [{"handler": "rewrite", "uri": "/" + filename + "?"},
                           {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
                            "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
                "terminal": True}
@@ -785,12 +860,12 @@ def import_route(settings, token):
     page = page.replace(">\n<", "><")
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
-                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android))"},
+                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android|linux|x11))"},
                                      "Accept": {"pattern": "(?i)text/html"}}}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": page, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
-            "Content-Security-Policy": [f"default-src 'none'; script-src '{COPY_HASH}'; style-src 'self'; base-uri 'none'; "
+            "Content-Security-Policy": [f"default-src 'none'; script-src '{COPY_HASH}'; style-src 'self'; connect-src 'self'; base-uri 'none'; "
                                         "form-action 'none'; frame-ancestors 'none'"],
             "X-Content-Type-Options": ["nosniff"], "X-Robots-Tag": ["noindex, nofollow"]}}],
         "terminal": True}
@@ -810,16 +885,14 @@ def web_config(settings, token, cert, key, docs):
         route = {
             "match": match,
             "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
-                "Content-Type": [mime + "; charset=utf-8"], "Cache-Control": ["private, no-store"],
-                "Vary": ["User-Agent, Accept"],
-                "X-Content-Type-Options": ["nosniff"], "Content-Disposition": ["attachment; filename=" + filename]}}],
+                "Content-Type": [mime + "; charset=utf-8"], "Content-Disposition": ["attachment; filename=" + filename]}}],
             "terminal": True}
         if filename == "shadowrocket.yaml":
             routes.insert(0, route)
         else:
             routes.append(route)
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
-    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
+    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2", "h3"] if settings.get("web_h3") else ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],
            "automatic_https": {"disable": True}, "routes": routes,
            "read_header_timeout": "10s", "idle_timeout": "45s", "max_header_bytes": 16384}
@@ -884,6 +957,11 @@ def render(settings, cred, cert, key):
         tokens.append(token)
         other = web_config(cfg, token, cert, key, extra)
         routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
+    # Share static document headers across devices to stay within the credential limit.
+    routes.insert(0, {"match": [{"path": [f"/s/{t}/*" for t in tokens]}],
+                      "handle": [{"handler": "headers", "response": {"set": {
+                          "Cache-Control": ["private, no-store"], "Vary": ["User-Agent, Accept"],
+                          "X-Content-Type-Options": ["nosniff"]}}}]})
     routes[-1:-1] = import_styles(tokens)
     return {"server.json": credential_json("server.json", config), "web.json": credential_json("web.json", web),
             **docs, **native_files(settings, cred)}

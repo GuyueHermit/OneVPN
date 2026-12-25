@@ -16,11 +16,11 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，新装回车启用 IPv4 + IPv6，升级保留原选择，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。原来限制的地址族不可用时，回车保留原选择并取消升级。详见[代理出口](#代理出口)。
-5. **放行并导入。** 在云安全组按安装器列出的协议和端口放行。在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，选择 OneVPN 组的「稳定优先」。若客户端保留了之前的选择，可手动切换。Windows、安卓浏览器或 iPhone Safari 打开同一主链接可[下载客户端并一键导入](#浏览器导入)。
+5. **放行并导入。** 在云安全组按安装器列出的协议和端口放行。在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，选择 OneVPN 组的「稳定优先」。若客户端保留了之前的选择，可手动切换。Windows、Linux、安卓浏览器或 iPhone Safari 打开同一主链接可[下载客户端并一键导入](#浏览器导入)。
 
 默认按规则分流，局域网、国内网站和 Steam 游戏下载一般直连，境外网站和 Steam 商店通过 VPS 访问。支持自动检查证书续期。
 
-入口脚本优先从 [v2.4.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.4.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.5.0 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.0) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](TESTING.md#v221-验收)。
 
@@ -142,6 +142,12 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 用浏览器打开主订阅链接，选择 Windows x64 的 Clash Verge Rev 或 Android ARM64 的 FlClash 下载按钮。iOS 使用 App Store。安装后回到本页点导入。仅在请求下载时由 VPS 访问 GitHub，用户无需直接连接 GitHub。每个平台复用五分钟内的成功检查，失败后等待 30 秒再重试。若无法更新会提供已校验的缓存版本，请看文件名确认版本。
 
+Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / RHEL）或 AppImage，下载前请核对 x64 或 ARM64。如果系统没有注册导入协议，复制主链接手动添加订阅。Linux 选择器和测速需要 JavaScript。
+
+**下载连接。** 如果 HTTPS 同号 UDP 端口空闲且未检测到 UFW 拒绝规则，安装器会启用 HTTP/3。请在云安全组放行安装结果中列出的 UDP 端口。若 Hysteria 2 等已使用该端口，保留节点并使用 HTTP/2 或 HTTP/1.1。安装时可加 `--no-http3` 跳过本次启用。浏览器自行协商，首次访问可能先走 TCP，HTTP/3 不保证更快。
+
+页脚显示浏览器报告的本次页面连接协议。展开「其他设备与客户端」点击「下载测速」，可单独查看测速请求的协议和含首包等待的平均速度。每次从 VPS 下载 2 MiB，不经过 GitHub，不测速代理节点。安装包请求可能使用另一条连接。
+
 安装包来自 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases) 和 [FlClash](https://github.com/concord-net/FlClash/releases)，原样提供，源码及 GPLv3 许可见对应版本。服务核对 GitHub 发布的 SHA-256、文件长度和格式标识，未独立验证厂商签名。请核对系统安装提示。缓存占用 VPS 磁盘和流量，替换时需留出新版空间，卸载时自动清理。订阅链接同时授权下载，请勿公开。
 
 在 Windows 浏览器中打开主链接，在 Clash Verge Rev 卡片点击「一键导入」并允许打开应用。浏览器使用 [Clash Verge Rev 的 URL Scheme](https://www.clashverge.dev/guide/url_schemes.html)。如果系统没有注册该协议或其他应用接管了它，请直接复制地址栏链接，在 Clash Verge 的「订阅」中手动导入。
@@ -197,11 +203,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.4.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.4.0/OneVPN.sh -o OneVPN.sh
-echo '961c904f715c2255c209891b91b0d4fbd1f2f83f4dacd2fba1ff92b545061d95  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.0/OneVPN.sh -o OneVPN.sh
+echo '11963e8c072a2de2947b39ce5e35f78815d1eb2d99dd099606f9610dd2f27477  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

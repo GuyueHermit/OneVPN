@@ -355,6 +355,13 @@ def preflight(settings, previous, fixed=(), credentials=None):
         assigned.update((net, replacement) for net in nets)
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+    # UDP for the web server has the lowest priority. Never move a node for H3.
+    settings.pop("web_h3", None)
+    udp_web = ("udp", ports["web"])
+    if (udp_web not in assigned and ports["web"] not in reserved and ports["web"] not in extras
+            and (free(*udp_web, allow_own=False) or (previous and previous.get("web_h3")
+                 and taken.get(udp_web) and taken[udp_web].issubset(service_sockets(WEB))))):
+        settings["web_h3"] = True
     bindings(settings)
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
