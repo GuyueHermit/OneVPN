@@ -5,6 +5,7 @@ These tests never install a certificate in the operating system or change system
 """
 import concurrent.futures
 import contextlib
+import base64
 import hashlib
 import http.client
 import http.server
@@ -230,8 +231,29 @@ def main(root):
         for agent in (safari, "Mozilla/5.0 (Macintosh; Intel Mac OS X) Mobile/15E148 Safari/604.1"):
             page = get(primary, 200, agent, "text/html,application/xhtml+xml")
             assert f'shadowrocket://config/add/https://{HOST}:{ports["web"]}{dedicated}' in page
-            assert "<script" not in page and "PRIVATE KEY" not in page
+            assert page.count("<script") == 1 and "PRIVATE KEY" not in page
+            js = get(primary.replace("clash.yaml", "copy.js"), 200, agent)
+            digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
+            assert f'<script src="copy.js" integrity="sha256-{digest}" defer></script>' in page
+            assert "navigator.clipboard.writeText" in js and "一键复制链接" in page
+            get("/s/wrong/copy.js", 404)
             assert get(dedicated, 200, agent, "text/html") == files["shadowrocket.yaml"]
+        windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0"
+        desktop = get(primary, 200, windows, "text/html,application/xhtml+xml")
+        from urllib.parse import quote
+        assert "clash://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in desktop
+        assert get(primary, 200, windows) == files["clash.yaml"]
+        assert get(primary, 200, "Clash-Verge", "text/html") == files["clash.yaml"]
+        css = get(primary.replace("clash.yaml", "import.css"), 200, windows)
+        assert "body{margin:0" in css and ".win{order:-1;" in css
+        android = "Mozilla/5.0 (Linux; Android 15) Chrome/131 Mobile Safari/537.36"
+        mobile = get(primary, 200, android, "text/html")
+        assert get(primary, 200, android) == files["clash.yaml"]
+        for scheme in ("flclash", "clashmeta"):
+            assert scheme + "://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in mobile
+        for ua, selected in ((android, ".android"), (safari, ".ios")):
+            assert selected + "{order:-1;" in get(primary.replace("clash.yaml", "import.css"), 200, ua)
+        get("/s/wrong/import.css", 404)
         assert get(primary, 200, safari) == files["clash.yaml"]
         get("/s/wrong/clash.yaml", 404, safari, "text/html")
         get("/s/wrong/shadowrocket.yaml", 404, "Shadowrocket")

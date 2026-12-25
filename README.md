@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，新装回车启用 IPv4 + IPv6，升级保留原选择，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。原来限制的地址族不可用时，回车保留原选择并取消升级。详见[代理出口](#代理出口)。
-5. **放行并导入。** 在云安全组按安装器列出的协议和端口放行。在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，选择 OneVPN 组的「稳定优先」。若客户端保留了之前的选择，可手动切换。小火箭用户用 iPhone 的 Safari 打开同一链接，按[小火箭导入](#小火箭导入)选择纯 TUN 测试或原版一键配置。
+5. **放行并导入。** 在云安全组按安装器列出的协议和端口放行。在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，选择 OneVPN 组的「稳定优先」。若客户端保留了之前的选择，可手动切换。Windows、安卓浏览器或 iPhone Safari 打开同一主链接可[一键导入](#浏览器导入)。
 
 默认按规则分流，局域网、国内网站和 Steam 游戏下载一般直连，境外网站和 Steam 商店通过 VPS 访问。支持自动检查证书续期。
 
@@ -138,19 +138,19 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 **Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 和内置规则集的内核。
 
-### 小火箭导入
+### 浏览器导入
 
-**v2.3.0-beta.1 本地测试版，尚未发布。** 远程安装保持 v2.2.1。测试目录中的 `bash install.sh --version` 使用同目录测试包，并单独核验摘要。
+**v2.3.0-beta.2 本地测试版，尚未发布。** 远程安装保持 v2.2.1。测试目录中的 `bash install.sh --version` 使用同目录测试包，并单独核验摘要。
 
 ```text
-88164a136bfa7fccae818cda35f84389dfa6c5cea36916913398dbe5caf4ccf1  OneVPN.sh
+32039134290abdb07e66276f4327bfe7a8726a5b916503d241e0ea40b837e87e  OneVPN.sh
 ```
 
-在 Safari 打开原主链接，点「① 添加节点订阅」，确认首页出现节点，再返回 Safari 点「② 导入纯 TUN 配置」。在「配置」选用新文件，全局路由选择「配置」，断开重连。第一步使用完整 YAML 的节点，第二步使用原生 `shadowrocket.conf` 的分流和 [compatibility-mode = 3](https://github.com/LOWERTOP/Shadowrocket/wiki#隐式参数)。两部分需分别更新。客户端导入和实际 TUN 状态待 iPhone 验证。若节点未加载或原生规则不生效，使用原版一键入口并手动选择代理类型 None。
+在 Windows 浏览器中打开主链接，点击「导入 Clash Verge」并允许打开应用。浏览器使用 [Clash Verge Rev 的 URL Scheme](https://www.clashverge.dev/guide/url_schemes.html)。如果系统没有注册该协议或其他应用接管了它，请直接复制地址栏链接，在 Clash Verge 的「订阅」中手动导入。
 
-Clash 桌面与安卓、小火箭均内置微信、支付、电商、生活服务等 15 个域名后缀，优先级在局域网之后、Steam 之前。即使远端规则未就绪也能匹配。YAML 同步使用国内 DNS 策略，原生配置沿用直连 DNS。仅覆盖清单中的域名，不保证整个应用直连。
+在安卓浏览器中打开主链接，推荐「导入 FlClash」，也可以选择「Clash Meta for Android」。多个应用注册相同协议时，请在系统弹窗中选择目标应用。浏览器拦截唤起时可手动粘贴原链接。
 
-如需沿用应用自己的代理设置，在 Safari 打开主链接，点「原版一键导入 Shadowrocket」。网页会通过 `shadowrocket://config/add/` 打开本机生成的完整配置，按提示确认下载和使用。这个页面不加载第三方资源，也不会把链接交给订阅转换网站。如果浏览器没有唤起应用，长按页面中的「复制配置地址」，在小火箭的「配置 → ＋」中粘贴，下载并使用即可。两种方式任选一种。
+在 iPhone Safari 打开主链接，点「导入 Shadowrocket」，确认下载并选用配置。无法唤起时，长按「配置地址」复制到「配置 → ＋」。代理类型沿用小火箭自身设置。页面底部的「一键复制链接」复制原主订阅链接。剪贴板权限被拒绝时可手动复制。仅使用带摘要校验的本站复制脚本，不加载第三方资源。订阅链接请保密。
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 

@@ -696,11 +696,14 @@ class Tests(unittest.TestCase):
 
     def test_shadowrocket_import_private_url(self):
         settings = config("--mode", "full", "--port", "web=7443")
-        page = profiles.ios_import_route(settings, self.cred["token"])["handle"][0]
+        page = profiles.import_route(settings, self.cred["token"])["handle"][0]
         url = f"https://vpn.example.com:7443/s/{self.cred['token']}/shadowrocket.yaml"
         self.assertIn('href="shadowrocket://config/add/' + url + '"', page["body"])
         self.assertIn('href="' + url + '"', page["body"])
-        self.assertNotIn("script", page["body"].lower())
+        digest = "sha256-" + base64.b64encode(hashlib.sha256(profiles.COPY_JS.encode()).digest()).decode()
+        self.assertEqual(page["body"].count("<script"), 1)
+        self.assertIn(f'<script src="copy.js" integrity="{digest}" defer></script>', page["body"])
+        self.assertIn(f"script-src '{digest}';", page["headers"]["Content-Security-Policy"][0])
         self.assertNotIn(self.cred["wg_client"]["private"], page["body"])
         self.assertEqual(page["headers"]["Referrer-Policy"], ["no-referrer"])
         self.assertIn("no-store", page["headers"]["Cache-Control"][0])

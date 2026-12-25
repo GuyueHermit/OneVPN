@@ -24,7 +24,7 @@ onevpn_start() {
         if [[ -f "$script_dir/OneVPN.sh" ]]; then
             file="$script_dir/OneVPN.sh"
             # Local beta checkout only. Remote installs still require the stable digest.
-            wanted='88164a136bfa7fccae818cda35f84389dfa6c5cea36916913398dbe5caf4ccf1'
+            wanted='32039134290abdb07e66276f4327bfe7a8726a5b916503d241e0ea40b837e87e'
         fi
     fi
     if [[ -z "$file" ]]; then

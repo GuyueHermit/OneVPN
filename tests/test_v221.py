@@ -311,7 +311,7 @@ class Preview(Isolated):
         self.assertEqual(self.out.getvalue().count("可以继续"), 1)
 
     def test_web_and_cli_default_label(self):
-        page = p.ios_import_route(self.cfg, self.cred["token"])
+        page = p.import_route(self.cfg, self.cred["token"])
         self.assertIn("中国大陆直连 · 稳定优先", page["handle"][0]["body"])
 
     def test_rotation_only_announced_after_success(self):

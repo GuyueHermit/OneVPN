@@ -1,5 +1,5 @@
 """Offline verification of mobile imports, routing and opt-in probes."""
-import base64
+from urllib.parse import unquote
 import contextlib
 import io
 from pathlib import Path
@@ -24,12 +24,15 @@ class Mobile(unittest.TestCase):
             with patch.object(p, "keypair", side_effect=example_keys):
                 cred = p.credentials(cfg["host"], None, nodes=cfg["nodes"])
                 docs = p.render(cfg, cred, "crt", "key")
-            page = p.ios_import_route(cfg, cred["token"])["handle"][0]["body"]
+            page = p.import_route(cfg, cred["token"])["handle"][0]["body"]
             base = p.subscription_base(cfg, cred["token"])
-            sub = re.search('shadowrocket://add/sub://([^"]+)', page)[1]
-            self.assertEqual(base64.b64decode(sub, validate=True).decode(), base + "shadowrocket.yaml")
-            self.assertIn("shadowrocket://config/add/" + base + "shadowrocket.conf", page)
-            self.assertTrue(docs["shadowrocket.conf"].startswith("[General]\ncompatibility-mode = 3\n"))
+            sub = re.search(r'clash://install-config\?url=([^"]+)', page)[1]
+            self.assertEqual(unquote(sub), base + "clash.yaml")
+            for scheme in ("flclash", "clashmeta"):
+                self.assertIn(scheme + "://install-config?url=" + sub + '"', page)
+            self.assertIn("shadowrocket://config/add/" + base + "shadowrocket.yaml", page)
+            self.assertNotIn("compatibility-mode", docs["shadowrocket.conf"])
+            self.assertNotIn("shadowrocket://add/sub", page)
             mobile = yaml.safe_load(docs["shadowrocket.yaml"])
             self.assertEqual(len(mobile["proxies"]), len(cfg["nodes"]))
             pattern = re.search("policy-regex-filter=([^,]+)", docs["shadowrocket.conf"])[1]

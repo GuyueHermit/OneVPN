@@ -554,12 +554,12 @@ def shadowrocket_docs(proxies, family="dual"):
     if links:
         docs["shadowrocket.txt"] = base64.b64encode("\n".join(links).encode()).decode()
     config = [
-        "[General]", "compatibility-mode = 3",
+        "[General]",
         "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
         "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
-        f"OneVPN = fallback,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
+        f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
         "url=https://www.gstatic.com/generate_204",
         "", "[Rule]", *priority_rules(),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
@@ -621,38 +621,127 @@ def subscription_base(settings, token):
     return f"https://{settings['host']}{suffix}/s/{token}/"
 
 
-def ios_import_route(settings, token):
-    # Build the destination from the installed address, never a request header.
+COPY_JS = """const button = document.querySelector('button');
+const input = document.querySelector('input');
+button.hidden = false;
+button.onclick = async () => {
+  const url = new URL('clash.yaml', location.href).href;
+  try {
+    await navigator.clipboard.writeText(url);
+    input.hidden = true;
+    button.textContent = '已复制 ✓';
+    setTimeout(() => button.textContent = '一键复制链接', 2200);
+  } catch {
+    input.hidden = false;
+    input.value = url;
+    input.focus();
+    input.select();
+    input.setSelectionRange(0, url.length);
+    button.textContent = '请手动复制';
+  }
+};"""
+COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
+
+IMPORT_CSS = """
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at top,#e1f1f1,transparent 70%),#f2f5f8;
+ color:#172b3d;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;display:grid;
+ place-items:center;min-height:100vh;min-height:100svh;padding:20px 14px}
+main{width:min(100%,448px);min-width:0;background:white;box-shadow:0 22px 64px #143a521a;
+ border-radius:26px;overflow:hidden}
+header{isolation:isolate;position:relative;overflow:hidden;background:linear-gradient(120deg,#102939,#113f4d);
+ color:#fff;padding:28px 7% 30px}
+header:before,header:after{content:"";position:absolute;z-index:-1;border-radius:100%}
+header:before{right:-112px;top:-48px;width:238px;height:238px;
+ background:repeating-radial-gradient(circle,#89f4dc44 0 1px,transparent 1.6px 15px)}
+header:after{right:49px;top:48px;width:12px;height:12px;background:#87f5d2;
+ box-shadow:0 0 0 7px #74eacc22,0 0 20px #69ffe7}
+b{font-size:19px;letter-spacing:-.6px;display:flex;align-items:center;gap:11px}
+b:before{content:"";width:14px;height:14px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
+h1{font-size:29px;line-height:1.25;margin:32px 0 9px}
+header span{font-size:14px;color:#c0e4e6}
+section{padding:24px 7% 18px;display:flex;flex-direction:column;gap:12px}
+article{position:relative;border:1px solid #dce4ec;border-radius:16px;padding:16px 18px}
+a{color:#146859;text-underline-offset:3px}
+article>a{display:flex;justify-content:space-between;align-items:center;text-decoration:none;
+ font-size:17px;font-weight:650;color:#183448;gap:6px}
+article>a:after{content:"↗";font-size:19px}
+article>a:before{white-space:nowrap}
+article p a{position:relative;z-index:1}
+article>a span:after{content:"";position:absolute;inset:0;border-radius:16px}
+article>a:before{content:attr(data-os);font:600 12px system-ui;color:#496379;
+ background:#edf2f7;padding:4px 9px;border-radius:7px;margin-right:auto;order:0}
+p{font-size:13px;color:#53697b;margin:12px 0 0}
+aside{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:14px;color:#53697b;margin-top:8px}
+button{font:inherit;font-weight:650;background:#0b655b;color:#fff;border:0;border-radius:10px;padding:11px 15px;cursor:pointer}
+button:hover{background:#084c45}
+input{width:100%;font-size:16px;border:1px solid #9bbab6;border-radius:8px;padding:8px}
+@media(max-width:365px){aside{font-size:13px}button{padding:10px}}
+footer{padding:16px 7%;text-align:center;color:#516477;background:#f6f9fb;font-size:13px}
+article:hover{border-color:#319c88}
+a:focus-visible{outline:3px solid #298ac4;outline-offset:3px}
+@media(max-height:760px){header{padding-block:19px}h1{margin-top:14px}section{padding-block:17px;gap:9px}aside{margin-top:5px}}
+@media(max-width:380px){article{padding:14px 10px}article>a{font-size:15px}header span{font-size:13px}}
+"""
+
+
+def import_styles(tokens):
+    # Keep the device-specific styles shared across tokens. Only fixed selectors enter CSS.
+    yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/copy.js" for t in tokens]}],
+           "handle": [{"handler": "static_response", "status_code": 200, "body": COPY_JS,
+                       "headers": {"Content-Type": ["text/javascript; charset=utf-8"],
+                                   "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
+                                   "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
+    paths = [f"/s/{t}/import.css" for t in tokens]
+    for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
+                               ("", ".win")):
+        match = {"method": ["GET", "HEAD"], "path": paths}
+        if platform:
+            match["header_regexp"] = {"User-Agent": {"pattern": "(?i)" + platform}}
+        styles = (IMPORT_CSS + selector + "{order:-1;background:#e9faf4;border-color:#93dec9}" +
+                  selector + ">a{color:#09594c}" + selector + ">a:before{color:white;background:#087763}")
+        yield {"match": [match], "handle": [{"handler": "static_response", "status_code": 200,
+               "body": styles, "headers": {"Content-Type": ["text/css; charset=utf-8"],
+               "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
+               "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
+
+
+def import_route(settings, token):
     base = subscription_base(settings, token)
     url = html.escape(base + "shadowrocket.yaml", quote=True)
-    sub = base64.b64encode((base + "shadowrocket.yaml").encode()).decode()
-    native = html.escape(base + "shadowrocket.conf", quote=True)
+    clash = quote(base + "clash.yaml", safe="")
     count = sum(n != "ovpn" for n in settings["nodes"])
+    ios = ""
+    if count:
+        ios = f"""<article class="ios">
+<a data-os="iOS" href="shadowrocket://config/add/{url}" rel="noreferrer"><span>导入 Shadowrocket</span></a>
+<p>确认下载并选用配置，或长按复制<a href="{url}" rel="noreferrer">配置地址</a>。</p></article>"""
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>OneVPN · 导入配置</title></head>
-<body style="margin:0;background:#edf5f4;color:#0c2935;font:16px/1.6 system-ui,sans-serif">
-<main style="max-width:400px;margin:12vh auto;padding:24px">
-<div style="font-weight:750;color:#086b60;letter-spacing:1px">OneVPN</div>
-<h1 style="font-size:28px;margin:24px 0 8px">导入小火箭配置</h1>
-<p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 稳定优先</p>
-<h2>纯 TUN · 测试版</h2>
-<p><a href="shadowrocket://add/sub://{sub}" rel="noreferrer">① 添加节点订阅</a>，完成后返回此页。</p>
-<p><a href="shadowrocket://config/add/{native}" rel="noreferrer">② 导入纯 TUN 配置</a>，选用后重连。</p>
-<hr><p><a href="shadowrocket://config/add/{url}" rel="noreferrer">原版一键导入 Shadowrocket</a>（沿用应用代理设置）</p>
-<p style="font-size:14px;color:#405b65">长按<a href="{url}" rel="noreferrer"
-style="color:#086b60">复制配置地址</a>，可用于第①步的首页订阅。</p>
-<p style="font-size:13px;color:#405b65">链接包含个人凭据，请勿分享。</p>
-</main></body></html>"""
+<meta name="referrer" content="no-referrer"><title>OneVPN · 导入订阅</title>
+<link rel="stylesheet" href="import.css"></head>
+<body><main><header><b>OneVPN</b>
+<h1>导入订阅</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
+<section><article class="win">
+<a data-os="Windows" href="clash://install-config?url={clash}" rel="noreferrer"><span>导入 Clash Verge</span></a>
+<p>允许打开应用，再到「订阅」选用新配置。</p></article>
+{ios}
+<article class="android">
+<a data-os="Android" href="flclash://install-config?url={clash}" rel="noreferrer"><span>导入 FlClash</span></a>
+<p>也可以用 <a href="clashmeta://install-config?url={clash}" rel="noreferrer">Clash Meta for Android</a> 导入。</p></article>
+<aside>没有列出你的客户端？<button hidden aria-live="polite">一键复制链接</button>
+<input hidden readonly aria-label="订阅链接"><noscript>请复制地址栏链接</noscript></aside></section>
+<script src="copy.js" integrity="{COPY_HASH}" defer></script>
+<footer>此链接包含个人凭据，请勿分享</footer></main></body></html>"""
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
-                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/)"},
+                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android))"},
                                      "Accept": {"pattern": "(?i)text/html"}}}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": page, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
-            "Content-Security-Policy": ["default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+            "Content-Security-Policy": [f"default-src 'none'; script-src '{COPY_HASH}'; style-src 'self'; base-uri 'none'; "
                                         "form-action 'none'; frame-ancestors 'none'"],
             "X-Content-Type-Options": ["nosniff"], "X-Robots-Tag": ["noindex, nofollow"]}}],
         "terminal": True}
@@ -660,8 +749,7 @@ style="color:#086b60">复制配置地址</a>，可用于第①步的首页订阅
 
 def web_config(settings, token, cert, key, docs):
     routes = []
-    if "shadowrocket.yaml" in docs:
-        routes.append(ios_import_route(settings, token))
+    routes.append(import_route(settings, token))
     for filename, body in docs.items():
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
@@ -742,8 +830,11 @@ def render(settings, cred, cert, key):
     docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"))
     web = web_config(settings, cred["token"], cert, key, docs)
     routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
+    tokens = [cred["token"]]
     for cfg, token, extra in device_profiles(settings, cred, cert, key, config, proxies):
+        tokens.append(token)
         other = web_config(cfg, token, cert, key, extra)
         routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
+    routes[-1:-1] = import_styles(tokens)
     return {"server.json": credential_json("server.json", config), "web.json": credential_json("web.json", web),
             **docs, **native_files(settings, cred)}
