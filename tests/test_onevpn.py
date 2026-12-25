@@ -303,7 +303,7 @@ class Tests(unittest.TestCase):
                 config("--only", nodes)
 
     def test_lite_filters_every_output(self):
-        cfg = config("--mode", "lite")
+        cfg = config("--only", "hy2,reality,snell,ss")
         self.assertEqual(cfg, config("--only", "hy2,reality,snell,ss"))
         self.assertEqual(cfg["nodes"], ["hy2", "reality", "snell", "ss"])
         self.assertEqual(services.port_summary(cfg), "TCP 80,443,8388,8443,13443  UDP 443,8388")
@@ -343,9 +343,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(config("--mode", "full"), config("--only", "all"))
             self.assertEqual(config("--mode", "custom", "--only", "hy2,ss")["nodes"], ["hy2", "ss"])
             self.assertEqual(config("--only", "wg")["nodes"], ["wg"])
-            for opts in (("--mode", "full", "--only", "ss"), ("--mode", "lite", "--only", "all"),
+            for opts in (("--mode", "full", "--only", "ss"), ("--mode", "recommended", "--only", "all"),
                          ("--mode", "custom"), ("--mode", "custom", "--only", "all"),
-                         ("--mode", "lite", "--port", "ovpn=1194")):
+                         ("--only", "hy2,reality,snell,ss", "--port", "ovpn=1194")):
                 with self.assertRaises(ValueError):
                     config(*opts)
         with patch.object(sys.stdin, "isatty", return_value=True), \
@@ -373,18 +373,22 @@ class Tests(unittest.TestCase):
                     native = {f for k, f in [("wg", "wg.conf"), ("ovpn", "client.ovpn")] if k in subset}
                     self.assertEqual(set(profiles.native_files(cfg, cred)), native)
 
+    def test_retired_preset(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            onevpn.parser().parse_args(["install", "--mode", "lite"])
+
     def test_mode_menu_and_invalid_choices(self):
         args = onevpn.parser().parse_args(["install"])
-        for replies, expected in [(["1"], list(profiles.LITE)), (["invalid", "2"], list(profiles.RECOMMENDED)),
-                                  (["3", "", "0 99", "1,1", "1，2 4"], ["hy2", "reality", "ss"]),
-                                  (["3", "3,9"], ["trojan", "snell"]),
-                                  (["3", "12"], ["ovpn"])]:
+        for replies, expected in [(["2", "1,2,9,4"], ["hy2", "reality", "snell", "ss"]), (["invalid", "1"], list(profiles.RECOMMENDED)),
+                                  (["2", "", "0 99", "1,1", "1，2 4"], ["hy2", "reality", "ss"]),
+                                  (["2", "3,9"], ["trojan", "snell"]),
+                                  (["2", "12"], ["ovpn"])]:
             with patch.object(sys.stdin, "isatty", return_value=True), \
                  patch("builtins.input", side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(onevpn.check_params(args, self.cfg)["nodes"], expected)
         for cfg in (self.cfg, config(), config("--only", "wg,ss"), config("--only", "hy2,reality,trojan,ss")):
             with patch.object(sys.stdin, "isatty", return_value=True), \
-                 patch("builtins.input", return_value="4"), contextlib.redirect_stdout(io.StringIO()):
+                 patch("builtins.input", return_value="3"), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(onevpn.check_params(args, cfg), cfg)
 
     def test_menu_defaults_to_preserving_installed_nodes(self):
@@ -396,8 +400,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(cfg, old)
             self.assertIn("回车保留当前协议", ask.call_args.args[0])
             self.assertIn("Snell v6", out.getvalue())
-            self.assertIn("Trojan TLS", out.getvalue().split("2  推荐")[1])
-            self.assertNotIn("Trojan TLS", out.getvalue().split("2  推荐")[0])
+            self.assertIn("Trojan TLS", out.getvalue().split("1  推荐")[1])
+            self.assertNotIn("Trojan TLS", out.getvalue().split("1  推荐")[0])
             self.assertIn("保留当前协议", out.getvalue())
 
     def test_legacy_lite_upgrade_replaces_only_trojan(self):
@@ -407,7 +411,7 @@ class Tests(unittest.TestCase):
         saved = copy.deepcopy(cred)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
              contextlib.redirect_stdout(io.StringIO()):
-            cfg = onevpn.check_params(onevpn.parser().parse_args(["install", "--mode", "lite"]), old)
+            cfg = onevpn.check_params(onevpn.parser().parse_args(["install", "--only", "hy2,reality,snell,ss"]), old)
         before, after = services.ports_for(old).keys(), services.ports_for(cfg).keys()
         self.assertEqual(before - after, {("tcp", 9443)})
         self.assertEqual(after - before, {("tcp", 13443)})
@@ -422,7 +426,7 @@ class Tests(unittest.TestCase):
     @patch.object(onevpn, "network_status", lambda: {"ipv4": True, "ipv6": True})
     def test_switching_modes_keeps_identity_and_reports_retired_ports(self):
         old = copy.deepcopy(self.cred)
-        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        args = onevpn.parser().parse_args(["install", "--only", "hy2,reality,snell,ss"])
         with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
              patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
              patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \
@@ -453,7 +457,7 @@ class Tests(unittest.TestCase):
             ss = profiles.credentials(self.cfg["host"], "dummy", nodes=["ss"])
             self.assertEqual(set(ss), {"token", "pw", "uuid", "ss"})
             initial = copy.deepcopy(ss)
-            lite = profiles.credentials(self.cfg["host"], "dummy", nodes=profiles.LITE, existing=ss)
+            lite = profiles.credentials(self.cfg["host"], "dummy", nodes=("hy2", "reality", "snell", "ss"), existing=ss)
             ovpn.assert_not_called()
             snapshot = copy.deepcopy(lite)
             full = profiles.credentials(self.cfg["host"], "dummy", nodes=profiles.NODES, existing=lite)
@@ -466,7 +470,7 @@ class Tests(unittest.TestCase):
 
     def test_newly_enabled_listener_yields_to_existing_protocol(self):
         old = config("--only", "ss", "--port", "ss=13443")
-        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        args = onevpn.parser().parse_args(["install", "--only", "hy2,reality,snell,ss"])
         cfg = onevpn.check_params(args, old)
         with patch.object(services, "proc_ports", return_value={("tcp", 13443): {"mine"}}), \
              patch.object(services, "service_sockets", return_value={"mine"}), \
@@ -480,7 +484,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(old["nodes"], ["ss"])
 
     def test_health_checks_retired_ports_by_owner(self):
-        cfg = config("--mode", "lite")
+        cfg = config("--only", "hy2,reality,snell,ss")
         table = {k: {v} for k, v in profiles.bindings(cfg).items()}
         table["udp", 8443] = {"other"}
         with tempfile.TemporaryDirectory() as temp, patch.object(services, "verify_web"), \
@@ -493,8 +497,8 @@ class Tests(unittest.TestCase):
                 services.health(cfg, "test", Path(temp), -1, {("udp", 8443)})
 
     def test_ufw_only_receives_active_ports(self):
-        cfg = config("--mode", "lite")
-        args = onevpn.parser().parse_args(["install", "--mode", "lite", "--ufw"])
+        cfg = config("--only", "hy2,reality,snell,ss")
+        args = onevpn.parser().parse_args(["install", "--only", "hy2,reality,snell,ss", "--ufw"])
         with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
              patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
              patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt", "key")), \

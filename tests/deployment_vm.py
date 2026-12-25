@@ -51,7 +51,7 @@ def check(original=None):
 
 def inject(case):
     """Hooks change only this candidate process. The old-health check imports real restored files."""
-    sys.argv = ["onevpn.py", "install", "--cache", "/root/cache", "--no-bbr", "--mode", "lite", "--udp-tuning"]
+    sys.argv = ["onevpn.py", "install", "--cache", "/root/cache", "--no-bbr", "--only", "hy2,reality,snell,ss", "--udp-tuning"]
     with contextlib.ExitStack() as stack:
         def mock(module, name, fn):
             stack.enter_context(patch.object(module, name, side_effect=fn))

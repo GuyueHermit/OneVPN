@@ -158,7 +158,7 @@ def rollback():
         assert len(run("ufw", "show", "added").splitlines()) < len(active)
         raise RuntimeError("after firewall change")
 
-    with patch.object(sys, "argv", ["onevpn", "install", "--mode", "lite", "--no-hy2-hop",
+    with patch.object(sys, "argv", ["onevpn", "install", "--only", "hy2,reality,snell,ss", "--no-hy2-hop",
                                      "--no-bbr", "--cache", "/root/cache"]), patch.object(svc, "health", fault):
         try:
             app.main()

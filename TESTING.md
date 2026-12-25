@@ -1,5 +1,14 @@
 # OneVPN 测试说明
 
+## v2.6.0-beta.1 验收
+
+Ubuntu 26.04.1 x86_64 隔离虚拟机中运行 `unshare -n python3 -Bm unittest discover -s tests`，201 项通过。Windows Python 3.9、3.14 各通过 199 项，跳过两项 POSIX 测试。重建单文件并逐字节比较，核对两个入口的语法和版本。
+
+- 在 v2.5.0 七节点、独立设备、HY2 跳跃环境中保存原订阅摘要。用 `--only reality,hy2,snell,ss` 移除 Trojan，检查入站、旧端口及原凭据的真实连接。恢复推荐模式后确认旧凭据可再次使用。
+- 升级加 `--naive`，对比原设置、凭据与全部旧订阅摘要。用 Mihomo v1.19.36 校验九节点测试订阅和原订阅，v1.19.35 对主订阅通过，对包含 Naive 的订阅拒绝。
+- 在隔离虚拟机内将回显服务地址仅绑定到本地环回。通过 HTTPS 获取主账号与设备的测试订阅，分别抽取两种 Naive 节点，信任临时测试 CA。通过真实 Mihomo、sing-box 测试 64 KiB TCP 回传及每组 10 个 512 字节 UDP 回显。默认 UoT 在此环境超时，显式使用 v2 后通过。
+- 执行 `onevpn rotate-node naive` 后复测两个身份。再用 `--no-naive` 检查旧 TCP、UDP 监听关闭，测试 URL 返回 404，常规订阅未变。未验证移动端 GUI、真实公网性能或长期稳定性。
+
 ## v2.5.0 验收
 
 Ubuntu 26.04.1 LTS x86_64 隔离 QEMU，从 v2.4.0 七协议、HY2 跳跃及独立设备升级。对比完整凭据和配置，允许新增 `web_h3`。单文件重建一致，`unshare -n python3 -Bm unittest discover -s tests` 通过 198 项。Windows Python 3.9、3.14 各通过 196 项，另跳过两项 POSIX 测试。运行推荐模式、Shadowrocket、Concord、设备健康检查和两种路由测试。

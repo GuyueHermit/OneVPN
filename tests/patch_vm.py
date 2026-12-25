@@ -185,7 +185,7 @@ def cycle():
     enable()
     assert not app.CLI.exists()
     initial = rules()
-    install = ["bash", "OneVPN.sh", *CERT, *CACHE, "--mode", "lite"]
+    install = ["bash", "OneVPN.sh", *CERT, *CACHE, "--only", "hy2,reality,snell,ss"]
     run(*install, "--ufw", "--port", "snell=17889", "--port", "ss=17888")
     first, account = app.read_state()
     check()

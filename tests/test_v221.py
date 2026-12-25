@@ -74,14 +74,57 @@ class History(Isolated):
         self.assertFalse(fw.web_udp_denied(443))
         self.assertTrue(fw.web_udp_denied(555))
 
+    def test_naive_opt_in_persistence_and_conflicts(self):
+        stable = self.step(None, "--mode", "recommended", "--hy2-hop", "23000-23007")
+        self.assertNotIn("naive_port", stable)
+        beta = self.step(stable, "--naive")
+        port = beta["naive_port"]
+        self.assertEqual(stable["ports"], beta["ports"])
+        self.assertEqual(self.step(beta)["naive_port"], port)
+        for net in ("tcp", "udp"):
+            self.assertEqual(p.bindings(beta)[net, port], "naive")
+            self.table.return_value = {(net, port): {999}}
+            self.assertNotEqual(self.step(beta)["naive_port"], port)
+        self.assertEqual(self.step(beta, "--no-naive"), stable)
+
+    def test_naive_subscription_isolation(self):
+        import yaml
+        stable = self.step(None, "--mode", "recommended", "--hy2-hop", "23000-23007")
+        beta = self.step(stable, "--naive")
+        self.mock(p, "keypair", example_keys)
+        cred = p.credentials(stable["host"], "unused", nodes=stable["nodes"])
+        cred["devices"] = {"phone": p.new_device(3)}
+        p.credentials(beta["host"], "unused", nodes=p.identity_nodes(beta), existing=cred)
+        before = p.render(stable, cred, "cert", "key")
+        after = p.render(beta, cred, "cert", "key")
+        for file, value in before.items():
+            if not file.endswith(".json"):
+                self.assertEqual(value, after[file])
+        def pair(docs):
+            nodes = yaml.safe_load(docs["mihomo-naive.yaml"])["proxies"]
+            self.assertIn("23000-23007", next(n for n in nodes if n["type"] == "hysteria2")["ports"])
+            self.assertEqual([n["protocol"] for n in nodes[-2:]], ["https", "quic"])
+            self.assertTrue(all(n["udp-over-tcp"] and n["udp-over-tcp-version"] == 2 for n in nodes[-2:]))
+            return [(n["username"], n["password"]) for n in nodes[-2:]]
+        config, proxies = p.server_and_clients(beta, cred, "cert", "key")
+        _, _, docs = next(p.device_profiles(beta, cred, "cert", "key", config, proxies))
+        main, phone = pair(after), pair(docs)
+        self.assertNotEqual(main[0][1], phone[0][1])
+        users = next(i["users"] for i in config["inbounds"] if i["type"] == "naive")
+        self.assertEqual(main + phone, [(u["username"], u["password"]) for u in users for _ in range(2)])
+        p.forget_node(cred, "naive")
+        p.credentials(beta["host"], "unused", nodes=p.identity_nodes(beta), existing=cred)
+        self.assertNotEqual(cred["pw"]["naive"], main[0][1])
+        self.assertNotEqual(cred["devices"]["phone"]["pw"]["naive"], phone[0][1])
+
     def pause(self):
-        first = self.step(None, "--mode", "lite", "--port", "ss=17888", "--port", "snell=17889")
+        first = self.step(None, "--only", "hy2,reality,snell,ss", "--port", "ss=17888", "--port", "snell=17889")
         return self.step(first, "--only", "reality,hy2")
 
     def test_fixed_pair_resumes_and_explicit_override_wins(self):
         pause = self.pause()
         for flags, expected in (((), 17888), (("--port", "ss=19222"), 19222)):
-            restored = self.step(pause, "--mode", "lite", *flags)
+            restored = self.step(pause, "--only", "hy2,reality,snell,ss", *flags)
             self.assertEqual(restored["ports"]["ss"], expected)
             self.assertEqual(restored["ports"]["snell"], 17889)
         self.assertEqual(pause["ports"]["ss"], 17888)
@@ -95,7 +138,7 @@ class History(Isolated):
 
     def test_saved_random_ports_and_hop_survive_cycle(self):
         original = self.step(None, "--hy2-hop", "22220-22227", "--port", "hy2=18080")
-        pause = self.step(original, "--mode", "lite")
+        pause = self.step(original, "--only", "hy2,reality,snell,ss")
         restored = self.step(pause, "--mode", "recommended")
         self.assertEqual(restored, original)
 
@@ -103,30 +146,30 @@ class History(Isolated):
         pause = self.pause()
         pause.pop("port_history")
         pause["ports"]["snell"] = p.PORTS["snell"]
-        restored = self.step(pause, "--mode", "lite", cred={"pw": {"snell": "test"}})
+        restored = self.step(pause, "--only", "hy2,reality,snell,ss", cred={"pw": {"snell": "test"}})
         self.assertEqual(restored["ports"]["ss"], 17888)
         self.assertEqual(restored["ports"]["snell"], p.PORTS["snell"])
 
     def test_only_conflict_reassigned_even_if_udp_only(self):
         pause = self.pause()
         self.table.return_value = {("udp", 17888): {"foreign"}}
-        current = self.step(pause, "--mode", "lite")
+        current = self.step(pause, "--only", "hy2,reality,snell,ss")
         self.assertNotEqual(current["ports"]["ss"], 17888)
         self.assertEqual(current["ports"]["snell"], 17889)
         with self.assertRaisesRegex(RuntimeError, "已占用"):
-            self.step(pause, "--mode", "lite", "--port", "ss=17888")
+            self.step(pause, "--only", "hy2,reality,snell,ss", "--port", "ss=17888")
 
     def test_hop_range_displaces_only_dormant_port(self):
         pause = self.step(self.pause(), "--only", "reality,hy2", "--hy2-hop", "17880-17888")
-        restored = self.step(pause, "--mode", "lite")
+        restored = self.step(pause, "--only", "hy2,reality,snell,ss")
         self.assertNotIn(restored["ports"]["ss"], range(17880, 17889))
         self.assertEqual(restored["ports"]["snell"], 17889)
         self.assertEqual(restored["hy2_hop"], [17880, 17888])
         with self.assertRaisesRegex(RuntimeError, "跳跃端口"):
-            self.step(pause, "--mode", "lite", "--port", "ss=17888")
+            self.step(pause, "--only", "hy2,reality,snell,ss", "--port", "ss=17888")
 
     def test_new_explicit_beats_old_dormant(self):
-        restored = self.step(self.pause(), "--mode", "lite", "--port", "ss=17889")
+        restored = self.step(self.pause(), "--only", "hy2,reality,snell,ss", "--port", "ss=17889")
         self.assertEqual(restored["ports"]["ss"], 17889)
         self.assertNotEqual(restored["ports"]["snell"], 17889)
 

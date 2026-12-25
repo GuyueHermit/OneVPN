@@ -28,7 +28,6 @@ NODES = {
     "ovpn": (1194, "udp", "OpenVPN"),
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
-LITE = ("hy2", "reality", "snell", "ss")
 RECOMMENDED = ("reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss")
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
 # require independent authentication without breaking legacy clients or adding ports.
@@ -167,6 +166,12 @@ def bindings(settings, pending=()):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
+    if settings.get("naive_port"):
+        port = settings["naive_port"]
+        for net in ("tcp", "udp"):
+            if not 1 <= port <= 65535 or (net, port) in used:
+                raise ValueError(f"NaiveProxy 端口 {port}/{net} 无效或冲突。")
+            used[net, port] = "naive"
     if settings.get("web_h3"):
         endpoint = ("udp", settings["ports"]["web"])
         if endpoint in used:
@@ -216,13 +221,17 @@ def ovpn_identity(host, openssl="openssl"):
     return data
 
 
+def identity_nodes(settings):
+    return [*settings["nodes"], "naive"] if settings.get("naive_port") else settings["nodes"]
+
+
 def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
     """Only create identities when first selected. Reuse saved keys across mode changes."""
     cred = existing if existing is not None else {"token": secrets.token_urlsafe(32), "uuid": {}, "pw": {}}
     for name in nodes:
         if name in ("reality", "tuic", "vless", "vmess") and name not in cred["uuid"]:
             cred["uuid"][name] = str(uuid.uuid4())
-        if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https") and name not in cred["pw"]:
+        if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https", "naive") and name not in cred["pw"]:
             cred["pw"][name] = secrets.token_urlsafe(24)
         if name == "ss" and name not in cred:
             cred["ss"] = random_key()
@@ -243,7 +252,7 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
         if "wg" in nodes and "wg_client" not in item:
             item["wg_client"] = keypair(binary, "wg")
             item["wg_psk"] = random_key()
-        credentials(host, binary, openssl, nodes=[n for n in nodes if n in DEVICE_NODES], existing=item)
+        credentials(host, binary, openssl, nodes=[n for n in nodes if n in DEVICE_NODES or n == "naive"], existing=item)
         for k in ("reality", "short_id", "wg_server"):
             item.pop(k, None)
     return cred
@@ -350,6 +359,18 @@ def server_and_clients(settings, cred, cert, key):
             raise ValueError("未知协议 " + name)
         (endpoints if name in ("wg", "ovpn") else incoming).append(server)
         proxies[name] = client
+
+    if settings.get("naive_port"):
+        port = settings["naive_port"]
+        auth = {"username": "onevpn", "password": pw["naive"]}
+        # sing-box serves both HTTPS and QUIC when network is omitted.
+        incoming.append({"type": "naive", "tag": "naive", "listen": "::", "listen_port": port,
+                         "users": [auth], "tls": tls.copy()})
+        for protocol in ("https", "quic"):
+            proxies["naive-" + protocol] = {
+                "name": "Naive " + protocol.upper(), "type": "naive", "server": host,
+                "port": port, "protocol": protocol, "udp": True, "udp-over-tcp": True,
+                "udp-over-tcp-version": 2, **auth}
 
     # Resolve first, so that a DNS name pointing at a private address is also filtered.
     strategy = "prefer_ipv4" if family == "dual" else family + "_only"
@@ -573,12 +594,16 @@ def shadowrocket_docs(proxies, family="dual"):
 
 
 def subscriptions(proxies, family="dual", hop=None):
+    beta = [v for v in proxies.values() if v["type"] == "naive"]
+    proxies = {k: v for k, v in proxies.items() if v["type"] != "naive"}
     nodes = list(proxies.values())
     if hop:
         # Fixed-port compatibility and iOS exports must not inherit this option.
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
     docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    if beta:
+        docs["mihomo-naive.yaml"] = yaml_text(profile(nodes + beta, family))
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
         optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
@@ -922,7 +947,11 @@ def device_profiles(settings, cred, cert, key, config, proxies):
                 client[k].update(ip=ip, ipv6=ip6)
                 continue
             user = obj["users"][0]
-            if k == "https":
+            if k == "naive":
+                user["username"] = "device-" + name
+                for protocol in ("https", "quic"):
+                    client["naive-" + protocol]["username"] = user["username"]
+            elif k == "https":
                 user["username"] = client[k]["username"] = "device-" + name
             else:
                 user["name"] = "device-" + name

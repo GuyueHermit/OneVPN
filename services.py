@@ -355,6 +355,19 @@ def preflight(settings, previous, fixed=(), credentials=None):
         assigned.update((net, replacement) for net in nets)
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+    if settings.get("naive"):
+        old = (previous or {}).get("naive_port")
+
+        def available(port):
+            return (port not in reserved and port not in extras and port != challenge
+                    and port != ports["web"] and all((net, port) not in assigned
+                    and free(net, port, allow_own=port == old) for net in ("tcp", "udp")))
+
+        port = old if old and available(old) else next((n for n in candidates if available(n)), None)
+        if not port:
+            raise RuntimeError("找不到同时可用的 NaiveProxy TCP 和 UDP 端口。")
+        settings["naive_port"] = port
+        print(f"NaiveProxy 测试订阅 mihomo-naive.yaml，放行 {port}/tcp 和 {port}/udp。")
     # UDP for the web server has the lowest priority. Never move a node for H3.
     settings.pop("web_h3", None)
     udp_web = ("udp", ports["web"])

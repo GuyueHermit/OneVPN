@@ -223,10 +223,10 @@ class Diagnostics(unittest.TestCase):
 
 class Update(unittest.TestCase):
     def test_previews_match_installation(self):
-        for original in [profiles.LITE, profiles.NODES, ("hy2", "reality", "trojan", "ss"), ("wg","ss")]:
+        for original in [("hy2", "reality", "snell", "ss"), profiles.NODES, ("hy2", "reality", "trojan", "ss"), ("wg","ss")]:
             old = dict(host="onevpn.test", nodes=list(original), ports=dict(profiles.PORTS, web=7443),
                        egress="ipv6", cert="/local/cert", key="/local/key")
-            for flags, want in [([], original), (["--mode", "lite"], profiles.LITE),
+            for flags, want in [([], original), (["--only", "hy2,reality,snell,ss"], ("hy2", "reality", "snell", "ss")),
                                 (["--mode", "full"], profiles.NODES), (["--only", "wg"], ["wg"])]:
                 for mode in (["--plan"], []):
                     args = onevpn.parser().parse_args(["install", *mode, *flags])

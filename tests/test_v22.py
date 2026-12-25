@@ -28,7 +28,7 @@ class Defaults(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(onevpn.select_nodes(onevpn.parser().parse_args(["install"]), None), cfg["nodes"])
         self.assertEqual(len(config("--mode", "full")["nodes"]), 12)
-        self.assertEqual(len(config("--mode", "lite")["nodes"]), 4)
+        self.assertEqual(len(config("--only", "hy2,reality,snell,ss")["nodes"]), 4)
         with self.assertRaises(ValueError):
             config("--mode", "recommended", "--only", "hy2")
 
@@ -117,7 +117,7 @@ class Defaults(unittest.TestCase):
         self.assertNotEqual(ports["tuic"], 8443)
 
     def test_saved_port_never_silently_moved_for_hopping(self):
-        cfg = config("--mode", "lite", "--hy2-hop", "13440-13445")
+        cfg = config("--only", "hy2,reality,snell,ss", "--hy2-hop", "13440-13445")
         with patch.object(svc, "proc_ports", return_value={}), patch.object(svc, "bindable", return_value=True), \
                 patch.object(svc, "service_sockets", return_value=set()), self.assertRaises(RuntimeError):
             svc.preflight(cfg, cfg)
