@@ -880,7 +880,7 @@ class Tests(unittest.TestCase):
         self.assertIn(url, log.getvalue())
         providers = yaml.safe_load(files["clash.yaml"])["rule-providers"]
         self.assertEqual(set(providers), {"onevpn-geosite-cn", "onevpn-geoip-cn",
-                                          "onevpn-steam-download", "onevpn-steam"})
+                                          "onevpn-steam-download", "onevpn-steam", "onevpn-domestic"})
 
     def test_first_install_public_ip_and_no_email(self):
         args = onevpn.parser().parse_args(["install"])
@@ -911,10 +911,17 @@ class Tests(unittest.TestCase):
         launcher = (onevpn.SOURCE / "install.sh").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest(), launcher)
         self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
-        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", launcher)
+        remote = onevpn.VERSION
+        if "-beta." in remote:
+            remote = "v2.2.1"
+            self.assertIn("wanted='c86e830d986768759830c776dfad9bf44064b7d18952a60e7afd32ab5f2e884a'", launcher)
+            self.assertNotIn("/download/" + onevpn.VERSION, launcher)
+            self.assertIn("wanted='" + hashlib.sha256(code).hexdigest() + "'", launcher)
+        self.assertIn("/download/" + remote + "/OneVPN.sh", launcher)
         readme = (onevpn.SOURCE / "README.md").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", readme)
-        self.assertIn("/tag/" + onevpn.VERSION, readme)
+        self.assertIn("/tag/" + remote, readme)
+        self.assertIn(onevpn.VERSION, readme)
 
     def test_secrets_separation(self):
         for name, body in self.files.items():

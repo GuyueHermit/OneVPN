@@ -513,3 +513,73 @@ def diagnose(cfg, seconds):
             else:
                 print(f"[无法确认] {p} 无数据报活动，建议在有流量时复测。")
     print("统计包含其他应用，InErrors 可能与子项重叠。计数不代表公网丢包率或 OneVPN 独占丢包。")
+
+
+# One request per target, no redirects. The transfer test is deliberately small.
+SPEED_TARGETS = (
+    ("Google", "https://www.gstatic.com/generate_204", 204, 0),
+    ("Cloudflare", "https://cp.cloudflare.com/generate_204", 204, 0),
+    ("Apple", "https://www.apple.com/library/test/success.html", 200, 68),
+    ("Cloudflare 下载", "https://speed.cloudflare.com/__down?bytes=1048576", 200, 1048576),
+)
+
+
+def probe(target, family, port=None):
+    label, url, status, size = target
+    args = ["curl", "-q", "--silent", "--connect-timeout", "4", "--max-time", "12",
+            "--max-filesize", str(max(1024, size)), "--output", os.devnull,
+            "--write-out", "%{http_code} %{size_download} %{time_starttransfer} %{time_total}"]
+    if port is not None:
+        if not 1 <= port <= 65535:
+            raise ValueError("无效的本机 HTTP 代理端口")
+        args.extend(["--noproxy", "", "--proxy", f"http://127.0.0.1:{port}"])
+    else:
+        args.extend(["--noproxy", "*"])
+        args.extend({"ipv4": ["-4"], "ipv6": ["-6"], "dual": []}[family])
+    try:
+        result = subprocess.run([*args, url], capture_output=True, timeout=15, check=False)
+        if result.returncode:
+            print(f"{label} 请求失败，curl 错误码 {result.returncode}")
+            return None
+        code, count, ttfb, total = result.stdout.split()
+        if int(code) != status or int(count) != size:
+            print(f"{label} 响应不符，HTTP {int(code)}，收到 {int(count)} 字节")
+            return None
+        ms, elapsed = float(ttfb) * 1000, float(total)
+        if not 0 <= ms <= elapsed * 1000 or elapsed <= 0:
+            raise ValueError
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        print(f"{label} 超时或无法读取 curl 结果")
+        return None
+    detail = f"，1 MiB 全程 {elapsed:.2f} s，{size * 8 / elapsed / 1e6:.2f} Mbps" if size >= 1048576 else ""
+    print(f"{label} 首字节 {ms:.0f} ms{detail}", flush=True)
+    return ms
+
+
+def speed(family="dual", port=None):
+    from statistics import median
+    if port is None:
+        if family not in ("ipv4", "ipv6", "dual"):
+            raise ValueError("无法确定出口策略，已跳过主动测速。")
+        print(f"服务器直出（{family}），不包含客户端到 VPS 的路径。")
+    else:
+        print(f"经本机 HTTP 代理端口 {port}，请固定节点并确认各目标走同一条代理线路。")
+    print("将访问 Google、Cloudflare、Apple，含一次 1 MiB 下载。", flush=True)
+    times = [probe(t, family, port) for t in SPEED_TARGETS[:-1]]
+    valid = [n for n in times if n is not None]
+    summary = f"，首字节中位数 {median(valid):.0f} ms" if valid else ""
+    print(f"轻量探测成功 {len(valid)}/{len(times)}{summary}")
+    downloaded = probe(SPEED_TARGETS[-1], family, port)
+    print("短下载含连接开销。低延迟不保证高吞吐，单次失败也可能源于目标站限制。")
+    if not valid or downloaded is None:
+        raise RuntimeError("测速不完整，请检查出口、DNS 和目标可用性。")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="通过本机 HTTP 代理进行多目标测速，不改变节点或规则")
+    parser.add_argument("--proxy-port", type=int, required=True)
+    try:
+        speed(port=parser.parse_args().proxy_port)
+    except (RuntimeError, ValueError) as exc:
+        parser.exit(1, str(exc) + "\n")

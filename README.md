@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 2. **确认地址。** 如果检测到了正确的公网 IP，直接回车。否则输入你的固定公网 IPv4 或已直接解析到这台服务器的域名。
 3. **确认安装。** 阅读 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，同意后输入 `y`。不用填写邮箱、密钥或 GitHub 令牌。如果已启用 UFW，会额外询问是否自动放行端口。
 4. **选择代理出口。** 脚本先检查网卡地址和路由。双栈可用时，新装回车启用 IPv4 + IPv6，升级保留原选择，输入 `2` 禁用 IPv6 出口，输入 `3` 禁用 IPv4 出口。原来限制的地址族不可用时，回车保留原选择并取消升级。详见[代理出口](#代理出口)。
-5. **放行并导入。** 在云安全组按安装器列出的协议和端口放行。在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，选择 OneVPN 组的「稳定优先」。若客户端保留了之前的选择，可手动切换。小火箭用户用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」，按应用提示确认使用即可。
+5. **放行并导入。** 在云安全组按安装器列出的协议和端口放行。在 Clash Verge Rev、FlClash 或 Clash Meta 里粘贴安装结束时显示的私密链接，选择「规则」模式，选择 OneVPN 组的「稳定优先」。若客户端保留了之前的选择，可手动切换。小火箭用户用 iPhone 的 Safari 打开同一链接，按[小火箭导入](#小火箭导入)选择纯 TUN 测试或原版一键配置。
 
 默认按规则分流，局域网、国内网站和 Steam 游戏下载一般直连，境外网站和 Steam 商店通过 VPS 访问。支持自动检查证书续期。
 
@@ -67,7 +67,7 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 - **`onevpn-steam-download → DIRECT`** 匹配游戏、更新和使用 SteamPipe 的创意工坊文件，例如 `*.steamcontent.com`、`dl.steam.clngaa.com`、`st.dl.eccdnx.com`。直连使用设备本地网络，具体下载节点由 Steam 分配。
 - **`onevpn-steam → OneVPN`** 匹配登录、商店、社区、好友聊天、云存档和页面资源。即使解析到中国大陆公网 IP，`store.steampowered.com`、`steamcommunity.com` 等也会使用所选代理。默认跟随稳定优先。
 
-小火箭完整配置和旧版 `shadowrocket.conf` 使用相同的域名清单，展开为逐条域名规则。纯节点订阅不带分流。Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
+小火箭完整配置和原生 `shadowrocket.conf` 使用相同的域名清单，展开为逐条域名规则。纯节点订阅不带分流。Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
 
 如果桌面端连接记录里没有 Steam 流量，可启用客户端的 TUN 模式，完全退出并重新打开 Steam。本项目不强制开启 TUN。Mihomo 能识别 Steam 进程时，会把未命中下载和局域网规则的客户端连接交给 OneVPN。新 CDN、只显示 IP 的连接或混用同一域名的流量可能无法精确区分，例如和社区图片共用域名的旧版工坊文件会走代理。独立游戏进程仍按常规规则分流。
 
@@ -138,15 +138,25 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 **Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 和内置规则集的内核。
 
-### 小火箭一次导入
+### 小火箭导入
 
-在 iPhone 的 Safari 打开安装器给出的主链接，点「导入 Shadowrocket」。网页会通过 `shadowrocket://config/add/` 打开本机生成的完整配置，按提示确认下载和使用。这个页面不加载第三方资源，也不会把链接交给订阅转换网站。如果浏览器没有唤起应用，长按页面中的「复制配置地址」，在小火箭的「配置 → ＋」中粘贴，下载并使用即可。两种方式任选一种。
+**v2.3.0-beta.1 本地测试版，尚未发布。** 远程安装保持 v2.2.1。测试目录中的 `bash install.sh --version` 使用同目录测试包，并单独核验摘要。
 
-小火箭的「首页 → Subscribe」主要用于添加服务器。想同时启用分流和测速，请使用上面的配置入口。之前已在首页订阅的用户升级后也需要导入一次完整配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
+```text
+88164a136bfa7fccae818cda35f84389dfa6c5cea36916913398dbe5caf4ccf1  OneVPN.sh
+```
+
+在 Safari 打开原主链接，点「① 添加节点订阅」，确认首页出现节点，再返回 Safari 点「② 导入纯 TUN 配置」。在「配置」选用新文件，全局路由选择「配置」，断开重连。第一步使用完整 YAML 的节点，第二步使用原生 `shadowrocket.conf` 的分流和 [compatibility-mode = 3](https://github.com/LOWERTOP/Shadowrocket/wiki#隐式参数)。两部分需分别更新。客户端导入和实际 TUN 状态待 iPhone 验证。若节点未加载或原生规则不生效，使用原版一键入口并手动选择代理类型 None。
+
+Clash 桌面与安卓、小火箭均内置微信、支付、电商、生活服务等 15 个域名后缀，优先级在局域网之后、Steam 之前。即使远端规则未就绪也能匹配。YAML 同步使用国内 DNS 策略，原生配置沿用直连 DNS。仅覆盖清单中的域名，不保证整个应用直连。
+
+如需沿用应用自己的代理设置，在 Safari 打开主链接，点「原版一键导入 Shadowrocket」。网页会通过 `shadowrocket://config/add/` 打开本机生成的完整配置，按提示确认下载和使用。这个页面不加载第三方资源，也不会把链接交给订阅转换网站。如果浏览器没有唤起应用，长按页面中的「复制配置地址」，在小火箭的「配置 → ＋」中粘贴，下载并使用即可。两种方式任选一种。
+
+小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
 小火箭完整配置在精简模式下导出 **4 个节点**，包含 Snell v6。完整模式导出 **11 个节点**，在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
 
-小火箭配置优先匹配局域网和 Steam 规则，随后将 `.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。组内优先使用支持 UDP 的节点，精简模式 4 个，完整模式 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，随后将 `.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。组内优先使用支持 UDP 的节点，精简模式 4 个，完整模式 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
 
@@ -307,10 +317,13 @@ OneVPN 通过 `/etc/modules-load.d/onevpn-bbr.conf` 和 `/etc/sysctl.d/99-onevpn
 ```bash
 sudo onevpn performance
 sudo onevpn diagnose --duration 10
+sudo onevpn diagnose --speed  # 可选，主动测试服务器直出，含 1 MiB 下载
 sudo onevpn performance apply --plan
 ```
 
-建议在卡顿时采样。只读检查不发送测速流量。UDP 错误计数包含同一网络命名空间的其他程序。内核 TCP BBR 与 QUIC 的拥塞控制相互独立。
+建议在卡顿时采样。默认诊断不发送测速流量。显式加 `--speed` 会按出口地址族直连 Google、Cloudflare、Apple 各一次，校验 HTTPS 响应状态和长度，报告成功数、首字节耗时及中位数，再从 Cloudflare 下载 1 MiB。目标站将看到出口 IP。短下载速率包含建连时间，不能代表持续带宽。
+
+电脑端在源码目录运行 `python performance.py --proxy-port 7890`（改为本机实际 HTTP 或混合端口，需有 curl）。逐个固定节点并确认测速目标走同一节点再比较。客户端规则可能让部分目标直连。以上命令不会改自动选线。全部轻量探测失败或下载失败时返回非零。UDP 错误计数包含同一网络命名空间的其他程序。内核 TCP BBR 与 QUIC 的拥塞控制相互独立。
 
 默认保留 Socket 缓冲区上限。若持续观察到本机缓冲区错误，可预览后用 `sudo onevpn performance apply` 尝试提高不足的上限。该设置影响整机，已打开的套接字可能需要等下次服务重启才有变化。方便断开连接时可运行 `sudo onevpn restart`。用 `sudo onevpn performance restore` 撤销受管调整。两条命令都不会换内核或重启服务器。
 

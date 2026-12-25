@@ -85,6 +85,13 @@ LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
 GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
+DOMESTIC = "onevpn-domestic"
+# Keep this list small and independent of remote updates. Avoid shared CDN suffixes.
+DOMESTIC_DOMAINS = (
+    "qq.com", "weixin.com", "servicewechat.com", "tenpay.com", "xiaolianhb.com",
+    "alipay.com", "alipayobjects.com", "taobao.com", "tmall.com", "jd.com",
+    "meituan.com", "ele.me", "amap.com", "bilibili.com", "chaoxing.com",
+)
 STEAM_DL, STEAM = "onevpn-steam-download", "onevpn-steam"
 # Match the download exceptions before their parent service domains. Only
 # dedicated hosts on shared CDNs belong here. Never bypass a CDN wholesale.
@@ -380,6 +387,10 @@ def split_dns(inline=True, family="dual"):
     local = ["+." + domain for domain in LAN_SUFFIXES]
     overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
+    if inline:
+        policy["rule-set:" + DOMESTIC] = CN_DOH
+    else:
+        policy.update({"+." + domain: CN_DOH for domain in DOMESTIC_DOMAINS})
     for name, domains in STEAM_DOMAINS.items():
         servers = CN_DOH if name == STEAM_DL else overseas
         if inline:
@@ -400,6 +411,10 @@ def priority_rules(inline=False):
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
+    if inline:
+        rules.append(f"RULE-SET,{DOMESTIC},DIRECT")
+    else:
+        rules.extend(f"DOMAIN-SUFFIX,{domain},DIRECT" for domain in DOMESTIC_DOMAINS)
     for name, domains in STEAM_DOMAINS.items():
         target = "DIRECT" if name == STEAM_DL else "OneVPN"
         if inline:
@@ -448,6 +463,8 @@ def profile(nodes, family="dual"):
     cfg = base_profile(nodes, inline=True, family=family)
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
+    providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
+                           "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
     providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
     cfg.update({"rule-providers": providers, "rules": split_rules()})
@@ -534,21 +551,20 @@ def shadowrocket_docs(proxies, family="dual"):
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
     # Preserve the two explicit legacy endpoints for existing subscriptions.
     links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
-    if not links:
-        return docs
-    subscription = base64.b64encode("\n".join(links).encode()).decode()
+    if links:
+        docs["shadowrocket.txt"] = base64.b64encode("\n".join(links).encode()).decode()
     config = [
-        "[General]",
+        "[General]", "compatibility-mode = 3",
         "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
         "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
-        f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
+        f"OneVPN = fallback,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
         "url=https://www.gstatic.com/generate_204",
         "", "[Rule]", *priority_rules(),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
-    return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
+    return {**docs, "shadowrocket.conf": "\n".join(config)}
 
 
 def subscriptions(proxies, family="dual", hop=None):
@@ -607,7 +623,10 @@ def subscription_base(settings, token):
 
 def ios_import_route(settings, token):
     # Build the destination from the installed address, never a request header.
-    url = html.escape(subscription_base(settings, token) + "shadowrocket.yaml", quote=True)
+    base = subscription_base(settings, token)
+    url = html.escape(base + "shadowrocket.yaml", quote=True)
+    sub = base64.b64encode((base + "shadowrocket.yaml").encode()).decode()
+    native = html.escape(base + "shadowrocket.conf", quote=True)
     count = sum(n != "ovpn" for n in settings["nodes"])
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -618,11 +637,12 @@ def ios_import_route(settings, token):
 <div style="font-weight:750;color:#086b60;letter-spacing:1px">OneVPN</div>
 <h1 style="font-size:28px;margin:24px 0 8px">导入小火箭配置</h1>
 <p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 稳定优先</p>
-<a href="shadowrocket://config/add/{url}" rel="noreferrer"
-style="display:block;padding:15px;background:#086b60;color:white;text-align:center;border-radius:14px;font-weight:650;text-decoration:none">导入 Shadowrocket ↗</a>
-<p>在小火箭里确认下载并使用配置即可。</p>
-<p style="font-size:14px;color:#405b65">未能打开时，长按<a href="{url}" rel="noreferrer"
-style="color:#086b60">复制配置地址</a>，粘贴到小火箭的「配置 → ＋」。</p>
+<h2>纯 TUN · 测试版</h2>
+<p><a href="shadowrocket://add/sub://{sub}" rel="noreferrer">① 添加节点订阅</a>，完成后返回此页。</p>
+<p><a href="shadowrocket://config/add/{native}" rel="noreferrer">② 导入纯 TUN 配置</a>，选用后重连。</p>
+<hr><p><a href="shadowrocket://config/add/{url}" rel="noreferrer">原版一键导入 Shadowrocket</a>（沿用应用代理设置）</p>
+<p style="font-size:14px;color:#405b65">长按<a href="{url}" rel="noreferrer"
+style="color:#086b60">复制配置地址</a>，可用于第①步的首页订阅。</p>
 <p style="font-size:13px;color:#405b65">链接包含个人凭据，请勿分享。</p>
 </main></body></html>"""
     return {

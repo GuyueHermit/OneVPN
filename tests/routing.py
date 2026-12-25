@@ -256,6 +256,11 @@ def main(root, stack):
             wait_for(lambda: all((path, "proxy", 503) in state["requests"] for path in cache),
                      "Missing initial rule download attempts")
             probe("test.example.cn", "DIRECT")
+            domestic = ("api.weixin.qq.com", "servicewechat.com", "api.xiaolianhb.com",
+                        "open.alipay.com", "www.jd.com", "api.bilibili.com")
+            for host in domestic:
+                probe(host, "DIRECT")
+            probe("servicewechat.com.example", "proxy")
             probe("1.1.1.1", "proxy")
             probe(DOWNLOADS[0], "DIRECT")
             probe(SERVICES[0], "proxy")
@@ -292,6 +297,8 @@ def main(root, stack):
             expected = {("tunnel.example", "DIRECT"), ("www.baidu.com", "DIRECT"), ("test.example.cn", "DIRECT"),
                         ("www.google.com", "proxy"), ("unlisted.example", "proxy"),
                         ("other.akamaized.net", "proxy"), ("notsteamcontent.com", "proxy")}
+            expected.add(("servicewechat.com.example", "proxy"))
+            expected.update((host, "DIRECT") for host in domestic)
             expected.update((host, "DIRECT") for host in DOWNLOADS)
             expected.update((host, "proxy") for host in SERVICES)
             assert state["queries"] == expected, state["queries"]

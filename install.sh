@@ -23,6 +23,8 @@ onevpn_start() {
         script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
         if [[ -f "$script_dir/OneVPN.sh" ]]; then
             file="$script_dir/OneVPN.sh"
+            # Local beta checkout only. Remote installs still require the stable digest.
+            wanted='88164a136bfa7fccae818cda35f84389dfa6c5cea36916913398dbe5caf4ccf1'
         fi
     fi
     if [[ -z "$file" ]]; then

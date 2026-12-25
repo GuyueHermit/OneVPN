@@ -151,6 +151,13 @@ LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
 GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
+DOMESTIC = "onevpn-domestic"
+# Keep this list small and independent of remote updates. Avoid shared CDN suffixes.
+DOMESTIC_DOMAINS = (
+    "qq.com", "weixin.com", "servicewechat.com", "tenpay.com", "xiaolianhb.com",
+    "alipay.com", "alipayobjects.com", "taobao.com", "tmall.com", "jd.com",
+    "meituan.com", "ele.me", "amap.com", "bilibili.com", "chaoxing.com",
+)
 STEAM_DL, STEAM = "onevpn-steam-download", "onevpn-steam"
 # Match the download exceptions before their parent service domains. Only
 # dedicated hosts on shared CDNs belong here. Never bypass a CDN wholesale.
@@ -446,6 +453,10 @@ def split_dns(inline=True, family="dual"):
     local = ["+." + domain for domain in LAN_SUFFIXES]
     overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
+    if inline:
+        policy["rule-set:" + DOMESTIC] = CN_DOH
+    else:
+        policy.update({"+." + domain: CN_DOH for domain in DOMESTIC_DOMAINS})
     for name, domains in STEAM_DOMAINS.items():
         servers = CN_DOH if name == STEAM_DL else overseas
         if inline:
@@ -466,6 +477,10 @@ def priority_rules(inline=False):
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
+    if inline:
+        rules.append(f"RULE-SET,{DOMESTIC},DIRECT")
+    else:
+        rules.extend(f"DOMAIN-SUFFIX,{domain},DIRECT" for domain in DOMESTIC_DOMAINS)
     for name, domains in STEAM_DOMAINS.items():
         target = "DIRECT" if name == STEAM_DL else "OneVPN"
         if inline:
@@ -514,6 +529,8 @@ def profile(nodes, family="dual"):
     cfg = base_profile(nodes, inline=True, family=family)
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
+    providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
+                           "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
     providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
     cfg.update({"rule-providers": providers, "rules": split_rules()})
@@ -600,21 +617,20 @@ def shadowrocket_docs(proxies, family="dual"):
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
     # Preserve the two explicit legacy endpoints for existing subscriptions.
     links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
-    if not links:
-        return docs
-    subscription = base64.b64encode("\n".join(links).encode()).decode()
+    if links:
+        docs["shadowrocket.txt"] = base64.b64encode("\n".join(links).encode()).decode()
     config = [
-        "[General]",
+        "[General]", "compatibility-mode = 3",
         "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
         "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
-        f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
+        f"OneVPN = fallback,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
         "url=https://www.gstatic.com/generate_204",
         "", "[Rule]", *priority_rules(),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
-    return {**docs, "shadowrocket.txt": subscription, "shadowrocket.conf": "\n".join(config)}
+    return {**docs, "shadowrocket.conf": "\n".join(config)}
 
 
 def subscriptions(proxies, family="dual", hop=None):
@@ -673,7 +689,10 @@ def subscription_base(settings, token):
 
 def ios_import_route(settings, token):
     # Build the destination from the installed address, never a request header.
-    url = html.escape(subscription_base(settings, token) + "shadowrocket.yaml", quote=True)
+    base = subscription_base(settings, token)
+    url = html.escape(base + "shadowrocket.yaml", quote=True)
+    sub = base64.b64encode((base + "shadowrocket.yaml").encode()).decode()
+    native = html.escape(base + "shadowrocket.conf", quote=True)
     count = sum(n != "ovpn" for n in settings["nodes"])
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -684,11 +703,12 @@ def ios_import_route(settings, token):
 <div style="font-weight:750;color:#086b60;letter-spacing:1px">OneVPN</div>
 <h1 style="font-size:28px;margin:24px 0 8px">导入小火箭配置</h1>
 <p style="margin:0 0 28px">{count} 个节点 · 中国大陆直连 · 稳定优先</p>
-<a href="shadowrocket://config/add/{url}" rel="noreferrer"
-style="display:block;padding:15px;background:#086b60;color:white;text-align:center;border-radius:14px;font-weight:650;text-decoration:none">导入 Shadowrocket ↗</a>
-<p>在小火箭里确认下载并使用配置即可。</p>
-<p style="font-size:14px;color:#405b65">未能打开时，长按<a href="{url}" rel="noreferrer"
-style="color:#086b60">复制配置地址</a>，粘贴到小火箭的「配置 → ＋」。</p>
+<h2>纯 TUN · 测试版</h2>
+<p><a href="shadowrocket://add/sub://{sub}" rel="noreferrer">① 添加节点订阅</a>，完成后返回此页。</p>
+<p><a href="shadowrocket://config/add/{native}" rel="noreferrer">② 导入纯 TUN 配置</a>，选用后重连。</p>
+<hr><p><a href="shadowrocket://config/add/{url}" rel="noreferrer">原版一键导入 Shadowrocket</a>（沿用应用代理设置）</p>
+<p style="font-size:14px;color:#405b65">长按<a href="{url}" rel="noreferrer"
+style="color:#086b60">复制配置地址</a>，可用于第①步的首页订阅。</p>
 <p style="font-size:13px;color:#405b65">链接包含个人凭据，请勿分享。</p>
 </main></body></html>"""
     return {
@@ -2936,6 +2956,76 @@ def diagnose(cfg, seconds):
             else:
                 print(f"[无法确认] {p} 无数据报活动，建议在有流量时复测。")
     print("统计包含其他应用，InErrors 可能与子项重叠。计数不代表公网丢包率或 OneVPN 独占丢包。")
+
+
+# One request per target, no redirects. The transfer test is deliberately small.
+SPEED_TARGETS = (
+    ("Google", "https://www.gstatic.com/generate_204", 204, 0),
+    ("Cloudflare", "https://cp.cloudflare.com/generate_204", 204, 0),
+    ("Apple", "https://www.apple.com/library/test/success.html", 200, 68),
+    ("Cloudflare 下载", "https://speed.cloudflare.com/__down?bytes=1048576", 200, 1048576),
+)
+
+
+def probe(target, family, port=None):
+    label, url, status, size = target
+    args = ["curl", "-q", "--silent", "--connect-timeout", "4", "--max-time", "12",
+            "--max-filesize", str(max(1024, size)), "--output", os.devnull,
+            "--write-out", "%{http_code} %{size_download} %{time_starttransfer} %{time_total}"]
+    if port is not None:
+        if not 1 <= port <= 65535:
+            raise ValueError("无效的本机 HTTP 代理端口")
+        args.extend(["--noproxy", "", "--proxy", f"http://127.0.0.1:{port}"])
+    else:
+        args.extend(["--noproxy", "*"])
+        args.extend({"ipv4": ["-4"], "ipv6": ["-6"], "dual": []}[family])
+    try:
+        result = subprocess.run([*args, url], capture_output=True, timeout=15, check=False)
+        if result.returncode:
+            print(f"{label} 请求失败，curl 错误码 {result.returncode}")
+            return None
+        code, count, ttfb, total = result.stdout.split()
+        if int(code) != status or int(count) != size:
+            print(f"{label} 响应不符，HTTP {int(code)}，收到 {int(count)} 字节")
+            return None
+        ms, elapsed = float(ttfb) * 1000, float(total)
+        if not 0 <= ms <= elapsed * 1000 or elapsed <= 0:
+            raise ValueError
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        print(f"{label} 超时或无法读取 curl 结果")
+        return None
+    detail = f"，1 MiB 全程 {elapsed:.2f} s，{size * 8 / elapsed / 1e6:.2f} Mbps" if size >= 1048576 else ""
+    print(f"{label} 首字节 {ms:.0f} ms{detail}", flush=True)
+    return ms
+
+
+def speed(family="dual", port=None):
+    from statistics import median
+    if port is None:
+        if family not in ("ipv4", "ipv6", "dual"):
+            raise ValueError("无法确定出口策略，已跳过主动测速。")
+        print(f"服务器直出（{family}），不包含客户端到 VPS 的路径。")
+    else:
+        print(f"经本机 HTTP 代理端口 {port}，请固定节点并确认各目标走同一条代理线路。")
+    print("将访问 Google、Cloudflare、Apple，含一次 1 MiB 下载。", flush=True)
+    times = [probe(t, family, port) for t in SPEED_TARGETS[:-1]]
+    valid = [n for n in times if n is not None]
+    summary = f"，首字节中位数 {median(valid):.0f} ms" if valid else ""
+    print(f"轻量探测成功 {len(valid)}/{len(times)}{summary}")
+    downloaded = probe(SPEED_TARGETS[-1], family, port)
+    print("短下载含连接开销。低延迟不保证高吞吐，单次失败也可能源于目标站限制。")
+    if not valid or downloaded is None:
+        raise RuntimeError("测速不完整，请检查出口、DNS 和目标可用性。")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="通过本机 HTTP 代理进行多目标测速，不改变节点或规则")
+    parser.add_argument("--proxy-port", type=int, required=True)
+    try:
+        speed(port=parser.parse_args().proxy_port)
+    except (RuntimeError, ValueError) as exc:
+        parser.exit(1, str(exc) + "\n")
 ONEVPN_PERFORMANCE_END
 cat > "$src/exposure.py" <<'ONEVPN_EXPOSURE_END'
 """Least-privilege host rules. Only act on known, unmodified OneVPN objects."""
@@ -3215,7 +3305,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.2.1"
+VERSION = "v2.3.0-beta.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -3261,7 +3351,8 @@ def parser():
     perf = cmds.add_parser("performance", help="查看性能状态、调整 UDP 上限或恢复未完成的调整")
     perf.add_argument("operation", choices=("apply", "restore", "status"), default="status", nargs="?")
     perf.add_argument("--plan", action="store_true", help="只读预览，不执行恢复。restore 可重试中断的恢复")
-    diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数")
+    diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数，可选多目标测速")
+    diag.add_argument("--speed", action="store_true", help="主动测试 VPS 出口，访问 Google、Cloudflare、Apple，含 1 MiB 下载")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
     node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
     node.add_argument("node", choices=p.NODES)
@@ -3600,7 +3691,7 @@ def urls(cfg, cred, brief=False):
                         ("compat.yaml", "Clash 兼容订阅"),
                         ("mihomo-bdp.yaml", "Mihomo 可选订阅（高速长延迟线路，放宽 Hysteria 2 下载窗口上限）"),
                         ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
-                        ("shadowrocket.conf", "旧版小火箭单独分流配置（保留兼容）"),
+                        ("shadowrocket.conf", "小火箭原生纯 TUN 规则（先添加节点订阅）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
         if (LIVE / name).exists():
             print(label + "\n" + base + name)
@@ -3843,6 +3934,8 @@ def inspect_performance(args):
         if not 1 <= args.duration <= 300:
             raise ValueError("采样时长需在 1 到 300 秒之间。")
         performance.diagnose(cfg, args.duration)
+        if args.speed:
+            performance.speed(cfg.get("egress", "dual") if cfg else None)
     elif args.operation == "status":
         network_status()
         performance.status(cfg, managed)

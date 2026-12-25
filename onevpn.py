@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.2.1"
+VERSION = "v2.3.0-beta.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -77,7 +77,8 @@ def parser():
     perf = cmds.add_parser("performance", help="查看性能状态、调整 UDP 上限或恢复未完成的调整")
     perf.add_argument("operation", choices=("apply", "restore", "status"), default="status", nargs="?")
     perf.add_argument("--plan", action="store_true", help="只读预览，不执行恢复。restore 可重试中断的恢复")
-    diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数")
+    diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数，可选多目标测速")
+    diag.add_argument("--speed", action="store_true", help="主动测试 VPS 出口，访问 Google、Cloudflare、Apple，含 1 MiB 下载")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
     node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
     node.add_argument("node", choices=p.NODES)
@@ -416,7 +417,7 @@ def urls(cfg, cred, brief=False):
                         ("compat.yaml", "Clash 兼容订阅"),
                         ("mihomo-bdp.yaml", "Mihomo 可选订阅（高速长延迟线路，放宽 Hysteria 2 下载窗口上限）"),
                         ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
-                        ("shadowrocket.conf", "旧版小火箭单独分流配置（保留兼容）"),
+                        ("shadowrocket.conf", "小火箭原生纯 TUN 规则（先添加节点订阅）"),
                         ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
         if (LIVE / name).exists():
             print(label + "\n" + base + name)
@@ -659,6 +660,8 @@ def inspect_performance(args):
         if not 1 <= args.duration <= 300:
             raise ValueError("采样时长需在 1 到 300 秒之间。")
         performance.diagnose(cfg, args.duration)
+        if args.speed:
+            performance.speed(cfg.get("egress", "dual") if cfg else None)
     elif args.operation == "status":
         network_status()
         performance.status(cfg, managed)
