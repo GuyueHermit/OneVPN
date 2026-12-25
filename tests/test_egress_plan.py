@@ -5,6 +5,8 @@ import io
 import itertools
 import os
 import sys
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +32,8 @@ class Egress(unittest.TestCase):
         stack.enter_context(patch.object(app.kernel, "read_state", return_value={}))
         stack.enter_context(patch.object(app.bbr, "current", return_value="cubic"))
         stack.enter_context(patch.object(app.exposure, "plan", return_value={}))
+        self.journal = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "pending.json"
+        stack.enter_context(patch.object(app.deployment, "JOURNAL", self.journal))
         self.calls = []
         for module, key in ((app.svc, "preflight"), (app, "staging"), (app.release, "install_bins"),
                             (app.certs, "obtain"), (app, "activate"), (app, "firewall"),
@@ -68,6 +72,14 @@ class Egress(unittest.TestCase):
                 cfg, _ = app.install_plan(self.args("--only", "ss"), self.old)
                 self.assertEqual(cfg["egress"], expected)
                 self.assertEqual(self.old["egress"], old)
+
+    def test_plan_refuses_pending_deployment(self):
+        self.network.return_value = link(True, True)
+        self.journal.touch()
+        with self.assertRaisesRegex(RuntimeError, "软件更新尚未提交"):
+            app.install_plan(self.args("--plan", "--only", "ss"), self.old)
+        for call in self.calls:
+            call.assert_not_called()
 
     def test_plan_and_apply_match_for_all_links(self):
         for family, v4, v6 in itertools.product(profiles.EGRESS, (True, False), (True, False)):

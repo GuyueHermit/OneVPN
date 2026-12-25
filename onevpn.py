@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.1"
+VERSION = "v2.5.2"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -54,11 +54,11 @@ def parser():
                         help="新装推荐 7 个，lite 精简 4 个，full 全部 12 个。升级默认保留当前协议")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
-                        help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅优先 TCP/UDP 443")
+                        help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅优先 TCP 443")
     hop = deploy.add_mutually_exclusive_group()
     hop.add_argument("--hy2-hop", metavar="auto|START-END", help="新装自动选择 8 个连续 HY2 跳跃端口，需 nft 和云端放行")
     hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
-    deploy.add_argument("--no-http3", action="store_true", help="仅使用 HTTP/1.1 与 HTTP/2，不新增网页 UDP 监听")
+    deploy.add_argument("--no-http3", action="store_true", help=argparse.SUPPRESS)
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
     deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
@@ -401,8 +401,6 @@ def show_ports(cfg):
     for (net, port), name in svc.ports_for(cfg).items():
         method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
         label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
-        if name == "web" and net == "udp":
-            label = "HTTP/3 订阅和下载"
         print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
     print("请同时检查云安全组与主机防火墙。")
 
@@ -631,10 +629,20 @@ def uninstall():
     print(f"服务已移除，密钥和证书保留在 {DATA}。请检查云安全组和防火墙的旧规则。")
 
 
+def previous_ports(previous):
+    if not previous:
+        return set()
+    ports = set(svc.ports_for(previous))
+    # Account for the old listener only when reporting and checking retired ports.
+    if previous.get("web_h3"):
+        ports.add(("udp", previous["ports"]["web"]))
+    return ports
+
+
 def changes(args, previous, cfg, protected=()):
     before = set(previous["nodes"]) if previous else set()
     after = set(cfg["nodes"])
-    old_ports = set(svc.ports_for(previous)) if previous else set()
+    old_ports = previous_ports(previous)
     new_ports = set(svc.ports_for(cfg))
     if previous:
         print("当前", mode_summary(before), "、".join(previous["nodes"]))
@@ -726,7 +734,7 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
     if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
         raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
-    svc.preflight(cfg, previous, fixed_ports(args), credentials, http3=not args.no_http3)
+    svc.preflight(cfg, previous, fixed_ports(args), credentials)
     if ("hy2" in cfg["nodes"] and not cfg.get("hy2_hop") and not args.no_hy2_hop
             and (previous is None or args.hy2_hop == "auto")):
         try:
@@ -741,12 +749,7 @@ def install_plan(args, previous, limited=False, credentials=None):
         else:
             cfg["hy2_hop"] = span
             print("自动选择 HY2 跳跃范围，请在云安全组额外放行 UDP %d-%d。" % tuple(span))
-    if args.no_http3 or (cfg.get("web_h3") and exposure.web_udp_denied(cfg["ports"]["web"])):
-        cfg.pop("web_h3", None)
-    if cfg.get("web_h3"):
-        print(f"订阅及下载支持 HTTP/3，请确认云安全组允许 UDP {cfg['ports']['web']}。仍支持 HTTP/2 和 HTTP/1.1。")
-    else:
-        print("网页 UDP 端口不可用或已禁用 HTTP/3，保留 HTTP/2 和 HTTP/1.1。")
+    print("订阅和下载使用 HTTPS（HTTP/2，兼容 HTTP/1.1），网页仅监听 TCP。")
     if args.plan:
         exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
     return cfg, interactive
@@ -779,7 +782,7 @@ def execute_command(args, resources):
                 performance.notice()
             if limited:
                 print(mode_summary(cfg["nodes"]))
-                print("随机端口须在目标服务器以 root 预览。订阅优先 TCP/UDP 443，保留证书验证端口。")
+                print("随机端口须在目标服务器以 root 预览。订阅优先 TCP 443，保留证书验证端口。")
                 print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
                 print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else "优先 BBRv3，换核需要确认")
                 return
@@ -794,7 +797,7 @@ def execute_command(args, resources):
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
-        old_ports = set(svc.ports_for(previous)) if previous else set()
+        old_ports = previous_ports(previous)
         ports = set(svc.ports_for(cfg))
         retired = old_ports - ports
         if cfg.get("challenge") == "tls":

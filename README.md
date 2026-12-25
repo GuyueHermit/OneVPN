@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 默认按规则分流，局域网、国内网站和 Steam 游戏下载一般直连，境外网站和 Steam 商店通过 VPS 访问。支持自动检查证书续期。
 
-入口脚本优先从 [v2.5.1 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.1) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.5.2 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.2) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](TESTING.md#v221-验收)。
 
@@ -73,7 +73,7 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 ## 需要开放的端口
 
-**按安装结果放行。** 新装优先使用 TCP 和 UDP 443 提供 HTTPS 与 HTTP/3。如果 443 被占用或留给证书验证，会优先寻找 TCP 和 UDP 同时空闲的随机端口，订阅链接会带上端口号。所有新代理节点（包括 Hysteria 2）从 10000–29999 打乱顺序分配。检查 TCP、UDP、IPv4、IPv6、本机保留和临时端口范围。Shadowsocks 同时检查 TCP 与 UDP。用 `--port reality=8443` 等参数可以固定端口。已指定的端口冲突时会停止。
+**按安装结果放行。** 新装优先使用 TCP 443 提供 HTTPS。若 TCP 443 被占用或留给证书验证，会自动选择随机 TCP 端口，订阅链接会带上端口号。UDP 443 已被使用不影响网页。所有新代理节点（包括 Hysteria 2）从 10000–29999 打乱顺序分配。检查 TCP、UDP、IPv4、IPv6、本机保留和临时端口范围。Shadowsocks 同时检查 TCP 与 UDP。用 `--port reality=8443` 等参数可以固定端口。已指定的端口冲突时会停止。
 
 自动分配的顺序取自当前系统本次启动的随机标识。相同启动、相同配置和相同占用下，root 预览与安装选择相同。安装成功会持久保存结果，重启不换端口。
 
@@ -85,7 +85,7 @@ Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/Meta
 
 自动签发和续期须满足 [Let's Encrypt 的地址验证要求](https://letsencrypt.org/docs/challenge-types/)。首次安装优先使用 TCP 80 做 HTTP-01 验证。80 被占用且 TCP 443 空闲时，自动为 TLS-ALPN-01 验证预留 443，HTTPS 订阅改到其他端口。两者均不可用时安装器会停止并提示，可使用[已有证书](#已有网站或已有证书)。脚本不会停止已有服务或更改云安全组。
 
-| 模式 | 常驻 TCP 数（含订阅） | 常驻 UDP 数（不含 HTTP/3 和跳跃） |
+| 模式 | 常驻 TCP 数（含订阅） | 常驻 UDP 数（不含跳跃） |
 | --- | ---: | ---: |
 | 推荐 | 6 | 3 |
 | 精简 | 4 | 2 |
@@ -105,7 +105,7 @@ OneVPN 会标记自己新建的规则。升级、关闭节点和卸载只回收�
 
 全新安装包含 HY2 时，默认在 10000–29999 中随机选择 8 个连续空闲端口，避开主端口、已占用、临时和保留端口。请按照安装结果在云安全组额外放行这段 UDP 范围。无 nftables、权限不足或没有合适范围时，默认安装会提示并仅启用 HY2 主端口。可用 `--no-hy2-hop` 跳过。
 
-升级和重装沿用已有跳跃范围或关闭状态，不为开启 HTTP/3 主动迁移可用的旧端口。旧版尚未开启跳跃时，使用 `sudo onevpn install --hy2-hop auto` 自动选取。明确指定跳跃且预检失败时会停止。下例需要向云安全组额外开放 UDP 23000–23007。范围仅允许 2 至 64 个连续端口。请避开其他服务、转发及预留规则，先检查 `sudo nft list ruleset`。
+升级和重装沿用已有跳跃范围或关闭状态，保留可用的旧端口。旧版尚未开启跳跃时，使用 `sudo onevpn install --hy2-hop auto` 自动选取。明确指定跳跃且预检失败时会停止。下例需要向云安全组额外开放 UDP 23000–23007。范围仅允许 2 至 64 个连续端口。请避开其他服务、转发及预留规则，先检查 `sudo nft list ruleset`。
 
 ```bash
 sudo onevpn install --plan --hy2-hop 23000-23007
@@ -146,7 +146,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / RHEL）或 AppImage，下载前请核对 x64 或 ARM64。如果系统没有注册导入协议，复制主链接手动添加订阅。Linux 选择器和测速需要 JavaScript。
 
-**下载连接。** 如果 HTTPS 同号 UDP 端口空闲且未检测到 UFW 拒绝规则，安装器会启用 HTTP/3。请在云安全组放行安装结果中列出的 UDP 端口。若 Hysteria 2 等已使用该端口，保留节点并使用 HTTP/2 或 HTTP/1.1。安装时可加 `--no-http3` 跳过本次启用。浏览器自行协商，首次访问可能先走 TCP，HTTP/3 不保证更快。
+**下载连接。** 自 v2.5.2 起，网页、订阅、测速及安装包下载使用 HTTP/2，兼容 HTTP/1.1。Caddy 不再启用 HTTP/3，无需单独为网页放行 UDP。升级会清理归属明确且不再使用的网页 UFW 规则。请勿关闭代理节点或跳跃范围仍在使用的 UDP 端口。旧参数 `--no-http3` 仍可使用。
 
 页脚显示浏览器报告的本次页面连接协议。展开「其他设备与客户端」点击「下载测速」，可单独查看测速请求的协议和含首包等待的平均速度。每次从 VPS 下载 2 MiB，不经过 GitHub，不测速代理节点。安装包请求可能使用另一条连接。
 
@@ -168,7 +168,7 @@ Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / R
 
 ## 协议和端口
 
-同一数字可分别用于 TCP 和 UDP。订阅由独立的 Caddy 服务提供 HTTPS 和同号 UDP 的 HTTP/3。指定 `--port web=443 --port hy2=443` 时，保留两个指定端口，网页回退到 HTTP/2 和 HTTP/1.1。REALITY 的握手目标为本机 Caddy，无需第三方握手站点。
+同一数字可分别用于 TCP 和 UDP。订阅由独立的 Caddy 服务提供 HTTPS。指定 `--port web=443 --port hy2=443` 时，网页使用 TCP 443，Hysteria 2 使用 UDP 443。REALITY 的握手目标为本机 Caddy，无需第三方握手站点。
 
 | 节点 | 命令名称 | 新装端口 | 说明 |
 | --- | --- | --- | --- |
@@ -184,7 +184,7 @@ Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / R
 | HTTPS CONNECT | `https` | TCP 随机 | 加密 HTTP 代理，仅转发 TCP |
 | WireGuard | `wg` | UDP 随机 | 用户态隧道，含预共享密钥 |
 | OpenVPN | `ovpn` | UDP 随机 | 独立 CA、双向证书、tls-crypt |
-| 订阅服务 | `web` | 优先 TCP/UDP 443 | HTTPS 订阅、HTTP/3、客户端安装包下载与测速 |
+| 订阅服务 | `web` | 优先 TCP 443 | HTTPS 订阅、客户端安装包下载与测速 |
 
 这是面向 Mihomo 的个人节点组合。VLESS 提供两种传输配置。WireGuard 和 OpenVPN 使用用户态协议栈，适合一般 TCP/UDP 上网，未配置站点互联、内网访问或完整的三层路由。项目不安装 IPsec/IKEv2、L2TP、PPTP 等服务，可为自己的设备单独发放订阅。
 
@@ -205,11 +205,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.2/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.1/OneVPN.sh -o OneVPN.sh
-echo '715c7769eb57535efb465dc8d9485fd1afc7ec670cb332e37de0bbc8cbd05d2d  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.2/OneVPN.sh -o OneVPN.sh
+echo '8c646ad638a6253e08658e5ce7f612a5c8ab3b86aaeafec87583982667ae4ff9  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

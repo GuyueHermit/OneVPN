@@ -305,7 +305,7 @@ def random_hop(settings):
     raise RuntimeError("找不到 8 个连续可用的跳跃端口，请指定 --hy2-hop 范围或使用 --no-hy2-hop。")
 
 
-def preflight(settings, previous, fixed=(), credentials=None, *, http3=True):
+def preflight(settings, previous, fixed=(), credentials=None):
     """Retain available ports and relocate only conflicts. Never stop another listener."""
     taken, own = proc_ports(), set()
     if previous:
@@ -351,19 +351,6 @@ def preflight(settings, previous, fixed=(), credentials=None, *, http3=True):
                 raise RuntimeError(f"跳跃端口 {port} 与当前服务、保留端口或临时端口范围冲突。")
     excluded = set(ports.values()) | {port for _, port in taken} | reserved | extras
     order = port_order()
-    # Keep a working subscription URL on upgrade, even when only TCP is available.
-    # Never displace an explicit node or steal another service's UDP socket.
-    web = ports["web"]
-    if http3 and "web" not in fixed and (not previous or web == challenge or not free("tcp", web)):
-        claimed = {ports[n] for n in settings["nodes"] if n not in fresh and "udp" in transports(n)}
-        if (web == challenge or web in claimed or web in reserved or web in extras
-                or not free("tcp", web) or not free("udp", web, allow_own=False)):
-            pair = next((n for n in order if n not in excluded and n not in dynamic
-                         and free("tcp", n) and free("udp", n)), None)
-            if pair is not None:
-                ports["web"] = pair
-                excluded.add(pair)
-                print(f"网页端口 {web} 无法同时使用 TCP 和 UDP，改用 {pair}。")
     candidates = (port for port in order if port not in excluded and port not in dynamic)
     assigned = set()
     for name in ["web", *sorted(settings["nodes"], key=lambda n: (n not in fixed, n in fresh, n in pending))]:
@@ -384,13 +371,7 @@ def preflight(settings, previous, fixed=(), credentials=None, *, http3=True):
         assigned.update((net, replacement) for net in nets)
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
-    # UDP for the web server has the lowest priority. Never move a node for H3.
-    settings.pop("web_h3", None)
-    udp_web = ("udp", ports["web"])
-    if (http3 and udp_web not in assigned and ports["web"] not in reserved and ports["web"] not in extras
-            and (free(*udp_web, allow_own=False) or (previous and previous.get("web_h3")
-                 and taken.get(udp_web) and taken[udp_web].issubset(service_sockets(WEB))))):
-        settings["web_h3"] = True
+    settings.pop("web_h3", None)  # Drop the legacy web transport on upgrade.
     bindings(settings)
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 

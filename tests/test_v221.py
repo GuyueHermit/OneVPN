@@ -59,14 +59,13 @@ class History(Isolated):
 
     def install(self, previous=None, *flags):
         parsed = args("--host", "onevpn.test", "--accept-tos", *flags)
-        with patch.object(fw, "web_udp_denied", return_value=False):
-            return app.install_plan(parsed, previous)[0]
+        return app.install_plan(parsed, previous)[0]
 
     def test_default_web_and_random_hop(self):
         self.mock(fw, "redirect")
         first = self.install()
         self.assertEqual(first["ports"]["web"], 443)
-        self.assertTrue(first["web_h3"])
+        self.assertNotIn("web_h3", first)
         self.assertTrue(all(10000 <= first["ports"][n] < 30000 for n in first["nodes"]))
         lo, hi = first["hy2_hop"]
         self.assertEqual(hi - lo, 7)
@@ -76,13 +75,15 @@ class History(Isolated):
         # Only a real ACME install saves the account email.
         self.assertEqual(preview, {k: v for k, v in first.items() if k != "email"})
 
-    def test_web_pair_on_busy_port(self):
-        for net in ("tcp", "udp"):
+    def test_web_only_requires_tcp(self):
+        for net, expected in (("tcp", 15101), ("udp", 443)):
             self.table.return_value = {(net, 443): {123}, ("udp", 15100): {456}}
             cfg = self.step(None)
-            self.assertEqual(cfg["ports"]["web"], 15101)
-            self.assertTrue(cfg["web_h3"])
-            self.assertIn(":15101/", p.subscription_base(cfg, "test"))
+            self.assertEqual(cfg["ports"]["web"], expected)
+            self.assertNotIn("web_h3", cfg)
+            self.assertNotIn(("udp", expected), p.bindings(cfg))
+            if expected != 443:
+                self.assertIn(":15101/", p.subscription_base(cfg, "test"))
         self.assertEqual(self.step(None, "--port", "web=443")["ports"]["web"], 443)
         self.assertEqual(self.install(None, "--no-http3", "--no-hy2-hop")["ports"]["web"], 443)
 
@@ -111,22 +112,34 @@ class History(Isolated):
         with self.assertRaisesRegex(RuntimeError, "missing nft"):
             self.install(None, "--hy2-hop", "auto")
 
-    def test_h3_yields_to_node_and_foreign_socket(self):
-        first = self.step(None, "--port", "web=443", "--port", "hy2=443")
-        self.assertFalse(first.get("web_h3"))
-        active = self.step(first, "--port", "hy2=19115")
-        self.assertTrue(active["web_h3"])
-        self.table.return_value = {("udp", 443): {999}}
-        fallback = self.step(active)
-        self.assertFalse(fallback.get("web_h3"))
-        self.assertEqual(active["ports"], fallback["ports"])
+    def test_upgrade_h3_preserves_links_ports_and_hop(self):
+        self.mock(fw, "redirect")
+        for port in (443, 18443):
+            active = self.install(None, "--port", f"web={port}", "--hy2-hop", "21110-21117")
+            old = dict(active, web_h3=True)
+            for flags in ((), ("--plan",), ("--no-http3",)):
+                self.assertEqual(self.install(old, *flags), active)
+                self.assertTrue(old["web_h3"])
+            self.assertNotIn(("udp", port), p.bindings(old))
+            self.assertEqual(app.previous_ports(old) - set(p.bindings(active)), {("udp", port)})
+            self.assertEqual(app.previous_ports(active), set(p.bindings(active)))
+            web = p.web_config(old, "test", "cert", "key", {})["apps"]["http"]["servers"]["subscription"]
+            self.assertEqual(web["protocols"], ["h1", "h2"])
 
-    def test_h3_respects_udp_firewall_denials(self):
-        self.mock(fw.shutil, "which", return_value="ufw")
-        self.mock(fw, "run", return_value="Status: active")
-        self.mock(fw, "ufw_state", return_value=["ufw deny 443/tcp", "ufw reject 500:600/udp"])
-        self.assertFalse(fw.web_udp_denied(443))
-        self.assertTrue(fw.web_udp_denied(555))
+    def test_hy2_keeps_same_number_as_web(self):
+        cfg = self.step(None, "--port", "web=443", "--port", "hy2=443")
+        self.assertEqual(p.bindings(cfg)["udp", 443], "hy2")
+        self.assertEqual(p.bindings(cfg)["tcp", 443], "web")
+        self.assertEqual(self.install(cfg), cfg)
+
+    def test_upgrade_retires_only_managed_web_udp(self):
+        cfg = self.step(None, "--only", "reality")
+        rules = {"443/udp": "web-old", "443/tcp": "keep"}
+        self.mock(fw, "load", return_value={"ufw": rules})
+        self.mock(fw, "ufw_state", return_value=[
+            f"ufw allow {key} comment '{tag}'" for key, tag in rules.items()])
+        docs = fw.plan(cfg, p.bindings(cfg))
+        self.assertEqual(json.loads(docs["ufw.json"]), {"443/tcp": "keep"})
 
     def pause(self):
         first = self.step(None, "--mode", "lite", "--port", "ss=17888", "--port", "snell=17889")

@@ -167,11 +167,6 @@ def bindings(settings, pending=()):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
-    if settings.get("web_h3"):
-        endpoint = ("udp", settings["ports"]["web"])
-        if endpoint in used:
-            raise ValueError("HTTP/3 与现有节点 UDP 端口冲突。")
-        used[endpoint] = "web"
     return used
 
 
@@ -892,7 +887,7 @@ def web_config(settings, token, cert, key, docs):
         else:
             routes.append(route)
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
-    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2", "h3"] if settings.get("web_h3") else ["h1", "h2"],
+    web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],
            "automatic_https": {"disable": True}, "routes": routes,
            "read_header_timeout": "10s", "idle_timeout": "45s", "max_header_bytes": 16384}

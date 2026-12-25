@@ -110,13 +110,6 @@ def matches(lines, key):
     return matched
 
 
-def web_udp_denied(port):
-    if not shutil.which("ufw") or not run("ufw", "status").startswith("Status: active"):
-        return False
-    lines = matches(ufw_state(), f"{port}/udp")
-    return any(re.search(r"\b(deny|reject|limit)\b", line.partition(" comment ")[0]) for line in lines)
-
-
 def owned(lines, key, tag):
     return matches(lines, key) in ([f"ufw allow {key} comment '{tag}'"], [f"ufw allow {key} comment {tag}"])
 

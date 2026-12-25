@@ -1,5 +1,14 @@
 # OneVPN 测试说明
 
+## v2.5.2 验收
+
+在 Ubuntu 26.04.1 LTS x86_64 隔离 QEMU 中执行 `unshare -n python3 -Bm unittest discover -s tests -v`，205 项通过。Windows Python 3.14 通过 203 项，跳过 2 项 POSIX 专属测试。独立临时目录隔离出口测试的部署日志，并单独验证存在未提交事务时阻止预览。
+
+- 使用真实 Caddy、sing-box、Mihomo 执行 `tests/smoke.py`。检查双脚本语法、单文件重建一致性、版本和预览。
+- v2.5.1 使用自备证书、UFW、七协议和 phone 独立设备，升级前确认响应含 h3 Alt-Svc。升级后验证只停用网页 UDP 443，其他受管规则不变。移除旧 web_h3 字段后完整状态一致，逐字节核对服务配置、跳跃记录和各订阅。执行 `python3 tests/network_vm.py --disposable-qemu`，7 个主节点和 5 个独立节点连通，设备 HY2 仅使用跳跃端口跨两个周期。
+- 卸载并隔离旧数据后全新安装，固定 HY2 为 UDP 443，网页仍用 TCP 443。使用旧参数 `--no-http3` 重装，确认状态和 HY2 的 UFW 规则保持不变。
+- 用 curl 验证 HTTP/2 导入页面、Clash 与 Shadowrocket 分流、2 MiB 下载、HTTP/1.1 兼容，无 Alt-Svc 和 Caddy UDP 监听。下方 HTTP/3 测试仅适用于历史版本。
+
 ## v2.5.1 验收
 
 Ubuntu 26.04.1 LTS x86_64 隔离 QEMU 中，`unshare -n python3 -Bm unittest discover -s tests` 通过 203 项。Windows Python 3.9、3.14 各通过 201 项，另跳过两项 POSIX 专属测试。Windows 运行推荐模式、Shadowrocket、Concord、独立设备和两种路由测试。重复构建单文件并比较摘要，检查两个脚本的语法、版本及安装计划。
