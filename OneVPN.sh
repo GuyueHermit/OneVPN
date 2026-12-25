@@ -3768,7 +3768,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.4.0-beta.1"
+VERSION = "v2.4.0"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -4144,7 +4144,7 @@ def urls(cfg, cred, brief=False):
     if brief:
         print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「稳定优先」。")
         if (LIVE / "shadowrocket.yaml").is_file():
-            print("小火箭请用 iPhone 的 Safari 打开同一链接，点「导入 Shadowrocket」并确认使用。")
+            print("小火箭请用 iPhone 的 Safari 打开同一链接，在 Shadowrocket 卡片点「一键导入」并确认使用。")
         print(base + "clash.yaml")
         print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
         return

@@ -4,9 +4,9 @@ set -euo pipefail
 umask 077
 
 onevpn_start() {
-    local wanted='b7511fbb0282b8a457405ad72b5236ff0a916d20278eff92904ea3f75688faa3'
-    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.3.0/OneVPN.sh'
-    local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.3.0/OneVPN.sh'
+    local wanted='961c904f715c2255c209891b91b0d4fbd1f2f83f4dacd2fba1ff92b545061d95'
+    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.4.0/OneVPN.sh'
+    local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.4.0/OneVPN.sh'
     local file='' script_dir='' option preview=0
     local -a run=(bash)
     for option in "$@"; do
@@ -23,8 +23,6 @@ onevpn_start() {
         script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
         if [[ -f "$script_dir/OneVPN.sh" ]]; then
             file="$script_dir/OneVPN.sh"
-            # Local beta only. Remote downloads still require the stable package digest.
-            wanted='6bca7baa2a4acb3a84f8f6dcac67294543abdf55d9fcb5a966d6d89cbf2df3cd'
         fi
     fi
     if [[ -z "$file" ]]; then

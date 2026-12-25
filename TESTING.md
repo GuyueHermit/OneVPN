@@ -1,6 +1,6 @@
 # OneVPN 测试说明
 
-## v2.4.0-beta.1 验收
+## v2.4.0 验收
 
 在 Ubuntu 26.04.1 LTS x86_64 的隔离 QEMU 中，从 v2.3.0 七协议、独立设备和 HY2 跳跃配置升级，比较升级前后 `settings` 和 `credentials`。重建后安装包逐字节相同。运行 `unshare -n python3 -Bm unittest discover -s tests`，194 项全部通过。Windows Python 3.9 和 3.14 各通过 192 项，跳过两项 POSIX 专属测试。
 
