@@ -57,6 +57,60 @@ class History(Isolated):
         svc.preflight(cfg, previous, app.fixed_ports(parsed), cred)
         return json.loads(json.dumps(cfg))
 
+    def install(self, previous=None, *flags):
+        parsed = args("--host", "onevpn.test", "--accept-tos", *flags)
+        with patch.object(fw, "web_udp_denied", return_value=False):
+            return app.install_plan(parsed, previous)[0]
+
+    def test_default_web_and_random_hop(self):
+        self.mock(fw, "redirect")
+        first = self.install()
+        self.assertEqual(first["ports"]["web"], 443)
+        self.assertTrue(first["web_h3"])
+        self.assertTrue(all(10000 <= first["ports"][n] < 30000 for n in first["nodes"]))
+        lo, hi = first["hy2_hop"]
+        self.assertEqual(hi - lo, 7)
+        self.assertTrue(set(range(lo, hi+1)).isdisjoint(first["ports"].values()))
+        self.assertEqual(self.install(first), first)
+        preview = self.install(None, "--plan")
+        # Only a real ACME install saves the account email.
+        self.assertEqual(preview, {k: v for k, v in first.items() if k != "email"})
+
+    def test_web_pair_on_busy_port(self):
+        for net in ("tcp", "udp"):
+            self.table.return_value = {(net, 443): {123}, ("udp", 15100): {456}}
+            cfg = self.step(None)
+            self.assertEqual(cfg["ports"]["web"], 15101)
+            self.assertTrue(cfg["web_h3"])
+            self.assertIn(":15101/", p.subscription_base(cfg, "test"))
+        self.assertEqual(self.step(None, "--port", "web=443")["ports"]["web"], 443)
+        self.assertEqual(self.install(None, "--no-http3", "--no-hy2-hop")["ports"]["web"], 443)
+
+    def test_keep_legacy_443_and_disabled_hop(self):
+        old = self.step(None, "--port", "web=443", "--port", "hy2=443")
+        self.assertEqual(self.install(old), old)
+        self.assertNotIn("hy2_hop", self.install(None, "--no-hy2-hop"))
+        self.assertNotIn("hy2_hop", self.install(None, "--only", "ss"))
+        self.mock(fw, "redirect")
+        self.assertIn("hy2_hop", self.install(old, "--hy2-hop", "auto"))
+        self.assertEqual(self.install(old, "--hy2-hop", "21110-21111")["hy2_hop"], [21110, 21111])
+
+    def test_auto_hop_avoids_busy_ranges(self):
+        self.table.return_value = {("tcp", 15105): {123}, ("udp", 15110): {456}}
+        self.mock(svc, "reserved_ports", return_value={15115})
+        self.mock(svc, "ephemeral", return_value=range(15116, 15121))
+        self.mock(svc, "bindable", side_effect=lambda net, port: port != 15123)
+        self.assertEqual(svc.random_hop({"ports": {"web": 15130}}), [15131, 15138])
+        self.mock(svc, "port_order", return_value=[29997])
+        with self.assertRaises(RuntimeError):
+            svc.random_hop({"ports": {}})
+
+    def test_default_hop_fallback_but_explicit_requires_nft(self):
+        self.mock(fw, "redirect", side_effect=RuntimeError("missing nft"))
+        self.assertNotIn("hy2_hop", self.install())
+        with self.assertRaisesRegex(RuntimeError, "missing nft"):
+            self.install(None, "--hy2-hop", "auto")
+
     def test_h3_yields_to_node_and_foreign_socket(self):
         first = self.step(None, "--port", "web=443", "--port", "hy2=443")
         self.assertFalse(first.get("web_h3"))

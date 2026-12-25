@@ -60,7 +60,9 @@ def transfer():
     """The netns has only one connected route. No public DNS, probes or traffic."""
     check()
     cfg, cred = app.read_state()
-    assert cfg["hy2_hop"] == [23000, 23007] and cfg["egress"] == "ipv4"
+    lo, hi = cfg["hy2_hop"]
+    assert hi == lo + 7 and cfg["egress"] == "ipv4"
+    span = f"{lo}-{hi}"
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         run("ip", "netns", "add", NS)
         stack.callback(run, "ip", "netns", "del", NS)
@@ -82,11 +84,11 @@ def transfer():
         for label, token in (("primary", cred["token"]), ("phone", peer("phone"))):
             for node in yaml.safe_load(fetch(token, "clash.yaml"))["proxies"]:
                 if node["type"] == "hysteria2":
-                    assert node["ports"] == f"{node['port']},23000-23007"
+                    assert node["ports"] == f"{node['port']},{span}"
                     assert node["hop-interval"] == 30
                     if label == "phone":
                         # Exclude the fixed port to make accidental direct success impossible.
-                        node.update({"ports": "23000-23007", "hop-interval": 5})
+                        node.update({"ports": span, "hop-interval": 5})
                 if node["type"] in ("hysteria2", "tuic", "http"):
                     node["fingerprint"] = fingerprint
                 node.update(server=HOST, name=label+"-"+str(len(nodes)))

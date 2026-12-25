@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.0"
+VERSION = "v2.5.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -54,9 +54,9 @@ def parser():
                         help="新装推荐 7 个，lite 精简 4 个，full 全部 12 个。升级默认保留当前协议")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
-                        help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅和 HY2 优先 443")
+                        help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅优先 TCP/UDP 443")
     hop = deploy.add_mutually_exclusive_group()
-    hop.add_argument("--hy2-hop", metavar="START-END", help="为 Mihomo 启用额外的 HY2 跳跃端口，需 nft 和云端放行")
+    hop.add_argument("--hy2-hop", metavar="auto|START-END", help="新装自动选择 8 个连续 HY2 跳跃端口，需 nft 和云端放行")
     hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
     deploy.add_argument("--no-http3", action="store_true", help="仅使用 HTTP/1.1 与 HTTP/2，不新增网页 UDP 监听")
     deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
@@ -355,7 +355,8 @@ def check_params(args, old):
     if args.hy2_hop is not None:
         if "hy2" not in cfg["nodes"]:
             raise ValueError("端口跳跃需要启用 hy2。")
-        cfg["hy2_hop"] = exposure.parse_range(args.hy2_hop)
+        if args.hy2_hop != "auto":
+            cfg["hy2_hop"] = exposure.parse_range(args.hy2_hop)
     elif args.no_hy2_hop or "hy2" not in cfg["nodes"]:
         cfg.pop("hy2_hop", None)
     for item in args.port:
@@ -725,7 +726,21 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
     if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
         raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
-    svc.preflight(cfg, previous, fixed_ports(args), credentials)
+    svc.preflight(cfg, previous, fixed_ports(args), credentials, http3=not args.no_http3)
+    if ("hy2" in cfg["nodes"] and not cfg.get("hy2_hop") and not args.no_hy2_hop
+            and (previous is None or args.hy2_hop == "auto")):
+        try:
+            span = svc.random_hop(cfg)
+            # Check nft support without touching host rules. Explicit requests must succeed.
+            probe = {"range": span, "port": cfg["ports"]["hy2"], "tag": "OneVPN-" + secrets.token_hex(8)}
+            exposure.redirect(None, probe, preview=True)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            if args.hy2_hop == "auto":
+                raise
+            print(f"无法自动启用 HY2 跳跃（{exc}），仅使用主端口。")
+        else:
+            cfg["hy2_hop"] = span
+            print("自动选择 HY2 跳跃范围，请在云安全组额外放行 UDP %d-%d。" % tuple(span))
     if args.no_http3 or (cfg.get("web_h3") and exposure.web_udp_denied(cfg["ports"]["web"])):
         cfg.pop("web_h3", None)
     if cfg.get("web_h3"):
@@ -764,7 +779,7 @@ def execute_command(args, resources):
                 performance.notice()
             if limited:
                 print(mode_summary(cfg["nodes"]))
-                print("随机端口须在目标服务器以 root 预览。订阅和 HY2 优先 443，保留证书验证端口。")
+                print("随机端口须在目标服务器以 root 预览。订阅优先 TCP/UDP 443，保留证书验证端口。")
                 print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
                 print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else "优先 BBRv3，换核需要确认")
                 return

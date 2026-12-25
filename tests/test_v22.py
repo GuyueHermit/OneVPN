@@ -77,9 +77,9 @@ class Defaults(unittest.TestCase):
                 patch.object(svc, "service_sockets", return_value=set()), \
                 patch.object(svc, "bindable", return_value=True), contextlib.redirect_stdout(io.StringIO()):
             svc.preflight(cfg, None, {"snell"})
-            self.assertEqual([cfg["ports"][k] for k in ("web","hy2","snell")], [443,443,17001])
-            active = {cfg["ports"][k] for k in cfg["nodes"] if k not in ("hy2", "snell")}
-            self.assertEqual(active, set(range(18100, 18105)))
+            self.assertEqual([cfg["ports"][k] for k in ("web","hy2","snell")], [443,18101,17001])
+            active = {cfg["ports"][k] for k in cfg["nodes"] if k != "snell"}
+            self.assertEqual(active, set(range(18100, 18106)))
             saved = dict(cfg["ports"])
             svc.preflight(cfg, cfg)
             self.assertEqual(saved, cfg["ports"])

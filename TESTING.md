@@ -1,5 +1,14 @@
 # OneVPN 测试说明
 
+## v2.5.1 验收
+
+Ubuntu 26.04.1 LTS x86_64 隔离 QEMU 中，`unshare -n python3 -Bm unittest discover -s tests` 通过 203 项。Windows Python 3.9、3.14 各通过 201 项，另跳过两项 POSIX 专属测试。Windows 运行推荐模式、Shadowrocket、Concord、独立设备和两种路由测试。重复构建单文件并比较摘要，检查两个脚本的语法、版本及安装计划。
+
+- 全新安装七协议，使用本地测试证书，HTTP/3 与 HTTPS 共用 443。使用 aioquic 校验页面、2 MiB 下载。添加 phone 独立设备后执行 `python3 tests/network_vm.py --disposable-qemu`，验证 7 个主节点和 5 个独立节点。设备 HY2 去掉固定端口后仅用自动生成的 8 个 UDP 端口，保持同一业务连接跨越两个跳跃周期。
+- 重装后对比配置与凭据的 JSON 内容及各订阅的 SHA-256。在另一轮全新安装中，预先占用 UDP 443，检查网页自动选用同号 TCP/UDP 高位端口，并以 aioquic 再次验证。
+- 从 v2.5.0 升级两种配置。一组 HY2 占用 UDP 443 且无跳跃，另一组 HY2 使用自定义主端口、8 个指定跳跃端口，网页启用 HTTP/3。两组都无端口变化，原凭据、设置、订阅摘要均保持一致。
+- 核心测试使用隔离网络和自备证书。云安全组、客户端是否优先选择 HTTP/3、第三方 NAT 转发规则须在实际环境另行检查。
+
 ## v2.5.0 验收
 
 Ubuntu 26.04.1 LTS x86_64 隔离 QEMU，从 v2.4.0 七协议、HY2 跳跃及独立设备升级。对比完整凭据和配置，允许新增 `web_h3`。单文件重建一致，`unshare -n python3 -Bm unittest discover -s tests` 通过 198 项。Windows Python 3.9、3.14 各通过 196 项，另跳过两项 POSIX 测试。运行推荐模式、Shadowrocket、Concord、设备健康检查和两种路由测试。
