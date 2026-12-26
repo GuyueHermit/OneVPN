@@ -914,13 +914,21 @@ class Tests(unittest.TestCase):
         launcher = (onevpn.SOURCE / "install.sh").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest(), launcher)
         self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
-        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", launcher)
+        # The local beta must not redirect the public installer to an unpublished release.
+        public = onevpn.VERSION
+        if "-beta." in public:
+            public = "v2.5.2"
+            self.assertNotIn("/download/" + onevpn.VERSION, launcher)
+            online, local = launcher.split('file="$script_dir/OneVPN.sh"')
+            self.assertIn(hashlib.sha256(code).hexdigest(), local)
+            self.assertIn("8c646ad638a6253e08658e5ce7f612a5c8ab3b86aaeafec87583982667ae4ff9", online)
+        self.assertIn("/download/" + public + "/OneVPN.sh", launcher)
         readme = (onevpn.SOURCE / "README.md").read_text(encoding="utf-8")
         guide = (onevpn.SOURCE / "docs" / "advanced.md").read_text(encoding="utf-8")
         self.assertIn("(docs/advanced.md)", readme)
         self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", guide)
-        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", guide)
-        self.assertIn("/tag/" + onevpn.VERSION, readme)
+        self.assertIn("/download/" + public + "/OneVPN.sh", guide)
+        self.assertIn("/tag/" + public, readme)
         self.assertIn(onevpn.VERSION, readme)
 
     def test_secrets_separation(self):

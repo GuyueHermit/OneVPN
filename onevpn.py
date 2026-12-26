@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.2"
+VERSION = "v2.5.3-beta.1"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -417,6 +417,8 @@ def urls(cfg, cred, brief=False):
     print("\n订阅链接包含全部连接凭据，请勿分享。")
     for name, label in (("clash.yaml", "主链接，Windows、安卓浏览器或 iPhone Safari 打开可导入，也可直接粘贴到 Clash"),
                         ("shadowrocket.yaml", "小火箭完整配置（配置 → ＋，一次导入节点、分流与自动优选）"),
+                        ("clash-ads.yaml", "去广告订阅（Clash / FlClash）"),
+                        ("shadowrocket-ads.yaml", "小火箭去广告完整配置"),
                         ("compat.yaml", "Clash 兼容订阅"),
                         ("mihomo-bdp.yaml", "Mihomo 可选订阅（高速长延迟线路，放宽 Hysteria 2 下载窗口上限）"),
                         ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),

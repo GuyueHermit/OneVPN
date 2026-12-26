@@ -151,11 +151,11 @@ def main(root):
         run(SB, "check", "-c", "server.json")
         run(C, "validate", "--config", "web.json")
         run(M, "-d", str(root), "-t", "-f", "mihomo-bdp.yaml")
-        profiles = ["clash.yaml", "compat.yaml"]
+        profiles = ["clash.yaml", "clash-ads.yaml", "compat.yaml"]
         if "--shadowrocket" in sys.argv:
             if os.getenv("SR_GEO"):
                 shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
-            profiles.append("shadowrocket.yaml")
+            profiles.extend(("shadowrocket.yaml", "shadowrocket-ads.yaml"))
         for file in profiles:
             run(M, "-d", str(root), "-t", "-f", file)
             if os.getenv("CONCORD"):
@@ -163,7 +163,7 @@ def main(root):
                     result = subprocess.check_output([os.environ["CONCORD"], "-t", "-c", file, *extra],
                                                      cwd=root, timeout=15, stderr=out)
                     warnings = json.loads(result)["warnings"]
-                    if file == "shadowrocket.yaml":
+                    if file in ("shadowrocket.yaml", "shadowrocket-ads.yaml"):
                         # Shadowrocket uses aliases alongside the native Mihomo fields.
                         # Only this dedicated iOS file may report these redundant keys.
                         warnings = [w for w in warnings if not (
@@ -239,7 +239,18 @@ def main(root):
             get("/s/wrong/copy.js", 404)
             assert get(dedicated, 200, agent, "text/html") == files["shadowrocket.yaml"]
         windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0"
+        ads = primary.replace("clash.yaml", "clash-ads.yaml")
+        ios_ads = primary.replace("clash.yaml", "shadowrocket-ads.yaml")
+        for ua in ("Mihomo", "FlClash", "clash-verge"):
+            assert get(ads, 200, ua) == files["clash-ads.yaml"]
+        assert get(ads, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["shadowrocket-ads.yaml"]
+        assert get(ios_ads, 200, safari, "text/html") == files["shadowrocket-ads.yaml"]
+        for path in ("/s/wrong/clash-ads.yaml", "/s/wrong/shadowrocket-ads.yaml"):
+            get(path, 404, safari, "text/html")
+            get(path, 404, "Shadowrocket")
         desktop = get(primary, 200, windows, "text/html,application/xhtml+xml")
+        assert get(ads, 200, windows, "text/html") == desktop
+        assert 'role="switch" checked' in desktop and '去广告' in desktop
         from urllib.parse import quote
         assert "clash://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in desktop
         assert get(primary, 200, windows) == files["clash.yaml"]

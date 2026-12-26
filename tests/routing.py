@@ -1,5 +1,7 @@
-"""Exercise the subscription's routing and daily MRS updates with Mihomo or Concord.
-Only the initial public GeoSite/GeoIP snapshot download needs internet access.
+"""Exercise routing and rule updates with Mihomo or Concord.
+Use --ads for filtered profiles. For offline tests set MRS_DIR (or SR_GEO
+with --shadowrocket) and ADS_DIR containing category-ads.mrs or category-ads.yaml.
+Only missing snapshot directories trigger public rule downloads.
 """
 import base64
 import contextlib
@@ -189,6 +191,9 @@ def main(root, stack):
                 (root / "Country.mmdb").write_bytes(response.read())
     else:
         cfg = p.profile([foreign])
+    ads = "--ads" in sys.argv
+    if ads:
+        cfg = p.filtered_profile(cfg, mobile=mobile)
     client = shutil.which("curl") if "--process" in sys.argv and not mobile else None
     if "--process" in sys.argv:
         assert client, "Process matching needs curl and a desktop profile"
@@ -213,12 +218,16 @@ def main(root, stack):
     for name, spec in cfg["rule-providers"].items():
         if spec["type"] == "inline":
             continue
-        kind = spec["url"].split("/")[-2]
+        kind = "category-ads" if name == p.AD_RULESET else spec["url"].split("/")[-2]
         path = "/" + kind + "." + spec["format"]
-        if mobile and os.getenv("SR_GEO"):
-            snapshot = (Path(os.environ["SR_GEO"]) / "geo-geosite-cn.yaml").read_bytes()
-        elif not mobile and os.getenv("MRS_DIR"):
-            snapshot = (Path(os.environ["MRS_DIR"]) / (kind + ".mrs")).read_bytes()
+        if name == p.AD_RULESET:
+            directory, filename = os.getenv("ADS_DIR"), path[1:]
+        elif mobile:
+            directory, filename = os.getenv("SR_GEO"), "geo-geosite-cn.yaml"
+        else:
+            directory, filename = os.getenv("MRS_DIR"), path[1:]
+        if directory:
+            snapshot = (Path(directory) / filename).read_bytes()
         else:
             with urllib.request.urlopen(spec["url"], timeout=30) as response:
                 snapshot = response.read()
@@ -245,6 +254,28 @@ def main(root, stack):
             conn.close()
 
     log = root / "mihomo.log"
+
+    def check_ads():
+        # Reject must come from this ruleset. A DNS or origin failure alone is not a pass.
+        for host in ("ad.doubleclick.net", "ad.12306.cn"):
+            offset = log.stat().st_size
+            conn = http.client.HTTPConnection(IP, mixed, timeout=6)
+            try:
+                conn.request("GET", f"http://{host}:{origin}/probe")
+                res = conn.getresponse()
+                assert res.status == 502, (host, res.status, res.read()[:80])
+            except (http.client.RemoteDisconnected, ConnectionResetError):
+                pass
+            finally:
+                conn.close()
+            lines = log.read_bytes()[offset:].decode(errors="replace").splitlines()
+            assert any(host in row and p.AD_RULESET in row and "REJECT" in row for row in lines), lines
+        probe("ad.weixin.qq.com", "DIRECT")  # A listed domain protected by the WeChat exception.
+        probe("notdoubleclick.net", "proxy")
+        probe("doubleclick.net.example", "proxy")
+        probe("www.google.com", "proxy")
+        print("Ad rule rejected two domains; explicit exceptions and nearby names OK.", flush=True)
+
     with log.open("wb") as out:
         engine = [os.environ["CONCORD"], "run"] if "--concord" in sys.argv else [M]
         proc = subprocess.Popen([*engine, "-d", str(root), "-f", str(config)], cwd=root, stdout=out, stderr=out)
@@ -264,6 +295,9 @@ def main(root, stack):
             probe("1.1.1.1", "proxy")
             probe(DOWNLOADS[0], "DIRECT")
             probe(SERVICES[0], "proxy")
+            if ads:
+                probe("ad.doubleclick.net", "proxy")
+                probe("ad.12306.cn", "DIRECT")
             print("Cold start with unreachable providers: Steam, .cn and proxy fallback OK.", flush=True)
             state["offline"] = False
             wait_for(loaded, "Rule cache was not initialized after recovery")
@@ -301,7 +335,11 @@ def main(root, stack):
             expected.update((host, "DIRECT") for host in domestic)
             expected.update((host, "DIRECT") for host in DOWNLOADS)
             expected.update((host, "proxy") for host in SERVICES)
+            if ads:
+                expected.update({("ad.doubleclick.net", "proxy"), ("ad.12306.cn", "DIRECT")})
             assert state["queries"] == expected, state["queries"]
+            if ads:
+                check_ads()
             print("Steam CDN and client downloads direct; services with a CN IP proxied; DNS paths OK.", flush=True)
             print("Domestic / foreign DoH, LAN, GeoSite, IPv4, IPv6 and DNS-to-GeoIP rules OK.", flush=True)
             state["requests"].clear()
@@ -313,6 +351,8 @@ def main(root, stack):
             probe("st.dl.eccdnx.com", "DIRECT")
             probe("store.steampowered.com", "proxy")
             assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded()
+            if ads:
+                check_ads()
             print("Scheduled refresh returned 503; active rules and files retained.", flush=True)
         except Exception:
             print(log.read_text(encoding="utf-8", errors="replace")[-2600:])

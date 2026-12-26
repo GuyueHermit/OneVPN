@@ -1,5 +1,19 @@
 # OneVPN 测试说明
 
+## v2.5.3-beta.1 去广告测试
+
+仅在本地分支验证，尚未发布。Ubuntu 26.04.1 x86_64 QEMU 通过 211 项，Windows Python 3.14 通过 209 项、跳过两项 POSIX 专属测试。单文件重建一致。全新安装、重装、从 v2.5.2 升级通过。升级后对比旧文件，除 web.json 外原有文件字节不变。使用 tests/network_vm.py 验证七个主节点、五个设备节点及 HY2 跨两个跳跃周期的连接。
+
+在 tests/routing.py 的本地服务上验证首次获取失败、恢复下载、再次更新失败，核对实际命中 REJECT 的日志、域名边界、微信和 Steam 例外。下载 [MetaCubeX 域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 中的 category-ads.mrs、category-ads.yaml 到 ADS_DIR，沿用原有中国规则和 Country 数据缓存。规则会随上游变化，若命中断言变化，请先核对样本是否仍在列表。
+
+```bash
+python3 tests/routing.py --ads
+python3 tests/routing.py --ads --shadowrocket
+python3 tests/smoke.py --shadowrocket
+```
+
+Windows 还使用 FlClash 的 Concord 运行 `tests/routing.py --ads --concord`。浏览器用本地模拟数据核对 Windows、Android、Linux、iPhone 布局和切换后的导入及复制地址。小火箭 YAML 在 Mihomo 中验证，Safari 与 Shadowrocket 真机的规则加载、拦截和更新仍需验证。
+
 ## v2.5.2 验收
 
 在 Ubuntu 26.04.1 LTS x86_64 隔离 QEMU 中执行 `unshare -n python3 -Bm unittest discover -s tests -v`，205 项通过。Windows Python 3.14 通过 203 项，跳过 2 项 POSIX 专属测试。独立临时目录隔离出口测试的部署日志，并单独验证存在未提交事务时阻止预览。
