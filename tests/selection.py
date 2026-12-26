@@ -1,4 +1,4 @@
-"""Run Mihomo against two local HTTP test doubles, with changing latency."""
+"""Exercise automatic failover and check that manual nodes stay idle."""
 import contextlib
 import http.client
 import http.server
@@ -21,6 +21,10 @@ IP = "127.0.0.1"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        self.server.contacted.set()
+        super().setup()
+
     def log_message(self, *args):
         pass
 
@@ -55,22 +59,26 @@ def free_port():
 def main(folder):
     with contextlib.ExitStack() as stack:
         servers, nodes = [], []
-        for label, delay in (("A", .13), ("B", .006)):
+        keys = {"A": "reality", "B": "hy2", "C": "ss", "D": "snell"}
+        for label, delay in (("A", .13), ("B", .006), ("C", 0), ("D", 0)):
             server = http.server.ThreadingHTTPServer((IP, 0), Handler)
             server.label, server.delay = label, delay
+            server.contacted = threading.Event()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.server_close)
             stack.callback(server.shutdown)
-            nodes.append({"name": label, "server": IP, "port": server.server_port, "type": "http"})
+            nodes.append({"name": profiles.NODES[keys[label]][2], "server": IP,
+                          "port": server.server_port, "type": "http"})
             servers.append(server)
 
         mobile = "--shadowrocket" in sys.argv
-        cfg = profiles.shadowrocket_profile(dict(zip(("a", "b"), nodes)), "Test") if mobile else profiles.profile(nodes)
+        cfg = (profiles.shadowrocket_profile(dict(zip(keys.values(), nodes)), "Test")
+               if mobile else profiles.profile(nodes))
         # Keep Steam rules and remove only the remote dependencies.
         del cfg["dns"]
         cfg["rule-providers"] = {k: v for k, v in cfg["rule-providers"].items() if v["type"] == "inline"}
-        if not cfg["rule-providers"]:
-            del cfg["rule-providers"]
+        cfg["rule-providers"][profiles.AD_RULESET] = {
+            "type": "inline", "behavior": "domain", "payload": ["ads.invalid"]}
         cfg["rules"] = [*profiles.priority_rules(inline=not mobile), "MATCH,OneVPN"]
         manual, stable, fast = cfg["proxy-groups"]
         for group in (stable, fast):
@@ -112,11 +120,13 @@ def main(folder):
                         if proc.poll() is not None:
                             raise RuntimeError("Mihomo startup failed")
                         try:
-                            expected = "Test " + target if mobile else target
-                            if selected("OneVPN") == auto["name"] and selected(auto["name"]) == expected:
-                                if routed("192.0.2.1", target) and routed("store.steampowered.com", target):
-                                    print("Default and Steam routes selected", target, flush=True)
-                                    return
+                            expected = ("Test " if mobile else "") + profiles.NODES[keys[target]][2]
+                            # Reading the controller alone does not activate a lazy group.
+                            if (routed("192.0.2.1", target) and selected("OneVPN") == auto["name"]
+                                    and selected(auto["name"]) == expected
+                                    and routed("store.steampowered.com", target)):
+                                print("Default and Steam routes selected", target, flush=True)
+                                return
                         except (OSError, http.client.HTTPException):
                             pass
                         time.sleep(.3)
@@ -138,6 +148,9 @@ def main(folder):
                 wait("A")
                 servers[1].delay = .006
                 wait("B")
+                assert all(s.contacted.is_set() for s in servers[:2])
+                assert not any(s.contacted.is_set() for s in servers[2:])
+                print("No connections to the two manual-only test endpoints.")
             except Exception:
                 print((folder / "selection.log").read_text(encoding="utf-8", errors="replace")[-1600:])
                 raise

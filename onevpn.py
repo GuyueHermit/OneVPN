@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.3"
+VERSION = "v2.5.4"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -51,7 +51,9 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
-                        help="新装推荐 7 个，lite 精简 4 个，full 全部 12 个。升级默认保留当前协议")
+                        help="新装推荐 5 个，lite 精简 2 个，full 全部 12 个。升级默认保留当前协议")
+    deploy.add_argument("--health-check", metavar="default|off|all|列表",
+                        help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 hy2,tuic 等。升级沿用原设置")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅优先 TCP 443")
@@ -352,6 +354,19 @@ def check_params(args, old):
     cfg.pop("web_h3", None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
     cfg["nodes"] = select_nodes(args, old)
+    if args.health_check is not None:
+        policy = args.health_check.strip().lower()
+        if policy == "default":
+            cfg.pop("health_check", None)
+        elif policy in ("all", "off"):
+            cfg["health_check"] = policy
+        else:
+            keys = [k.strip() for k in policy.split(",")]
+            if (len(set(keys)) != len(keys) or not all(k in cfg["nodes"] and k in p.NODES for k in keys)):
+                raise ValueError("--health-check 请使用 default、off、all 或不重复的已启用协议，例如 hy2,tuic。")
+            if "https" in keys and len(cfg["nodes"]) > 1:
+                raise ValueError("HTTPS CONNECT 仅支持 TCP，混合订阅不能将它加入自动检查组。")
+            cfg["health_check"] = ",".join(keys)
     if args.hy2_hop is not None:
         if "hy2" not in cfg["nodes"]:
             raise ValueError("端口跳跃需要启用 hy2。")
@@ -391,8 +406,17 @@ def check_params(args, old):
     return cfg
 
 
+def show_checks(cfg):
+    keys = p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default"))
+    if keys:
+        print("订阅自动检查  " + "、".join(p.NODES[k][2] for k in keys))
+    else:
+        print("订阅仅手动选择节点，不生成自动检查组。")
+
+
 def show_ports(cfg):
     print(mode_summary(cfg["nodes"]))
+    show_checks(cfg)
     print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     print("\n需要允许的入站端口")
     print(svc.port_summary(cfg))
@@ -698,6 +722,9 @@ def install_plan(args, previous, limited=False, credentials=None):
     if trial and not args.plan:
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
+    if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
+            and p.is_ip(previous["host"])):
+        print("从旧版纯 IP 部署升级时，REALITY 握手名称会改变。升级后请在所有设备刷新订阅，单独导入的节点请重新导入。")
     interactive = not args.plan and sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
     if limited:
         print("权限受限，未读取已有安装。按全新安装预览，无法确认升级条件。请用 sudo bash OneVPN.sh --plan 核对升级。")
@@ -770,6 +797,7 @@ def execute_command(args, resources):
                 performance.notice()
             if limited:
                 print(mode_summary(cfg["nodes"]))
+                show_checks(cfg)
                 print("随机端口须在目标服务器以 root 预览。订阅优先 TCP 443，保留证书验证端口。")
                 print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
                 print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else "优先 BBRv3，换核需要确认")
@@ -779,7 +807,8 @@ def execute_command(args, resources):
             print("出口和端口预检通过，可以继续安装或升级。")
             return
         print("代理出口  " + p.EGRESS[cfg["egress"]])
-        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  默认稳定优先")
+        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  默认" + p.check_label(cfg))
+        show_checks(cfg)
         if not args.no_bbr:
             print("自检后优先启用内核已有的 BBR。另装 BBRv3 内核需通过预检并单独确认。")
         print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
@@ -896,6 +925,8 @@ def execute_command(args, resources):
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
             if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
+            if previous:
+                print("请在所有设备刷新订阅，使新的节点配置和自动检查范围生效。")
         if op != "renew":
             urls(cfg, cred)
         if op == "install" and not args.no_bbr:

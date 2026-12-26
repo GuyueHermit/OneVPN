@@ -128,7 +128,6 @@ def transfer():
 
 
 def devices():
-    current, original = app.read_state()
     token = peer("phone")
     same = fetch(peer("laptop"), "clash.yaml")
     before = fetch(token, "clash.yaml")
@@ -136,9 +135,20 @@ def devices():
     assert peer("phone") != token and fetch(peer("phone"), "clash.yaml") != before
     fetch(token, "clash.yaml", 404)
     assert same == fetch(peer("laptop"), "clash.yaml")
-    cli("rotate-node", "ss")
+    # Old seven-node installations include SS. Fresh installs can use HY2.
+    current, original = app.read_state()
+    target = "ss" if "ss" in current["nodes"] else "hy2"
+    cli("rotate-node", target)
     cfg, creds = app.read_state()
-    assert cfg == current and creds["ss"] != original["ss"]
+    assert cfg == current
+    if target == "ss":
+        assert creds["ss"] != original["ss"]
+        assert creds["devices"] == original["devices"]
+    else:
+        assert creds["pw"]["hy2"] != original["pw"]["hy2"]
+        for name, previous in original["devices"].items():
+            assert creds["devices"][name]["pw"]["hy2"] != previous["pw"]["hy2"]
+            assert creds["devices"][name]["token"] == previous["token"]
     assert creds["token"] == original["token"] and creds["uuid"] == original["uuid"]
     for name in ("phone", "laptop"):
         token = peer(name)

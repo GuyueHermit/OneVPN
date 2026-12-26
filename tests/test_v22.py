@@ -19,16 +19,16 @@ from test_onevpn import config, example_keys
 
 
 class Defaults(unittest.TestCase):
-    def test_seven_and_manual(self):
+    def test_recommended_and_manual(self):
         cfg = config()
         self.assertEqual(cfg, config("--mode", "recommended"))
-        self.assertEqual(cfg["nodes"], ["reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss"])
+        self.assertEqual(cfg["nodes"], ["reality", "hy2", "trojan", "anytls", "tuic"])
         self.assertNotIn("hy2_hop", cfg)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(onevpn.select_nodes(onevpn.parser().parse_args(["install"]), None), cfg["nodes"])
         self.assertEqual(len(config("--mode", "full")["nodes"]), 12)
-        self.assertEqual(len(config("--mode", "lite")["nodes"]), 4)
+        self.assertEqual(config("--mode", "lite")["nodes"], ["reality", "hy2"])
         with self.assertRaises(ValueError):
             config("--mode", "recommended", "--only", "hy2")
 
@@ -69,7 +69,8 @@ class Defaults(unittest.TestCase):
             self.assertNotIn("hy2_hop", onevpn.check_params(args(["install", "--plan", *opt]), old))
 
     def test_random_port_filters_and_stability(self):
-        cfg = config("--port", "snell=17001", "--hy2-hop", "23000-23003")
+        cfg = config("--only", "reality,hy2,trojan,anytls,tuic,snell,ss",
+                     "--port", "snell=17001", "--hy2-hop", "23000-23003")
         with patch.object(svc, "proc_ports", return_value={("udp", 17002): {"foreign"}}), \
                 patch.object(svc, "port_order", return_value=[17001, 17002, 23000, 17003, 17004, *range(18100, 18112)]), \
                 patch.object(svc, "ephemeral", return_value=range(17003, 17004)), \
@@ -117,7 +118,7 @@ class Defaults(unittest.TestCase):
         self.assertNotEqual(ports["tuic"], 8443)
 
     def test_saved_port_never_silently_moved_for_hopping(self):
-        cfg = config("--mode", "lite", "--hy2-hop", "13440-13445")
+        cfg = config("--only", "hy2,reality,snell,ss", "--hy2-hop", "13440-13445")
         with patch.object(svc, "proc_ports", return_value={}), patch.object(svc, "bindable", return_value=True), \
                 patch.object(svc, "service_sockets", return_value=set()), self.assertRaises(RuntimeError):
             svc.preflight(cfg, cfg)

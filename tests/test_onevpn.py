@@ -304,7 +304,22 @@ class Tests(unittest.TestCase):
 
     def test_lite_filters_every_output(self):
         cfg = config("--mode", "lite")
-        self.assertEqual(cfg, config("--only", "hy2,reality,snell,ss"))
+        self.assertEqual(cfg, config("--only", "reality,hy2"))
+        self.assertEqual(services.port_summary(cfg), "TCP 80,443,8443  UDP 443")
+        with patch.object(profiles, "keypair", side_effect=example_keys):
+            cred = profiles.credentials(cfg["host"], "dummy", nodes=cfg["nodes"])
+        self.assertEqual(set(cred), {"token", "pw", "uuid", "reality", "short_id"})
+        self.assertEqual(set(cred["pw"]), {"hy2"})
+        files = profiles.render(cfg, cred, "crt", "key")
+        self.assertEqual([n["tag"] for n in json.loads(files["server.json"])["inbounds"]], cfg["nodes"])
+        for name in ("clash.yaml", "compat.yaml", "shadowrocket.yaml", "proxies.yaml", "mihomo-bdp.yaml"):
+            doc = yaml.safe_load(files[name])
+            self.assertEqual([n["type"] for n in doc["proxies"]], ["vless", "hysteria2"])
+        links = base64.b64decode(files["shadowrocket.txt"]).decode().splitlines()
+        self.assertEqual([urlsplit(link).scheme for link in links], ["vless", "hysteria2"])
+
+    def test_previous_lite_as_explicit_selection(self):
+        cfg = config("--only", "hy2,reality,snell,ss", "--health-check", "all")
         self.assertEqual(cfg["nodes"], ["hy2", "reality", "snell", "ss"])
         self.assertEqual(services.port_summary(cfg), "TCP 80,443,8388,8443,13443  UDP 443,8388")
         with patch.object(profiles, "keypair", side_effect=example_keys) as generate, \
@@ -370,6 +385,15 @@ class Tests(unittest.TestCase):
                     self.assertEqual(len(clash["proxies"]), size)
                     sr = profiles.shadowrocket_profile(proxies, "Test")
                     self.assertEqual(len(sr["proxies"]) if sr else 0, size - int("ovpn" in subset))
+                    for doc, prefix in ((clash, ""), (sr, "Test ")):
+                        if doc is None:
+                            continue
+                        expected = {prefix + profiles.NODES[k][2] for k in profiles.RECOMMENDED if k in subset}
+                        manual, *checks = doc["proxy-groups"]
+                        self.assertEqual(len(checks), 2 if expected else 0)
+                        self.assertTrue({node["name"] for node in doc["proxies"]} <= set(manual["proxies"]))
+                        for group in checks:
+                            self.assertEqual(set(group["proxies"]), expected)
                     native = {f for k, f in [("wg", "wg.conf"), ("ovpn", "client.ovpn")] if k in subset}
                     self.assertEqual(set(profiles.native_files(cfg, cred)), native)
 
@@ -395,19 +419,20 @@ class Tests(unittest.TestCase):
                 cfg = onevpn.check_params(args, old)
             self.assertEqual(cfg, old)
             self.assertIn("回车保留当前协议", ask.call_args.args[0])
-            self.assertIn("Snell v6", out.getvalue())
+            self.assertNotIn("Snell v6", out.getvalue().split("3  自定义")[0])
             self.assertIn("Trojan TLS", out.getvalue().split("2  推荐")[1])
             self.assertNotIn("Trojan TLS", out.getvalue().split("2  推荐")[0])
             self.assertIn("保留当前协议", out.getvalue())
 
-    def test_legacy_lite_upgrade_replaces_only_trojan(self):
+    def test_legacy_custom_upgrade_replaces_only_trojan(self):
         old = config("--only", "hy2,reality,trojan,ss")
         with patch.object(profiles, "keypair", new=example_keys):
             cred = profiles.credentials(old["host"], "dummy", nodes=old["nodes"])
         saved = copy.deepcopy(cred)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
              contextlib.redirect_stdout(io.StringIO()):
-            cfg = onevpn.check_params(onevpn.parser().parse_args(["install", "--mode", "lite"]), old)
+            args = onevpn.parser().parse_args(["install", "--only", "hy2,reality,snell,ss"])
+            cfg = onevpn.check_params(args, old)
         before, after = services.ports_for(old).keys(), services.ports_for(cfg).keys()
         self.assertEqual(before - after, {("tcp", 9443)})
         self.assertEqual(after - before, {("tcp", 13443)})
@@ -438,14 +463,18 @@ class Tests(unittest.TestCase):
         self.assertIn(("udp", 8443), removed)
         self.assertNotIn(("tcp", 8443), removed)
         self.assertIn(("tcp", 9443), removed)
-        self.assertNotIn(("tcp", 13443), removed)
+        self.assertIn(("tcp", 13443), removed)
+        self.assertIn(("tcp", 8388), removed)
+        self.assertIn(("udp", 8388), removed)
         self.assertIn(services.format_ports(removed), out.getvalue())
         firewall.assert_not_called()
         self.assertFalse({"wg.conf", "client.ovpn"} & files.keys())
         self.assertNotIn(self.cred["wg_client"]["private"], files["web.json"])
         self.assertNotIn(self.cred["pw"]["anytls"], files["server.json"])
         self.assertNotIn(self.cred["pw"]["trojan"], files["server.json"])
-        self.assertIn(self.cred["pw"]["snell"], files["server.json"])
+        self.assertNotIn(self.cred["pw"]["snell"], files["server.json"])
+        self.assertNotIn(self.cred["ss"], files["server.json"])
+        self.assertIn(self.cred["pw"]["hy2"], files["server.json"])
 
     def test_enabling_protocols_creates_only_missing_credentials(self):
         with patch.object(profiles, "keypair", side_effect=example_keys), \
@@ -466,7 +495,7 @@ class Tests(unittest.TestCase):
 
     def test_newly_enabled_listener_yields_to_existing_protocol(self):
         old = config("--only", "ss", "--port", "ss=13443")
-        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        args = onevpn.parser().parse_args(["install", "--only", "hy2,reality,snell,ss"])
         cfg = onevpn.check_params(args, old)
         with patch.object(services, "proc_ports", return_value={("tcp", 13443): {"mine"}}), \
              patch.object(services, "service_sockets", return_value={"mine"}), \
@@ -609,13 +638,13 @@ class Tests(unittest.TestCase):
         self.assertIn("BBR", log.getvalue())
         if "权限受限" in log.getvalue():
             self.assertIn("随机端口", log.getvalue())
-            self.assertIn("Snell v6", log.getvalue())
+            self.assertNotIn("Snell v6", log.getvalue())
             self.assertIn("Trojan TLS", log.getvalue())
         else:
             self.assertIn("HTTP-01", log.getvalue())
-            self.assertIn("13443/tcp", log.getvalue())
+            self.assertNotIn("13443/tcp", log.getvalue())
             self.assertIn("9443/tcp", log.getvalue())
-        self.assertIn("推荐模式（7 个节点）", log.getvalue())
+        self.assertIn("推荐模式（5 个节点）", log.getvalue())
         self.assertNotIn("1194/udp", log.getvalue())
         install.assert_not_called()
         obtain.assert_not_called()
@@ -674,7 +703,11 @@ class Tests(unittest.TestCase):
         self.assertEqual((manual["name"], manual["type"]), ("OneVPN", "select"))
         self.assertEqual(manual["proxies"][:2], [stable["name"], auto["name"]])
         self.assertEqual((stable["type"], auto["type"], auto["interval"]), ("fallback", "url-test", 60))
-        self.assertEqual(set(auto["proxies"]), {node["name"] for node in nodes if node["udp"]})
+        expected = {node["name"] for node in nodes if any(
+            node["name"].endswith(profiles.NODES[k][2]) for k in profiles.RECOMMENDED)}
+        self.assertEqual(set(auto["proxies"]), expected)
+        self.assertEqual(set(stable["proxies"]), expected)
+        self.assertTrue(stable["lazy"] and auto["lazy"])
         self.assertEqual(data["rules"][-3:], ["RULE-SET,onevpn-geosite-cn,DIRECT", "GEOIP,CN,DIRECT",
                                              "MATCH,OneVPN"])
         ruleset = data["rule-providers"]["onevpn-geosite-cn"]
@@ -690,6 +723,8 @@ class Tests(unittest.TestCase):
                 profile = yaml.safe_load(docs["shadowrocket.yaml"])
                 node, = profile["proxies"]
                 self.assertEqual(node["port"], 28888)
+                self.assertEqual(len(profile["proxy-groups"]), 3 if name in profiles.RECOMMENDED else 1)
+                self.assertIn(node["name"], profile["proxy-groups"][0]["proxies"])
                 for group in profile["proxy-groups"][1:]:
                     self.assertEqual(group["proxies"], [node["name"]])
         only = profiles.render(config("--only", "ovpn"), self.cred, "crt", "key")
@@ -748,12 +783,17 @@ class Tests(unittest.TestCase):
             self.assertEqual(stable["type"], "fallback")
             self.assertEqual(set(stable["proxies"]), set(auto["proxies"]))
             self.assertEqual(auto["type"], "url-test")
-            self.assertEqual(set(auto["proxies"]), {n["name"] for n in cfg["proxies"] if n["udp"]})
+            recommended = {profiles.NODES[k][2] for k in profiles.RECOMMENDED}
+            self.assertEqual(set(auto["proxies"]), recommended & {n["name"] for n in cfg["proxies"]})
             self.assertNotIn("DIRECT", auto["proxies"])
-            self.assertFalse(auto["lazy"])
+            self.assertTrue(auto["lazy"] and stable["lazy"])
             self.assertEqual(auto["interval"], 60)
             self.assertEqual(auto["max-failed-times"], 2)
         only = profiles.render(config("--only", "https"), self.cred, "crt", "key")
+        manual, = yaml.safe_load(only["clash.yaml"])["proxy-groups"]
+        self.assertEqual(manual["proxies"], ["HTTPS CONNECT", "DIRECT"])
+        all_checks = config("--only", "https", "--health-check", "all")
+        only = profiles.render(all_checks, self.cred, "crt", "key")
         self.assertEqual(yaml.safe_load(only["clash.yaml"])["proxy-groups"][1]["proxies"], ["HTTPS CONNECT"])
 
     def test_daily_geo_rules_in_both_subscriptions(self):
@@ -896,7 +936,7 @@ class Tests(unittest.TestCase):
             settings = onevpn.check_params(args, None)
         self.assertEqual(ask.call_count, 3)
         self.assertEqual(settings["host"], "1.1.1.1")
-        self.assertEqual(settings["nodes"], ["reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss"])
+        self.assertEqual(settings["nodes"], ["reality", "hy2", "trojan", "anytls", "tuic"])
         self.assertNotIn("保留当前协议", out.getvalue())
         self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
         self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))

@@ -67,7 +67,8 @@ def run(root, stack):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     used = set()
     ports = {"web": pick(used), **{k: pick(used, v[1]) for k, v in p.NODES.items()}}
-    settings = {"host": IP, "nodes": list(p.LITE), "ports": ports, "egress": "ipv4"}
+    settings = {"host": IP, "nodes": ["hy2", "reality", "snell", "ss"], "ports": ports,
+                "egress": "ipv4", "health_check": "all"}
     test_certificates(root, IP)
     ext = root / "leaf.ext"
     ext.write_text(ext.read_text().rstrip() + ",DNS:" + NAME + "\n")

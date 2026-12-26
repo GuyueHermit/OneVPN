@@ -41,6 +41,9 @@ class Isolated(unittest.TestCase):
 
 
 class History(Isolated):
+    # The old four-node selection deliberately includes both dormant ports.
+    with_legacy_ports = ("--only", "hy2,reality,snell,ss")
+
     def setUp(self):
         super().setUp()
         self.table = self.mock(svc, "proc_ports", return_value={})
@@ -142,23 +145,25 @@ class History(Isolated):
         self.assertEqual(json.loads(docs["ufw.json"]), {"443/tcp": "keep"})
 
     def pause(self):
-        first = self.step(None, "--mode", "lite", "--port", "ss=17888", "--port", "snell=17889")
+        first = self.step(None, *self.with_legacy_ports, "--port", "ss=17888", "--port", "snell=17889")
         return self.step(first, "--only", "reality,hy2")
 
     def test_fixed_pair_resumes_and_explicit_override_wins(self):
         pause = self.pause()
         for flags, expected in (((), 17888), (("--port", "ss=19222"), 19222)):
-            restored = self.step(pause, "--mode", "lite", *flags)
+            restored = self.step(pause, *self.with_legacy_ports, *flags)
             self.assertEqual(restored["ports"]["ss"], expected)
             self.assertEqual(restored["ports"]["snell"], 17889)
         self.assertEqual(pause["ports"]["ss"], 17888)
 
     def test_first_enable_avoids_template_even_after_migration(self):
         for old in (None, config("--only", "reality")):
-            target = self.step(old, "--mode", "recommended")
-            for name in ("ss", "snell", "anytls", "tuic", "trojan"):
-                self.assertNotIn(target["ports"][name], p.PORTS.values())
-            self.assertEqual(set(target["port_history"]), set(p.RECOMMENDED))
+            for flags, nodes in ((("--mode", "recommended"), p.RECOMMENDED),
+                                 (self.with_legacy_ports, ("hy2", "reality", "snell", "ss"))):
+                target = self.step(old, *flags)
+                for name in set(nodes) - {"reality"}:
+                    self.assertNotIn(target["ports"][name], p.PORTS.values())
+                self.assertEqual(set(target["port_history"]), set(nodes))
 
     def test_saved_random_ports_and_hop_survive_cycle(self):
         original = self.step(None, "--hy2-hop", "22220-22227", "--port", "hy2=18080")
@@ -170,30 +175,30 @@ class History(Isolated):
         pause = self.pause()
         pause.pop("port_history")
         pause["ports"]["snell"] = p.PORTS["snell"]
-        restored = self.step(pause, "--mode", "lite", cred={"pw": {"snell": "test"}})
+        restored = self.step(pause, *self.with_legacy_ports, cred={"pw": {"snell": "test"}})
         self.assertEqual(restored["ports"]["ss"], 17888)
         self.assertEqual(restored["ports"]["snell"], p.PORTS["snell"])
 
     def test_only_conflict_reassigned_even_if_udp_only(self):
         pause = self.pause()
         self.table.return_value = {("udp", 17888): {"foreign"}}
-        current = self.step(pause, "--mode", "lite")
+        current = self.step(pause, *self.with_legacy_ports)
         self.assertNotEqual(current["ports"]["ss"], 17888)
         self.assertEqual(current["ports"]["snell"], 17889)
         with self.assertRaisesRegex(RuntimeError, "已占用"):
-            self.step(pause, "--mode", "lite", "--port", "ss=17888")
+            self.step(pause, *self.with_legacy_ports, "--port", "ss=17888")
 
     def test_hop_range_displaces_only_dormant_port(self):
         pause = self.step(self.pause(), "--only", "reality,hy2", "--hy2-hop", "17880-17888")
-        restored = self.step(pause, "--mode", "lite")
+        restored = self.step(pause, *self.with_legacy_ports)
         self.assertNotIn(restored["ports"]["ss"], range(17880, 17889))
         self.assertEqual(restored["ports"]["snell"], 17889)
         self.assertEqual(restored["hy2_hop"], [17880, 17888])
         with self.assertRaisesRegex(RuntimeError, "跳跃端口"):
-            self.step(pause, "--mode", "lite", "--port", "ss=17888")
+            self.step(pause, *self.with_legacy_ports, "--port", "ss=17888")
 
     def test_new_explicit_beats_old_dormant(self):
-        restored = self.step(self.pause(), "--mode", "lite", "--port", "ss=17889")
+        restored = self.step(self.pause(), *self.with_legacy_ports, "--port", "ss=17889")
         self.assertEqual(restored["ports"]["ss"], 17889)
         self.assertNotEqual(restored["ports"]["snell"], 17889)
 
@@ -231,13 +236,13 @@ class Capacity(Isolated):
             self.assertNotIn(cred["token"], self.out.getvalue())
             # Shared sections now fit 19 devices even with indentation. Exercise
             # the compact-vs-indented boundary with a larger valid deployment.
-            for k in range(19, 23):
+            for k in range(19, 24):
                 cred["devices"][f"d{k}"] = p.new_device(k+3)
             p.credentials(cfg["host"], None, nodes=cfg["nodes"], existing=cred)
             web = p.render(cfg, cred, "crt", "key")["web.json"]
             self.assertLess(len(web.encode()) + p.CREDENTIAL_RESERVE + len("web.json"), 1 << 20)
             self.assertGreater(len(json.dumps(json.loads(web), indent=2).encode()), 1 << 20)
-            for k in range(23, 32):
+            for k in range(24, 32):
                 cred["devices"][f"d{k}"] = p.new_device(k+3)
             p.credentials(cfg["host"], None, nodes=cfg["nodes"], existing=cred)
             with self.assertRaisesRegex(ValueError, "web.json"):

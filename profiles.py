@@ -29,8 +29,8 @@ NODES = {
     "ovpn": (1194, "udp", "OpenVPN"),
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
-LITE = ("hy2", "reality", "snell", "ss")
-RECOMMENDED = ("reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss")
+LITE = ("reality", "hy2")
+RECOMMENDED = (*LITE, "trojan", "anytls", "tuic")
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
 # require independent authentication without breaking legacy clients or adding ports.
 DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
@@ -278,14 +278,17 @@ def server_and_clients(settings, cred, cert, key):
         client = {"name": NODES[name][2], "type": name, "server": host, "port": port, "udp": True}
         if name == "reality":
             # Handshake target is our own Caddy, not an unrelated public website.
-            sni = "onevpn.invalid" if is_ip(host) else host
             r = cred["reality"]
             server.update(type="vless", users=[{"uuid": ids[name], "flow": FLOW}], tls={
-                "enabled": True, "server_name": sni, "reality": {
+                "enabled": True, "reality": {
                     "enabled": True, "handshake": {"server": "127.0.0.1", "server_port": ports["web"]},
                     "private_key": r["private"], "short_id": [cred["short_id"]]}})
+            # An IP literal is not a DNS host_name (RFC 6066). uTLS omits SNI
+            # in this case and sing-box must match the empty name.
+            if not is_ip(host):
+                server["tls"]["server_name"] = host
             client.update(type="vless", uuid=ids[name], flow=FLOW, network="tcp", tls=True,
-                          servername=sni, **{"client-fingerprint": "chrome", "packet-encoding": "xudp",
+                          servername=host, **{"client-fingerprint": "chrome", "packet-encoding": "xudp",
                           "reality-opts": {"public-key": r["public"], "short-id": cred["short_id"]}})
         elif name in ("hy2", "tuic"):
             kind = "hysteria2" if name == "hy2" else "tuic"
@@ -444,30 +447,45 @@ def split_rules():
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
-def base_profile(nodes, *, inline, family="dual"):
+def checked_nodes(keys, policy="default"):
+    """Intersect with this export. Never promote an excluded node as a fallback."""
+    if policy == "off":
+        return []
+    allowed = RECOMMENDED if policy == "default" else (
+        keys if policy == "all" else policy.split(","))
+    # Preserve UDP on mixed subscriptions. HTTPS CONNECT is TCP only.
+    return [k for k in keys if k in allowed and (k != "https" or len(keys) == 1)]
+
+
+def check_label(settings):
+    checked = checked_nodes(settings["nodes"], settings.get("health_check", "default"))
+    return "稳定优先" if checked else "手动选择"
+
+
+def base_profile(nodes, *, inline, family="dual", health_check="default", prefix=""):
     names = [p["name"] for p in nodes]
-    # Avoid dropping UDP when a TCP-only CONNECT endpoint wins a latency probe.
-    candidates = [p["name"] for p in nodes if p.get("udp")] or names
-    # Keep the old latency group addressable, including saved explicit choices.
-    rank = {NODES[k][2]: i for i, k in enumerate(RECOMMENDED)}
-    def priority(name):
-        return next((index for suffix, index in rank.items() if name.endswith(suffix)), len(rank))
-    ordered = sorted(candidates, key=priority)
-    groups = [{"name": "OneVPN", "type": "select", "proxies": ["稳定优先", "自动优选", *names, "DIRECT"]},
-              {"name": "稳定优先", "type": "fallback", "proxies": ordered,
-               "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
-               "interval": 60, "timeout": 4000, "lazy": False, "max-failed-times": 2},
-              {"name": "自动优选", "type": "url-test", "proxies": candidates,
-               "url": "https://www.gstatic.com/generate_204", "expected-status": 204,
-               "interval": 60, "timeout": 4000, "tolerance": 15, "lazy": False,
-               "max-failed-times": 2}]
+    by_name = {prefix + info[2]: key for key, info in NODES.items()}
+    available = {by_name.get(name, name): name for name in names}
+    checked = checked_nodes(available, health_check)
+    groups = [{"name": "OneVPN", "type": "select", "proxies": [*names, "DIRECT"]}]
+    if checked:
+        rank = {k: i for i, k in enumerate((*RECOMMENDED, "snell", "ss"))}
+        ordered = sorted(checked, key=lambda k: rank.get(k, len(rank)))
+        stable, fast = prefix + "稳定优先", prefix + "自动优选"
+        groups[0]["proxies"][:0] = [stable, fast]
+        common = {"url": "https://www.gstatic.com/generate_204", "expected-status": 204,
+                  "interval": 60, "timeout": 4000, "lazy": True, "max-failed-times": 2}
+        groups.extend([
+            {**common, "name": stable, "type": "fallback", "proxies": [available[k] for k in ordered]},
+            {**common, "name": fast, "type": "url-test", "tolerance": 15,
+             "proxies": [available[k] for k in checked]}])
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
             "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline, family=family),
             "ipv6": family != "ipv4"}
 
 
-def profile(nodes, family="dual"):
-    cfg = base_profile(nodes, inline=True, family=family)
+def profile(nodes, family="dual", health_check="default"):
+    cfg = base_profile(nodes, inline=True, family=family, health_check=health_check)
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
@@ -522,7 +540,7 @@ def shadowrocket_link(name, node, prefix):
     return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
 
 
-def shadowrocket_profile(proxies, prefix, family="dual"):
+def shadowrocket_profile(proxies, prefix, family="dual", health_check="default"):
     """A single Clash YAML document for Shadowrocket's configuration importer."""
     nodes = []
     for name, original in proxies.items():
@@ -539,13 +557,7 @@ def shadowrocket_profile(proxies, prefix, family="dual"):
         nodes.append(node)
     if not nodes:
         return None
-    cfg = base_profile(nodes, inline=False, family=family)
-    # Scope both automatic groups to this installation on mobile.
-    manual, stable, fast = cfg["proxy-groups"]
-    for group in (stable, fast):
-        new = prefix + " " + group["name"]
-        manual["proxies"][manual["proxies"].index(group["name"])] = new
-        group["name"] = new
+    cfg = base_profile(nodes, inline=False, family=family, health_check=health_check, prefix=prefix + " ")
     # Use a YAML domain list and the app's own GeoIP database, without MRS.
     cfg["rule-providers"] = {CN_SITE: {
         "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
@@ -556,48 +568,53 @@ def shadowrocket_profile(proxies, prefix, family="dual"):
     return cfg
 
 
-def shadowrocket_docs(proxies, family="dual"):
+def shadowrocket_docs(proxies, family="dual", health_check="default"):
     # Restrict the optional group to this installation, even with other subscriptions present.
     first = next(iter(proxies.values()))
     prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
-    cfg = shadowrocket_profile(proxies, prefix, family)
+    cfg = shadowrocket_profile(proxies, prefix, family, health_check)
     if cfg is None:
         return {}
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
     # Preserve the two explicit legacy endpoints for existing subscriptions.
-    links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
+    links = {k: uri for k, node in proxies.items() if (uri := shadowrocket_link(k, node, prefix))}
     if links:
-        docs["shadowrocket.txt"] = base64.b64encode("\n".join(links).encode()).decode()
+        docs["shadowrocket.txt"] = base64.b64encode("\n".join(links.values()).encode()).decode()
+    checked = checked_nodes(links, health_check)
+    group = f"OneVPN = select,policy-regex-filter=^{prefix} .+$"
+    if checked:
+        labels = "|".join(re.escape(NODES[k][2]).replace(r"\ ", " ") for k in checked)
+        group = (f"OneVPN = url-test,policy-regex-filter=^{prefix} (?:{labels})$,"
+                 "interval=60,timeout=4,tolerance=15,url=https://www.gstatic.com/generate_204")
     config = [
         "[General]",
         "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
         "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
-        f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
-        "url=https://www.gstatic.com/generate_204",
+        group,
         "", "[Rule]", *priority_rules(legacy=True),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
     return {**docs, "shadowrocket.conf": "\n".join(config)}
 
 
-def subscriptions(proxies, family="dual", hop=None):
+def subscriptions(proxies, family="dual", hop=None, health_check="default"):
     nodes = list(proxies.values())
     if hop:
         # Fixed-port compatibility and iOS exports must not inherit this option.
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check)), "proxies.yaml": yaml_text({"proxies": nodes})}
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
         optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
                     if n["type"] == "hysteria2" else n for n in nodes]
-        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family))
+        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family, health_check))
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
-        docs["compat.yaml"] = yaml_text(profile(small, family))
-    docs.update(shadowrocket_docs(proxies, family))
+        docs["compat.yaml"] = yaml_text(profile(small, family, health_check))
+    docs.update(shadowrocket_docs(proxies, family, health_check))
     return docs
 
 
@@ -855,7 +872,7 @@ def import_route(settings, token):
 <meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
 <link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
 <body><main><header><b>OneVPN<small>广告过滤</small></b>
-<h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
+<h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · {check_label(settings)}</span></header>
 <section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
 <a download href="windows">↓ 下载客户端</a>
 <a href="clash://install-config?url={clash}">一键导入</a></article>
@@ -971,7 +988,8 @@ def device_profiles(settings, cred, cert, key, config, proxies):
             if k in ("vmess", "vless"):
                 client[k]["ws-opts"] = proxies[k]["ws-opts"]
             inbound[k]["users"].append(user)
-        yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"))
+        yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"),
+                                                cfg.get("health_check", "default"))
 
 
 CREDENTIAL_LIMIT = 1024 * 1024
@@ -991,7 +1009,8 @@ def credential_json(name, obj):
 
 def render(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
-    docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"))
+    docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"),
+                         settings.get("health_check", "default"))
     web = web_config(settings, cred["token"], cert, key, docs)
     routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
     tokens = [cred["token"]]

@@ -35,7 +35,7 @@ class Mobile(unittest.TestCase):
             self.assertNotIn("shadowrocket://add/sub", page)
             mobile = yaml.safe_load(docs["shadowrocket.yaml"])
             self.assertEqual(len(mobile["proxies"]), len(cfg["nodes"]))
-            pattern = re.search("policy-regex-filter=([^,]+)", docs["shadowrocket.conf"])[1]
+            pattern = re.search(r"policy-regex-filter=([^,\r\n]+)", docs["shadowrocket.conf"])[1]
             self.assertTrue(all(re.match(pattern, node["name"]) for node in mobile["proxies"]))
             for suffix in p.DOMESTIC_DOMAINS:
                 rule = "DOMAIN-SUFFIX," + suffix + ",DIRECT"

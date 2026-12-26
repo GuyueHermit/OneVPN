@@ -185,7 +185,7 @@ def cycle():
     enable()
     assert not app.CLI.exists()
     initial = rules()
-    install = ["bash", "OneVPN.sh", *CERT, *CACHE, "--mode", "lite"]
+    install = ["bash", "OneVPN.sh", *CERT, *CACHE, "--only", "hy2,reality,snell,ss"]
     run(*install, "--ufw", "--port", "snell=17889", "--port", "ss=17888")
     first, account = app.read_state()
     check()
@@ -228,7 +228,7 @@ def cycle():
 
 def upgrade():
     initial, cred = app.read_state()
-    assert initial["nodes"] == list(app.p.RECOMMENDED)
+    assert initial["nodes"] == ["reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss"]
     assert initial["hy2_hop"] == [23000, 23007] and initial["egress"] == "ipv4"
     before = rules(), fw.load(svc.LIVE), run("nft", "-nn", "list", "table", "inet", fw.NFT)
     plan = run("bash", "OneVPN.sh", *CACHE, "--plan")
@@ -239,7 +239,7 @@ def upgrade():
     assert after == cred and current.pop("port_history") == sorted(initial["nodes"])
     assert current == initial
     assert before == (rules(), fw.load(svc.LIVE), run("nft", "-nn", "list", "table", "inet", fw.NFT))
-    assert "v2.2.1" in run("onevpn", "--version")
+    assert app.VERSION in run("onevpn", "--version")
     cli("device", "add", "phone")
     before = fixture.snapshot()
     msg = run("bash", "OneVPN.sh", "--plan", "--only", "ss,snell", ok=False)
@@ -255,7 +255,9 @@ def capacity():
     assert cfg["host"] == "onevpn.test" and cfg["nodes"] == list(app.p.RECOMMENDED)
     pem = app.live_pem()
     assert not cred.get("devices")
-    cred["devices"] = {f"d{i}": app.p.new_device(i+3) for i in range(19)}
+    # Shared subscription sections now let 19 devices fit even with indentation.
+    count = 24
+    cred["devices"] = {f"d{i}": app.p.new_device(i+3) for i in range(count)}
     app.p.credentials(cfg["host"], svc.BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
     files = app.p.render(cfg, cred, pem["certificate"], pem["key"])
     pretty = len(json.dumps(json.loads(files["web.json"]), indent=2).encode())
@@ -266,12 +268,12 @@ def capacity():
         app.activate(cfg, cred, files)
     check()
     sizes = [(svc.LIVE / name).stat().st_size for name in ("web.json", "server.json")]
-    assert "19 / 32" in run("onevpn", "device", "list")
-    print("PASS 19 extra devices, old padded size", pretty, "new web and core", sizes, flush=True)
+    assert f"{count} / 32" in run("onevpn", "device", "list")
+    print("PASS", count, "extra devices, old padded size", pretty, "new web and core", sizes, flush=True)
     before = fixture.snapshot()
     pids = run("systemctl", "show", "-p", "MainPID", svc.WEB, svc.CORE)
     # Grow the fixture until the next add would exceed the byte budget.
-    for i in range(19, 32):
+    for i in range(count, 32):
         cred["devices"][f"d{i}"] = app.p.new_device(i+3)
         app.p.credentials(cfg["host"], svc.BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
         try:

@@ -12,7 +12,8 @@ def install(*flags):
 
 def menus():
     for flags in (["--mode", "recommended"], ["--mode", "full"], ["--only", "hy2,reality,trojan,ss"],
-                  ["--only", "ss,wg"], ["--mode", "lite"]):
+                  ["--only", "ss,wg"], ["--only", "hy2,reality,snell,ss"],
+                  ["--only", "reality,hy2,trojan,anytls,tuic,snell,ss"], ["--mode", "lite"]):
         install(*flags)
         cfg, credentials = app.read_state()
         start = snapshot()

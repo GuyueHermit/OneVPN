@@ -18,7 +18,8 @@ CLIENTS = ("clash", "shadowrocket")
 
 class AdProfiles(unittest.TestCase):
     def setUp(self):
-        self.cfg = config("--hy2-hop", "24500-24507")
+        # Keep two shared-secret protocols in the parent to exercise device filtering.
+        self.cfg = config("--only", "reality,hy2,trojan,anytls,tuic,snell,ss", "--hy2-hop", "24500-24507")
         with patch.object(p, "keypair", side_effect=example_keys):
             self.cred = p.credentials(self.cfg["host"], None, nodes=self.cfg["nodes"])
         self.server, self.proxies = p.server_and_clients(self.cfg, self.cred, "crt", "key")
@@ -87,6 +88,7 @@ class AdProfiles(unittest.TestCase):
                     self.assertIn(REJECT, filtered["rules"])
                     self.assertFalse(any(n.endswith("-ads.yaml") for n in docs))
                     self.assertEqual(len(nodes), 5)
+                    self.assertFalse({"ss", "snell"} & {n["type"] for n in nodes})
                     hy = next(n for n in nodes if n["type"] == "hysteria2")
                     self.assertEqual(hy["password"], item["pw"]["hy2"])
                     self.assertNotEqual(hy["password"], self.cred["pw"]["hy2"])

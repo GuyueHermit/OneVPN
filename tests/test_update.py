@@ -223,7 +223,9 @@ class Diagnostics(unittest.TestCase):
 
 class Update(unittest.TestCase):
     def test_previews_match_installation(self):
-        for original in [profiles.LITE, profiles.NODES, ("hy2", "reality", "trojan", "ss"), ("wg","ss")]:
+        for original in [profiles.LITE, profiles.NODES, ("hy2", "reality", "trojan", "ss"), ("wg", "ss"),
+                         ("hy2", "reality", "snell", "ss"),
+                         ("reality", "hy2", "trojan", "anytls", "tuic", "snell", "ss")]:
             old = dict(host="onevpn.test", nodes=list(original), ports=dict(profiles.PORTS, web=7443),
                        egress="ipv6", cert="/local/cert", key="/local/key")
             for flags, want in [([], original), (["--mode", "lite"], profiles.LITE),

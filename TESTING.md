@@ -1,5 +1,28 @@
 # OneVPN 测试说明
 
+## v2.5.4 安装模式与自动测速
+
+在禁用外部网络的 Alpine Linux 3.22 x86_64 虚拟机上，使用 Python 3.12.16 和 PyYAML 6.0.2 分组运行了全部 217 项单元测试，全部通过。两份安装脚本通过 Bash 语法检查，单文件重建结果与安装入口、进阶文档中的 SHA-256 一致。
+
+- 遍历 4,095 种非空协议组合，核对服务端、手选节点和自动组成员。检查旧版 7 节点用户升级后保留节点与凭据，默认仅 5 种协议进入自动组。覆盖独立设备、仅手选、自选范围和无候选节点的情况。
+- 在 Windows 上使用 sing-box 1.14.10、Caddy 2.11.9、Mihomo v1.19.36 做本机回环测试。纯 IP 模式分别检查 2、5、12 个节点，域名模式检查推荐的 5 个节点。核对 HTTPS 订阅、无效链接返回 404、REALITY 连接及推荐配置的分享链接。
+- 使用本地 HTTP 服务模拟延迟和故障。桌面和移动 YAML 的两种自动策略均能切换和恢复，两个仅供手选的模拟端点未收到连接。三客户端测试共完成 240 次成功检测，并识别 24 次预设断开。
+
+移动 YAML 和分享链接通过 Mihomo 验证。本轮未使用 iOS 真机，也未在公网 VPS 上执行就地升级。以上测试不衡量外部网络的识别率或封锁概率。
+
+```bash
+bash -n OneVPN.sh && bash -n install.sh
+python3 -B -m unittest discover -s tests
+python3 tests/smoke.py --ip --lite --uris
+python3 tests/smoke.py --ip --recommended
+python3 tests/smoke.py --ip
+python3 tests/smoke.py --recommended --uris
+python3 tests/smoke.py --shadowrocket --ip --recommended --uris
+python3 tests/selection.py
+python3 tests/selection.py --shadowrocket
+python3 tests/device_health.py
+```
+
 ## v2.5.3 单链接与广告过滤
 
 Ubuntu 26.04.1 x86_64 QEMU 通过 211 项，Windows Python 3.14 通过 209 项、跳过两项 POSIX 专属测试。单文件重建一致。全新安装、重装以及 HY2 与网页分别使用 UDP 443 和 TCP 443 的检查通过。从 v2.5.2 和 v2.5.3-beta.1 分别升级，核对原端口、跳跃规则、身份、链接和服务端配置不变。各完整 YAML 与旧版相比只增加广告域名表及拒绝规则。旧测试版地址和主链接返回相同的过滤配置。使用 tests/network_vm.py 验证七个主节点、五个设备节点及 HY2 跨两个跳跃周期的连接。

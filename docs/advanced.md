@@ -7,7 +7,7 @@
 | 我要做什么 | 从哪里开始 |
 | --- | --- |
 | 选择节点、端口和防火墙规则 | [安装模式](#安装模式) · [协议和端口](#协议和端口) · [入站规则与端口跳跃](#需要开放的端口) |
-| 了解自动选线和哪些网站直连 | [自动优选与续期](#自动优选与续期) · [国内外分流](#国内外分流与规则更新) |
+| 选择哪些节点参与测速、哪些网站直连 | [自动测速设置](#自动测速设置) · [自动优选与续期](#自动优选与续期) · [国内外分流](#国内外分流与规则更新) |
 | 导入订阅或单独管理一台设备 | [客户端和订阅](#客户端和订阅) · [独立设备订阅](#独立设备订阅) |
 | 核对安装包、使用自己的证书或指定参数 | [安装包与高级用法](#可选的高级用法) · [证书常见问题](#证书常见问题) |
 | 调整网络、评估性能 | [代理出口](#代理出口) · [TCP 拥塞控制](#tcp-拥塞控制) · [查看性能与排查卡顿](#查看性能与排查卡顿) |
@@ -17,24 +17,26 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.5.3 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.3) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.5.4 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.4) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)，完成后刷新原订阅。升级保留现有身份、出口和可用端口，不会自动扩充协议。应用配置会短暂重启代理和订阅服务。切换到七协议可选 `2`，或使用 `sudo onevpn install --mode recommended`。核对新增端口，订阅端口改变时重新导入新地址。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。应用配置会短暂重启代理和订阅服务。只有打算改用新版推荐的 5 个节点时，才选 `2` 或执行 `sudo onevpn install --mode recommended`。
+
+**纯 IP 安装的 REALITY 需要更新客户端配置。** 从 v2.5.4 起，客户端配置使用服务器 IP，握手时省略域名（SNI），服务端按无域名握手匹配。升级后请在每台设备上刷新原订阅，包括独立设备订阅。单独导入过 REALITY 节点的设备需要重新导入该节点。域名安装的握手方式不变。若订阅端口改变，请使用新地址。
 
 ## 安装模式
 
 | 输入 | 模式 | 启用的节点 |
 | --- | --- | --- |
-| `1` | 精简 | Hysteria 2、VLESS REALITY Vision、Snell v6、Shadowsocks 2022 |
-| `2` | 推荐（新装默认） | VLESS REALITY Vision、Hysteria 2、Trojan TLS、AnyTLS、TUIC v5、Snell v6、Shadowsocks 2022 |
+| `1` | 精简（2 个） | VLESS REALITY Vision、Hysteria 2 |
+| `2` | 推荐（新装默认，5 个） | VLESS REALITY Vision、Hysteria 2、Trojan TLS、AnyTLS、TUIC v5 |
 | `3` | 自定义 | 按提示输入编号，用空格或逗号隔开。例如 `1,2` 只启用 Hysteria 2 和 VLESS REALITY Vision |
 | `4` | 保留当前协议（升级默认） | 沿用上次选择的节点，包括旧版精简模式的协议组合 |
 
-精简模式中，Hysteria 2 使用 UDP，VLESS REALITY Vision 和 Snell v6 使用 TCP，Shadowsocks 2022 同时监听 TCP 和 UDP。Snell v6 和 Shadowsocks 2022 的节点导入后可以独立于公网证书工作。需要全部 12 种协议时仍可用 `--mode full` 或 `--only all`。HTTPS 订阅和部分其他节点仍需要有效证书。各模式共用端口避让、稳定优先、自动优选、国内外分流、Steam 下载直连和证书续期。
+精简模式提供一个 TCP 节点和一个 UDP 节点。Snell v6 和 Shadowsocks 2022 仍可在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 12 个节点，使用 `--mode full` 或 `--only all`。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
 
 **直接切换到精简模式**，执行 `sudo onevpn install --mode lite`，然后刷新设备上的订阅。
 
@@ -57,7 +59,7 @@ Clash 客户端导入主链接后，选择「规则」模式即可启用下列�
 
 ### 广告过滤
 
-v2.5.3 的主订阅和独立设备订阅都自带广告过滤。旧版带分流的配置刷新后也会使用广告规则，其中旧版小火箭独立 `.conf` 配置使用 [秋风 Only.Ads 域名表](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) 适配 DOMAIN-SET 格式。仅含节点的订阅及单独导入的原生 WireGuard、OpenVPN 文件不包含分流规则。
+从 v2.5.3 起，主订阅和独立设备订阅都自带广告过滤。旧版带分流的配置刷新后也会使用广告规则，其中旧版小火箭独立 `.conf` 配置使用 [秋风 Only.Ads 域名表](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) 适配 DOMAIN-SET 格式。仅含节点的订阅及单独导入的原生 WireGuard、OpenVPN 文件不包含分流规则。
 
 客户端先处理局域网、常用国内服务和 Steam 例外，然后按 [MetaCubeX 广告域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 拒绝匹配的连接，最后处理通用国内外分流。过滤只对客户端接管的流量生效。它不解密 HTTPS，也无法区分同一域名下的正常内容和广告。
 
@@ -92,8 +94,8 @@ Mihomo 通过 OneVPN 请求广告域名和中国大陆域名、IP 规则，分�
 
 | 模式 | 常驻 TCP 数（含订阅） | 常驻 UDP 数（不含跳跃） |
 | --- | ---: | ---: |
-| 推荐 | 6 | 3 |
-| 精简 | 4 | 2 |
+| 推荐 | 4 | 2 |
+| 精简 | 2 | 1 |
 | 完整 | 9 | 5 |
 
 使用自动证书时，表格以外还要放行验证端口。常规情况下 TCP 80 仅在签发和续期验证期间临时监听。使用自备证书时无需为 OneVPN 放行证书验证端口。
@@ -124,11 +126,36 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ## 自动优选与续期
 
-- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。首选恢复后可能切回。每台客户端根据自己的网络选择。
-- **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 每 60 秒探测，超时 4 秒，容差 15 毫秒。探测结果不代表下载带宽。需要固定线路时可以手选节点。
-- **故障切换。** 探测到异常后，新的连接可以改走其他可用节点。自动组优先使用同时支持 TCP 和 UDP 的线路。主订阅在精简模式下有 4 条候选线路，完整模式下有 11 条。仅支持 TCP 的 HTTPS CONNECT 仍可手动选用。自动组不包含 DIRECT，避免所有节点故障时自动直连。现有连接可能需要重连。同一台服务器的所有协议共用一条上游网络，整机宕机或本地断网时仍可能中断。
+- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次尝试 REALITY、HY2、Trojan、AnyTLS、TUIC。首选恢复后可能切回。
+- **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 根据延迟选线，容差 15 毫秒。测速结果不代表下载带宽。
+- **故障切换。** 自动组不含 DIRECT。所选节点故障后，新连接可以改走其他可用节点，现有连接可能需要重连。同一台服务器的所有协议共用上游网络，整机宕机或本地断网时仍可能中断。
 - **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
-- **手动选择。** 可在客户端的 `OneVPN` 组直接选择某个节点，切回「稳定优先」或「自动优选」即可恢复自动选线。
+
+### 自动测速设置
+
+`--health-check` 决定哪些节点进入「稳定优先」和「自动优选」。它不会增删服务器上的节点。你始终可以在客户端的 `OneVPN` 组里手选当前订阅中的任一节点。
+
+| 安装参数 | 自动组使用的节点 |
+| --- | --- |
+| `--health-check default` | 只使用已启用的 REALITY、HY2、Trojan、AnyTLS 和 TUIC。精简模式有 2 个候选，推荐和完整模式各有 5 个 |
+| `--health-check off` | 不生成自动测速组，只能手选 |
+| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的 Clash 主订阅有 11 个候选 |
+| `--health-check hy2,tuic` | 只使用指定的已启用节点。可替换为[协议表](#协议和端口)中的其他节点标识，用英文逗号分隔 |
+
+主订阅、独立设备订阅和客户端专用配置各自筛选候选节点。HTTPS CONNECT 只有在它是该配置的唯一节点时才可参加自动测速。如果没有符合条件的节点，就只生成手选组。例如只安装了 Snell v6 和 Shadowsocks 2022 时，默认只可手选。
+
+升级会沿用之前明确指定的测速设置，旧版没有这项设置时使用 `default`。从旧版推荐模式升级，原来的 7 个节点仍然可用，默认只有 5 个参加自动测速。
+
+已安装的服务器可先预览，再应用。下面的例子保留现有节点，只让 HY2 和 TUIC 参与自动测速，前提是两个节点均已启用。
+
+```bash
+sudo onevpn install --plan --health-check hy2,tuic
+sudo onevpn install --health-check hy2,tuic
+```
+
+修改后请在各台设备上刷新订阅。需要恢复默认范围时，执行 `sudo onevpn install --health-check default` 并再次刷新。
+
+YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用期间检测间隔为 60 秒，超时 4 秒。Mihomo 加载配置时仍可能先检测一次。选择 `off` 只会关闭 OneVPN 配置里的自动测速组，客户端自己的测速、订阅更新和规则下载仍可能产生流量。
 
 ## 客户端和订阅
 
@@ -160,9 +187,9 @@ Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / R
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
-小火箭完整配置在精简模式下导出 **4 个节点**，包含 Snell v6。完整模式导出 **11 个节点**，在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
+小火箭完整配置在精简、推荐、完整模式下分别导出 **2、5、11 个节点**。完整模式在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
 
-小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，再过滤广告域名。随后，`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。组内优先使用支持 UDP 的节点，精简模式 4 个，完整模式 10 个，HTTPS CONNECT 仅支持 TCP。广告域名和 [GeoSite 中国域名](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml) 都使用 YAML 格式，配置的更新间隔为 24 小时，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，再过滤广告域名。随后，`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。自动组遵循[自动测速设置](#自动测速设置)。完整模式下默认有 5 个候选，选择 `all` 时有 10 个。广告域名和 [GeoSite 中国域名](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml) 都使用 YAML 格式，配置的更新间隔为 24 小时，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，请优先更新客户端和内核。
 
@@ -201,18 +228,18 @@ sudo onevpn device url phone
 - 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、HY2、Trojan、AnyTLS 和 TUIC。可选的 VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。
 - 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受[单服务凭据容量](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)限制。`sudo onevpn device list` 显示设备数、订阅与服务配置大小、可用余量。两项服务分别按最终写入的 UTF-8 字节数校验，计入凭据名称并各预留 8 KiB。超出预算时保留当前运行配置。
 - `sudo onevpn device rotate phone` 更新指定设备的链接和密钥，`sudo onevpn device remove phone` 撤销该设备。之前用过主链接的设备仍可能持有主凭据。
-- `sudo onevpn rotate-node ss` 仅更换指定协议的身份，相关客户端刷新原链接。单独使用 `rotate-link` 仅更换主链接，已经导入的密钥仍可用。若主订阅泄漏，请使用 `sudo onevpn rotate-all`，再为自己所有设备重新获取链接。
+- `sudo onevpn rotate-node hy2` 仅更换 Hysteria 2 的身份，相关客户端刷新原链接。单独使用 `rotate-link` 仅更换主链接，已经导入的密钥仍可用。若主订阅泄漏，请使用 `sudo onevpn rotate-all`，再为自己所有设备重新获取链接。
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.3/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.4/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.3/OneVPN.sh -o OneVPN.sh
-echo 'a7629e7c48c33ca8e97b3be3b0877a03e47df169996ac8cd8a0ba5e11ec6dc8f  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.4/OneVPN.sh -o OneVPN.sh
+echo '1edea90f173cf5252ccdb176f47446652c35fdd1801d957ce691a3999dc13c43  OneVPN.sh' | sha256sum -c -
 ```
 
-可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
+可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
 
 在没有交互终端的环境下，可以使用 `sudo bash OneVPN.sh --host vpn.example.com --accept-tos`。替换域名或公网 IPv4。使用 `--accept-tos` 表示同意证书签发条款。可选参数 `--email` 允许提供证书账号邮箱。
 
@@ -221,8 +248,8 @@ echo 'a7629e7c48c33ca8e97b3be3b0877a03e47df169996ac8cd8a0ba5e11ec6dc8f  OneVPN.s
 先用 `--plan` 查看协议和端口增减、出口及性能设置。升级请用 `sudo bash OneVPN.sh --plan`，普通账户只能按新装预览。预览不改系统，实际端口以执行时的占用情况为准。自 v2.2.1 起，root 预检发现出口不可用、内核试启动待确认、部署未恢复、原有独立设备将失去所有节点或受管防火墙规则冲突等阻断条件时，返回非零退出码。预检通过仍需在安装时核验证书和服务。下例还需为 REALITY 放行一个分配的 TCP 端口。
 
 ```bash
-bash OneVPN.sh --plan --only hy2,reality
-sudo bash OneVPN.sh --host vpn.example.com --accept-tos --only hy2,reality
+bash OneVPN.sh --plan --mode lite
+sudo bash OneVPN.sh --host vpn.example.com --accept-tos --mode lite
 ```
 
 ### 已有网站或已有证书
@@ -379,7 +406,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 1. **签发失败**时先确认 DNS、实际公网 IP、云安全组和提示中的 TCP 80 或 TCP 443。若有 AAAA 记录，请确认 IPv6 也指向本机。
 2. **订阅无法下载**时执行 `sudo onevpn check`。本机检查通过后，请在外部网络确认 TCP 443 或自定义 web 端口能连通。保持证书校验开启。
-3. **仅部分节点超时**时检查对应 TCP 或 UDP 端口。若网络限制 UDP，先选择 VLESS REALITY 或 Snell v6。若所有自动测速都失败，可手动选一个节点确认测速网址是否可达。
+3. **仅部分节点超时**时检查对应 TCP 或 UDP 端口。若网络限制 UDP，可手动选择 VLESS REALITY。若所有自动测速都失败，可手动选一个节点确认测速网址是否可达。若没有自动组，请核对[自动测速设置](#自动测速设置)和当前订阅中的节点。
 4. **查看日志**可运行下列命令。分享前删除域名、IP、令牌和密钥。
 
 ```bash
