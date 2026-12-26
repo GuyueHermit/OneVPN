@@ -916,7 +916,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
         self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", launcher)
         readme = (onevpn.SOURCE / "README.md").read_text(encoding="utf-8")
-        self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", readme)
+        guide = (onevpn.SOURCE / "docs" / "advanced.md").read_text(encoding="utf-8")
+        self.assertIn("(docs/advanced.md)", readme)
+        self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", guide)
+        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", guide)
         self.assertIn("/tag/" + onevpn.VERSION, readme)
         self.assertIn(onevpn.VERSION, readme)
 
