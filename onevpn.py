@@ -31,7 +31,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.3-beta.1"
+VERSION = "v2.5.3"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -405,27 +405,13 @@ def show_ports(cfg):
     print("请同时检查云安全组与主机防火墙。")
 
 
-def urls(cfg, cred, brief=False):
-    base = p.subscription_base(cfg, cred["token"])
-    if brief:
-        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「稳定优先」。")
-        if (LIVE / "shadowrocket.yaml").is_file():
-            print("小火箭请用 iPhone 的 Safari 打开同一链接，在 Shadowrocket 卡片点「一键导入」并确认使用。")
-        print(base + "clash.yaml")
-        print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
-        return
-    print("\n订阅链接包含全部连接凭据，请勿分享。")
-    for name, label in (("clash.yaml", "主链接，Windows、安卓浏览器或 iPhone Safari 打开可导入，也可直接粘贴到 Clash"),
-                        ("shadowrocket.yaml", "小火箭完整配置（配置 → ＋，一次导入节点、分流与自动优选）"),
-                        ("clash-ads.yaml", "去广告订阅（Clash / FlClash）"),
-                        ("shadowrocket-ads.yaml", "小火箭去广告完整配置"),
-                        ("compat.yaml", "Clash 兼容订阅"),
-                        ("mihomo-bdp.yaml", "Mihomo 可选订阅（高速长延迟线路，放宽 Hysteria 2 下载窗口上限）"),
-                        ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
-                        ("shadowrocket.conf", "小火箭单独分流配置（保留兼容）"),
-                        ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
-        if (LIVE / name).exists():
-            print(label + "\n" + base + name)
+def urls(cfg, cred):
+    print("\n主链接（含广告过滤） · 请勿分享")
+    print(p.subscription_base(cfg, cred["token"]) + "clash.yaml")
+    print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到 Clash。")
+    if (LIVE / "shadowrocket.yaml").is_file():
+        print("小火箭请用 Safari 打开同一链接，点「一键导入」并选用配置。")
+    print("再次查看请运行 sudo onevpn url")
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
             print("原生客户端配置  " + str(LIVE / name))
@@ -904,14 +890,14 @@ def execute_command(args, resources):
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
             if cfg.get("hy2_hop"):
-                print("另需放行 UDP %d-%d。固定端口兼容订阅仍可用。" % tuple(cfg["hy2_hop"]))
+                print("另需放行 UDP %d-%d。" % tuple(cfg["hy2_hop"]))
             if retired:
                 print("OneVPN 已不再使用  " + svc.format_ports(retired))
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
             if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":
-            urls(cfg, cred, brief=op == "install")
+            urls(cfg, cred)
         if op == "install" and not args.no_bbr:
             kernel.offer(args.bbr, previous is None and interactive)
 

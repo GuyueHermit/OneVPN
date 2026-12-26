@@ -223,13 +223,21 @@ class Capacity(Isolated):
                 path.write_bytes(files[name].encode())
                 self.assertLessEqual(path.stat().st_size + len(name) + p.CREDENTIAL_RESERVE, 1 << 20)
                 self.assertEqual(json.loads(path.read_bytes()), json.loads(files[name]))
-            self.assertGreater(len(json.dumps(json.loads(files["web.json"]), indent=2)), 1 << 20)
+            self.assertLess(len(json.dumps(json.loads(files["web.json"]), indent=2).encode()), 1 << 20)
             app.device(app.parser().parse_args(["device", "list"]), cfg, cred)
             for name in ("web.json", "server.json"):
                 self.assertIn(f"{(app.LIVE / name).stat().st_size / 1024:.1f} KiB", self.out.getvalue())
             self.assertIn("19 / 32", self.out.getvalue())
             self.assertNotIn(cred["token"], self.out.getvalue())
-            for k in range(19, 32):
+            # Shared sections now fit 19 devices even with indentation. Exercise
+            # the compact-vs-indented boundary with a larger valid deployment.
+            for k in range(19, 23):
+                cred["devices"][f"d{k}"] = p.new_device(k+3)
+            p.credentials(cfg["host"], None, nodes=cfg["nodes"], existing=cred)
+            web = p.render(cfg, cred, "crt", "key")["web.json"]
+            self.assertLess(len(web.encode()) + p.CREDENTIAL_RESERVE + len("web.json"), 1 << 20)
+            self.assertGreater(len(json.dumps(json.loads(web), indent=2).encode()), 1 << 20)
+            for k in range(23, 32):
                 cred["devices"][f"d{k}"] = p.new_device(k+3)
             p.credentials(cfg["host"], None, nodes=cfg["nodes"], existing=cred)
             with self.assertRaisesRegex(ValueError, "web.json"):

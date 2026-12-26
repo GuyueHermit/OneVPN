@@ -1,4 +1,4 @@
-"""Offline checks for the optional filtered subscriptions and per-device isolation."""
+"""Offline checks for the default filtered subscriptions and per-device isolation."""
 import copy
 import sys
 import unittest
@@ -23,30 +23,30 @@ class AdProfiles(unittest.TestCase):
             self.cred = p.credentials(self.cfg["host"], None, nodes=self.cfg["nodes"])
         self.server, self.proxies = p.server_and_clients(self.cfg, self.cred, "crt", "key")
 
-    def test_only_filtered_variants_add_a_rule_and_a_provider(self):
+    def test_one_filtered_policy_for_all_full_profiles(self):
         before = copy.deepcopy(self.proxies)
         for family in ("dual", "ipv4", "ipv6"):
             docs = p.subscriptions(self.proxies, family, self.cfg["hy2_hop"])
-            for name, text in docs.items():
-                if not name.endswith("-ads.yaml"):
-                    self.assertNotIn("onevpn-ads", text, name)
-            for client in CLIENTS:
+            self.assertFalse(any(name.endswith("-ads.yaml") for name in docs))
+            self.assertNotIn("onevpn-ads", docs["proxies.yaml"])
+            legacy = docs["shadowrocket.conf"].splitlines()
+            i = legacy.index(f"DOMAIN-SET,{p.LEGACY_ADS},REJECT")
+            self.assertLess(legacy.index("DOMAIN-SUFFIX,tenpay.com,DIRECT"), i)
+            self.assertLess(i, legacy.index("DOMAIN-SUFFIX,cn,DIRECT"))
+            for client in (*CLIENTS, "compat", "mihomo-bdp"):
                 with self.subTest(client=client, family=family):
-                    plain = yaml.safe_load(docs[client + ".yaml"])
-                    filtered = yaml.safe_load(docs[client + "-ads.yaml"])
-                    self.assertEqual(filtered["rules"].count(REJECT), 1)
-                    filtered["rules"].remove(REJECT)
-                    ad = filtered["rule-providers"].pop("onevpn-ads")
-                    self.assertEqual(filtered, plain)
-                    self.assertEqual(ad["type"], "http")
-                    self.assertEqual(ad["behavior"], "domain")
-                    self.assertTrue(ad["url"].startswith("https://"))
-                    self.assertEqual(ad["interval"], 86400)
-                    self.assertEqual(ad["proxy"], "OneVPN")
-                    self.assertNotIn(ad["path"], [r.get("path") for r in plain["rule-providers"].values()])
-                    self.assertEqual(ad["format"], "yaml" if client == "shadowrocket" else "mrs")
-                    hy = next(n for n in filtered["proxies"] if n["type"] == "hysteria2")
-                    if client == "clash":
+                    cfg = yaml.safe_load(docs[client + ".yaml"])
+                    self.assertEqual(cfg["rules"].count(REJECT), 1)
+                    ad = cfg["rule-providers"]["onevpn-ads"]
+                    fmt = "yaml" if client == "shadowrocket" else "mrs"
+                    self.assertEqual(ad["format"], fmt)
+                    self.assertEqual(ad["url"], f"{p.GEO_BASE}/geosite/category-ads.{fmt}")
+                    self.assertEqual(ad["path"], f"./ruleset/onevpn-ads.{fmt}")
+                    self.assertEqual((ad["type"], ad["behavior"], ad["proxy"], ad["interval"]),
+                                     ("http", "domain", "OneVPN", 86400))
+                    self.assertEqual(cfg["dns"], p.split_dns(inline=client != "shadowrocket", family=family))
+                    hy = next(n for n in cfg["proxies"] if n["type"] == "hysteria2")
+                    if client in ("clash", "mihomo-bdp"):
                         self.assertEqual(hy["ports"], f"{hy['port']},24500-24507")
                     else:
                         self.assertNotIn("ports", hy)
@@ -56,7 +56,7 @@ class AdProfiles(unittest.TestCase):
         docs = p.subscriptions(self.proxies)
         for client in CLIENTS:
             with self.subTest(client=client):
-                rules = yaml.safe_load(docs[client + "-ads.yaml"])["rules"]
+                rules = yaml.safe_load(docs[client + ".yaml"])["rules"]
                 i = rules.index(REJECT)
                 exceptions = rules[:i]
                 self.assertIn("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve", exceptions)
@@ -82,10 +82,10 @@ class AdProfiles(unittest.TestCase):
             docs = by_token[item["token"]]
             for client in CLIENTS:
                 with self.subTest(device=name, client=client):
-                    filtered = yaml.safe_load(docs[client + "-ads.yaml"])
+                    filtered = yaml.safe_load(docs[client + ".yaml"])
                     nodes = filtered["proxies"]
                     self.assertIn(REJECT, filtered["rules"])
-                    self.assertEqual(nodes, yaml.safe_load(docs[client + ".yaml"])["proxies"])
+                    self.assertFalse(any(n.endswith("-ads.yaml") for n in docs))
                     self.assertEqual(len(nodes), 5)
                     hy = next(n for n in nodes if n["type"] == "hysteria2")
                     self.assertEqual(hy["password"], item["pw"]["hy2"])
@@ -94,7 +94,7 @@ class AdProfiles(unittest.TestCase):
     def test_openvpn_only_does_not_offer_shadowrocket(self):
         docs = p.subscriptions({"ovpn": {"server": "vpn.example.com", "type": "openvpn",
                                           "name": "OpenVPN", "port": 1194, "udp": True}})
-        self.assertIn(REJECT, yaml.safe_load(docs["clash-ads.yaml"])["rules"])
+        self.assertIn(REJECT, yaml.safe_load(docs["clash.yaml"])["rules"])
         self.assertFalse(any(name.startswith("shadowrocket") for name in docs))
 
     def test_shared_web_sections_restore_every_original_document(self):

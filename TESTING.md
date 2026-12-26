@@ -1,18 +1,18 @@
 # OneVPN 测试说明
 
-## v2.5.3-beta.1 去广告测试
+## v2.5.3 单链接与广告过滤
 
-仅在本地分支验证，尚未发布。Ubuntu 26.04.1 x86_64 QEMU 通过 211 项，Windows Python 3.14 通过 209 项、跳过两项 POSIX 专属测试。单文件重建一致。全新安装、重装、从 v2.5.2 升级通过。升级后对比旧文件，除 web.json 外原有文件字节不变。使用 tests/network_vm.py 验证七个主节点、五个设备节点及 HY2 跨两个跳跃周期的连接。
+Ubuntu 26.04.1 x86_64 QEMU 通过 211 项，Windows Python 3.14 通过 209 项、跳过两项 POSIX 专属测试。单文件重建一致。全新安装、重装以及 HY2 与网页分别使用 UDP 443 和 TCP 443 的检查通过。从 v2.5.2 和 v2.5.3-beta.1 分别升级，核对原端口、跳跃规则、身份、链接和服务端配置不变。各完整 YAML 与旧版相比只增加广告域名表及拒绝规则。旧测试版地址和主链接返回相同的过滤配置。使用 tests/network_vm.py 验证七个主节点、五个设备节点及 HY2 跨两个跳跃周期的连接。
 
 在 tests/routing.py 的本地服务上验证首次获取失败、恢复下载、再次更新失败，核对实际命中 REJECT 的日志、域名边界、微信和 Steam 例外。下载 [MetaCubeX 域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 中的 category-ads.mrs、category-ads.yaml 到 ADS_DIR，沿用原有中国规则和 Country 数据缓存。规则会随上游变化，若命中断言变化，请先核对样本是否仍在列表。
 
 ```bash
-python3 tests/routing.py --ads
-python3 tests/routing.py --ads --shadowrocket
+python3 tests/routing.py
+python3 tests/routing.py --shadowrocket
 python3 tests/smoke.py --shadowrocket
 ```
 
-Windows 还使用 FlClash 的 Concord 运行 `tests/routing.py --ads --concord`。浏览器用本地模拟数据核对 Windows、Android、Linux、iPhone 布局和切换后的导入及复制地址。小火箭 YAML 在 Mihomo 中验证，Safari 与 Shadowrocket 真机的规则加载、拦截和更新仍需验证。
+Windows 还使用 FlClash 的 Concord 运行 `tests/routing.py --concord`。浏览器用本地模拟数据核对 Windows、Android、Linux、iPhone 布局、单链接导入和复制操作。小火箭 YAML 在 Mihomo 中验证，Safari 与 Shadowrocket 真机的规则加载、拦截和更新仍需验证。
 
 ## v2.5.2 验收
 
@@ -369,7 +369,7 @@ python3 tests/acme.py
 2. 从另一台设备通过 `sudo onevpn url` 显示的完整 URL 导入。精简模式的主订阅和小火箭完整配置应显示 4 个节点，包含 Snell v6。兼容订阅和旧版小火箭纯节点订阅应显示 3 个节点。可选择 Snell v6 打开一个常用 HTTPS 页面，再换 Hysteria 2 重试。自定义模式请选已启用的协议。
 3. 若 TCP 可用而 QUIC 不通，先检查 Hysteria 2 和 TUIC 实际 UDP 端口的云安全组、主机防火墙、NAT 转发和客户端所在网络。
 4. 检查 `sudo onevpn status` 和 `sudo systemctl list-timers onevpn-renew.timer`。使用公网 IP 短期证书时，建议同时配置证书到期告警。
-5. 客户端刷新完整或兼容订阅，选择「规则」和「自动优选」，确认 `onevpn-geosite-cn`、`onevpn-geoip-cn` 两个规则集均有内容。在连接记录中检查百度走 DIRECT，Google 走 OneVPN。
+5. 客户端刷新完整或兼容订阅，选择「规则」和「稳定优先」，确认 `onevpn-ads`、`onevpn-geosite-cn`、`onevpn-geoip-cn` 三个规则集均有内容。在连接记录中检查百度走 DIRECT，Google 走 OneVPN。
 6. 在 iPhone 的 Safari 打开同一个主链接并点击导入，确认应用使用新配置，检查节点、OneVPN 测速组和国内外连接记录。不要把个人订阅链接粘贴到公开的在线测试工具。
 7. 重新打开 Steam，浏览商店和社区并开始一次游戏下载。检查客户端连接记录，商店和社区应走 OneVPN，下载服务器应走 DIRECT。
 8. 切换安装模式后，使用 `sudo onevpn ports` 查看新清单，并用 `sudo ss -lntup` 检查监听进程。确认停用端口不再由 OneVPN 占用。核对云安全组和 UFW 的放行规则。

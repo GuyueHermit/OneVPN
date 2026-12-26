@@ -563,8 +563,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(json.loads(files["server.json"])["inbounds"][0]["tls"]["reality"]["handshake"]
                          ["server_port"], 20003)
         with contextlib.redirect_stdout(io.StringIO()) as log:
-            onevpn.urls(cfg, self.cred, brief=True)
+            onevpn.urls(cfg, self.cred)
         self.assertIn(":20003/s/", log.getvalue())
+        self.assertEqual(log.getvalue().count("https://"), 1)
+        self.assertIn("/clash.yaml", log.getvalue())
 
     def test_validation_port_fallback_and_preexisting_website(self):
         busy = {("tcp", 80): {"foreign"}}
@@ -699,7 +701,7 @@ class Tests(unittest.TestCase):
         page = profiles.import_route(settings, self.cred["token"])["handle"][0]
         url = f"https://vpn.example.com:7443/s/{self.cred['token']}/shadowrocket.yaml"
         self.assertIn('href="shadowrocket://config/add/' + url + '"', page["body"])
-        self.assertIn('href="' + url + '"', page["body"])
+        self.assertNotIn('href="' + url + '"', page["body"])
         digest = "sha256-" + base64.b64encode(hashlib.sha256(profiles.COPY_JS.encode()).digest()).decode()
         self.assertEqual(page["body"].count("<script"), 1)
         self.assertIn(f'<script src="copy.js" integrity="{digest}" defer></script>', page["body"])
@@ -809,10 +811,11 @@ class Tests(unittest.TestCase):
                 expected.append(f"{kind},{pattern.removeprefix('+.')},{target}")
                 resolvers = profiles.CN_DOH if target == "DIRECT" else mobile["dns"]["nameserver"]
                 self.assertEqual(policy[pattern], resolvers)
-        for rules in (mobile["rules"], legacy):
+        for rules, ad in ((mobile["rules"], "RULE-SET,onevpn-ads,REJECT"),
+                          (legacy, f"DOMAIN-SET,{profiles.LEGACY_ADS},REJECT")):
             self.assertFalse(any(r.startswith("PROCESS-") for r in rules))
             end = rules.index("DOMAIN-SUFFIX,cn,DIRECT")
-            self.assertEqual(rules[end - len(expected):end], expected)
+            self.assertEqual(rules[end - len(expected) - 1:end], expected + [ad])
             self.assertLess(end, rules.index("GEOIP,CN,DIRECT"))
 
     def test_dns_policy_and_bootstrap(self):
@@ -883,7 +886,7 @@ class Tests(unittest.TestCase):
         self.assertIn(url, log.getvalue())
         providers = yaml.safe_load(files["clash.yaml"])["rule-providers"]
         self.assertEqual(set(providers), {"onevpn-geosite-cn", "onevpn-geoip-cn",
-                                          "onevpn-steam-download", "onevpn-steam", "onevpn-domestic"})
+                                          "onevpn-steam-download", "onevpn-steam", "onevpn-domestic", "onevpn-ads"})
 
     def test_first_install_public_ip_and_no_email(self):
         args = onevpn.parser().parse_args(["install"])
@@ -914,21 +917,13 @@ class Tests(unittest.TestCase):
         launcher = (onevpn.SOURCE / "install.sh").read_text(encoding="utf-8")
         self.assertIn(hashlib.sha256(code).hexdigest(), launcher)
         self.assertEqual(code, (onevpn.SOURCE / "OneVPN.sh").read_bytes())
-        # The local beta must not redirect the public installer to an unpublished release.
-        public = onevpn.VERSION
-        if "-beta." in public:
-            public = "v2.5.2"
-            self.assertNotIn("/download/" + onevpn.VERSION, launcher)
-            online, local = launcher.split('file="$script_dir/OneVPN.sh"')
-            self.assertIn(hashlib.sha256(code).hexdigest(), local)
-            self.assertIn("8c646ad638a6253e08658e5ce7f612a5c8ab3b86aaeafec87583982667ae4ff9", online)
-        self.assertIn("/download/" + public + "/OneVPN.sh", launcher)
+        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", launcher)
         readme = (onevpn.SOURCE / "README.md").read_text(encoding="utf-8")
         guide = (onevpn.SOURCE / "docs" / "advanced.md").read_text(encoding="utf-8")
         self.assertIn("(docs/advanced.md)", readme)
         self.assertIn(hashlib.sha256(code).hexdigest() + "  OneVPN.sh", guide)
-        self.assertIn("/download/" + public + "/OneVPN.sh", guide)
-        self.assertIn("/tag/" + public, readme)
+        self.assertIn("/download/" + onevpn.VERSION + "/OneVPN.sh", guide)
+        self.assertIn("/tag/" + onevpn.VERSION, readme)
         self.assertIn(onevpn.VERSION, readme)
 
     def test_secrets_separation(self):

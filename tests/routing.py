@@ -1,5 +1,5 @@
-"""Exercise routing and rule updates with Mihomo or Concord.
-Use --ads for filtered profiles. For offline tests set MRS_DIR (or SR_GEO
+"""Exercise routing, ad filtering and rule updates with Mihomo or Concord.
+For offline tests set MRS_DIR (or SR_GEO
 with --shadowrocket) and ADS_DIR containing category-ads.mrs or category-ads.yaml.
 Only missing snapshot directories trigger public rule downloads.
 """
@@ -191,9 +191,8 @@ def main(root, stack):
                 (root / "Country.mmdb").write_bytes(response.read())
     else:
         cfg = p.profile([foreign])
-    ads = "--ads" in sys.argv
-    if ads:
-        cfg = p.filtered_profile(cfg, mobile=mobile)
+    assert cfg["rules"].count(f"RULE-SET,{p.AD_RULESET},REJECT") == 1
+    assert p.AD_RULESET in cfg["rule-providers"]
     client = shutil.which("curl") if "--process" in sys.argv and not mobile else None
     if "--process" in sys.argv:
         assert client, "Process matching needs curl and a desktop profile"
@@ -295,9 +294,8 @@ def main(root, stack):
             probe("1.1.1.1", "proxy")
             probe(DOWNLOADS[0], "DIRECT")
             probe(SERVICES[0], "proxy")
-            if ads:
-                probe("ad.doubleclick.net", "proxy")
-                probe("ad.12306.cn", "DIRECT")
+            probe("ad.doubleclick.net", "proxy")
+            probe("ad.12306.cn", "DIRECT")
             print("Cold start with unreachable providers: Steam, .cn and proxy fallback OK.", flush=True)
             state["offline"] = False
             wait_for(loaded, "Rule cache was not initialized after recovery")
@@ -335,11 +333,9 @@ def main(root, stack):
             expected.update((host, "DIRECT") for host in domestic)
             expected.update((host, "DIRECT") for host in DOWNLOADS)
             expected.update((host, "proxy") for host in SERVICES)
-            if ads:
-                expected.update({("ad.doubleclick.net", "proxy"), ("ad.12306.cn", "DIRECT")})
+            expected.update({("ad.doubleclick.net", "proxy"), ("ad.12306.cn", "DIRECT")})
             assert state["queries"] == expected, state["queries"]
-            if ads:
-                check_ads()
+            check_ads()
             print("Steam CDN and client downloads direct; services with a CN IP proxied; DNS paths OK.", flush=True)
             print("Domestic / foreign DoH, LAN, GeoSite, IPv4, IPv6 and DNS-to-GeoIP rules OK.", flush=True)
             state["requests"].clear()
@@ -351,8 +347,7 @@ def main(root, stack):
             probe("st.dl.eccdnx.com", "DIRECT")
             probe("store.steampowered.com", "proxy")
             assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded()
-            if ads:
-                check_ads()
+            check_ads()
             print("Scheduled refresh returned 503; active rules and files retained.", flush=True)
         except Exception:
             print(log.read_text(encoding="utf-8", errors="replace")[-2600:])

@@ -8,30 +8,18 @@
 | --- | --- |
 | 选择节点、端口和防火墙规则 | [安装模式](#安装模式) · [协议和端口](#协议和端口) · [入站规则与端口跳跃](#需要开放的端口) |
 | 了解自动选线和哪些网站直连 | [自动优选与续期](#自动优选与续期) · [国内外分流](#国内外分流与规则更新) |
-| 选订阅格式或单独管理一台设备 | [客户端和订阅](#客户端和订阅) · [独立设备订阅](#独立设备订阅) |
+| 导入订阅或单独管理一台设备 | [客户端和订阅](#客户端和订阅) · [独立设备订阅](#独立设备订阅) |
 | 核对安装包、使用自己的证书或指定参数 | [安装包与高级用法](#可选的高级用法) · [证书常见问题](#证书常见问题) |
 | 调整网络、评估性能 | [代理出口](#代理出口) · [TCP 拥塞控制](#tcp-拥塞控制) · [查看性能与排查卡顿](#查看性能与排查卡顿) |
 | 找回链接、撤销凭据或检查服务 | [运维与安全](#运维与安全) · [排错](#排错) |
-
-## v2.5.3-beta.1 本地测试
-
-测试版只随本地构建提供，使用同目录的 `install.sh` 和 `OneVPN.sh`。单独执行在线入口仍获取正式版。测试包 SHA-256 如下。
-
-```text
-9a9563f0f56115dca35c4a0cd4c11b12ca5e498b3388e55f578aa066e16635c3  OneVPN.sh
-```
-
-浏览器默认选中去广告。切换仅影响当前页面的导入及复制按钮，地址栏保持不变。Clash 使用 `clash-ads.yaml`，小火箭使用 `shadowrocket-ads.yaml`。小火箭请求去广告主链接也会收到专用配置。标准链接、兼容版及原生文件沿用原规则。手动导入时请选用完整配置并使用规则模式。
-
-过滤使用 [MetaCubeX 广告域名列表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite)，通过 OneVPN 请求 MRS 或 YAML 规则，配置更新间隔为 24 小时。客户端先匹配局域网、常用国内服务和 Steam 例外，再拒绝匹配的广告域名。首次获取失败时 Mihomo 会继续使用普通分流，更新失败则保留已有缓存。仅处理经过客户端的流量，不解密 HTTPS，无法区分同一域名下的广告和正常内容。小火箭实际的规则加载与更新行为仍需真机验证。
 
 ## 安装环境和更新
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.5.2 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.2) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.5.3 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.3) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
-**Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md#v252-验收)。
+**Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
@@ -54,29 +42,37 @@
 
 ## 国内外分流与规则更新
 
-Clash 完整订阅 `clash.yaml` 和兼容订阅 `compat.yaml` 自带以下设置，无需额外的安装步骤。
+Clash 客户端导入主链接后，选择「规则」模式即可启用下列分流和广告过滤。
 
 | 访问目标 | Mihomo 需要解析域名时 | 连接方式 |
 | --- | --- | --- |
 | 常用内网地址及 `localhost`、`.lan`、`.local`、`.home.arpa` | 系统 DNS | 直连 |
+| 微信、支付宝等内置常用国内服务 | 国内加密 DNS | 直连 |
 | Steam 游戏下载、补丁和客户端更新的已知下载域名 | 国内加密 DNS | 直连 |
 | Steam 登录、商店、社区、好友和其他已识别的服务域名 | 通过 OneVPN 使用境外加密 DNS | OneVPN 所选策略 |
+| 命中广告名单且未匹配前面例外的域名 | 沿用原 DNS 策略 | 拒绝连接 |
 | 其余 `.cn` 或 GeoSite 中国域名库命中 | 直连阿里云、腾讯 DNSPod 的加密 DNS | 直连 |
 | 直接访问 IP | 无需 DNS | GeoIP 中国大陆 IPv4、IPv6 直连，其他公网 IP 走 OneVPN |
 | 其余域名 | 通过 OneVPN 使用 Cloudflare、Google 的加密 DNS | 解析结果命中中国大陆 IP 时直连，否则走 OneVPN |
 
-Mihomo 首次使用时通过 `OneVPN` 下载 [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) 的 GeoSite 和 GeoIP 中国规则子集。两份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/) 在客户端分别缓存，每 24 小时检查一次更新，无需下载全球数据库或定期重跑安装脚本。在客户端规则集列表里可以查看 `onevpn-geosite-cn` 和 `onevpn-geoip-cn`。更新失败时保留已有缓存。首次下载未成功时，内置的局域网、Steam 和 `.cn` 规则仍生效，其他公网流量先走 OneVPN。此时请检查节点是否可用，然后刷新规则集。
+### 广告过滤
+
+v2.5.3 的主订阅和独立设备订阅都自带广告过滤。旧版带分流的配置刷新后也会使用广告规则，其中旧版小火箭独立 `.conf` 配置使用 [秋风 Only.Ads 域名表](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) 适配 DOMAIN-SET 格式。仅含节点的订阅及单独导入的原生 WireGuard、OpenVPN 文件不包含分流规则。
+
+客户端先处理局域网、常用国内服务和 Steam 例外，然后按 [MetaCubeX 广告域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 拒绝匹配的连接，最后处理通用国内外分流。过滤只对客户端接管的流量生效。它不解密 HTTPS，也无法区分同一域名下的正常内容和广告。
+
+Mihomo 通过 OneVPN 请求广告域名和中国大陆域名、IP 规则，分别缓存为 `onevpn-ads`、`onevpn-geosite-cn`、`onevpn-geoip-cn` 三份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/)，每 24 小时检查更新。首次下载失败时，已有的内置规则继续生效，尚未下载的名单暂不参与匹配。请检查节点连接并刷新规则集。更新失败会保留旧缓存。
 
 分流仅覆盖交给 Mihomo 处理的流量和 [DNS 查询](https://wiki.metacubex.one/config/dns/)。客户端的 DNS 覆写、浏览器自带安全 DNS 或绕过系统代理的应用会影响结果。节点本身的域名先由国内 DNS 解析，确保代理可以启动。全局模式会跳过分流规则，在 `OneVPN` 中手动选择 `DIRECT` 也会让默认代理流量直连。
 
 ### Steam 下载直连
 
-使用完整或兼容订阅的「规则」模式即可。局域网传输优先直连，随后按 [Mihomo 规则顺序](https://wiki.metacubex.one/config/rules/) 先检查下载，再检查其他 Steam 服务，最后才匹配国内通用规则。连接记录中可以看到这两条[内置规则集](https://wiki.metacubex.one/config/rule-providers/)。
+局域网传输优先直连，随后按 [Mihomo 规则顺序](https://wiki.metacubex.one/config/rules/) 先检查下载，再检查其他 Steam 服务，最后才匹配国内通用规则。连接记录中可以看到这两条[内置规则集](https://wiki.metacubex.one/config/rule-providers/)。
 
 - **`onevpn-steam-download → DIRECT`** 匹配游戏、更新和使用 SteamPipe 的创意工坊文件，例如 `*.steamcontent.com`、`dl.steam.clngaa.com`、`st.dl.eccdnx.com`。直连使用设备本地网络，具体下载节点由 Steam 分配。
 - **`onevpn-steam → OneVPN`** 匹配登录、商店、社区、好友聊天、云存档和页面资源。即使解析到中国大陆公网 IP，`store.steampowered.com`、`steamcommunity.com` 等也会使用所选代理。默认跟随稳定优先。
 
-小火箭完整配置和原生 `shadowrocket.conf` 使用相同的域名清单，展开为逐条域名规则。纯节点订阅不带分流。Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
+小火箭完整配置和旧版独立分流配置使用相同的 Steam 域名清单，展开为逐条域名规则。纯节点订阅不带分流。Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
 
 如果桌面端连接记录里没有 Steam 流量，可启用客户端的 TUN 模式，完全退出并重新打开 Steam。本项目不强制开启 TUN。Mihomo 能识别 Steam 进程时，会把未命中下载和局域网规则的客户端连接交给 OneVPN。新 CDN、只显示 IP 的连接或混用同一域名的流量可能无法精确区分，例如和社区图片共用域名的旧版工坊文件会走代理。独立游戏进程仍按常规规则分流。
 
@@ -122,7 +118,7 @@ sudo onevpn install --hy2-hop 23000-23007
 sudo onevpn check
 ```
 
-主订阅、Mihomo 大窗口订阅和纯节点 YAML 为 HY2 加入固定端口和额外端口，每 30 秒切换。[Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。兼容订阅和小火箭继续使用固定端口。切换端口不能解决整个网络都无法使用 UDP 的问题。
+Clash 主订阅中的 HY2 使用固定端口和额外端口，每 30 秒切换。[Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。小火箭继续使用固定端口。切换端口不能解决整个网络都无法使用 UDP 的问题。
 
 OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核心进程无需网络管理权限。启用后随核心启动恢复规则，入站过滤在转发后仍需允许基本端口。遇到同名或外部修改的表会停止。执行 `sudo onevpn install --no-hy2-hop` 关闭，刷新订阅后撤销额外的云安全组放行。
 
@@ -136,19 +132,13 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ## 客户端和订阅
 
-运行 `sudo onevpn url` 可以查看本次安装生成的链接。通常只需要复制主链接。
+安装完成后，终端和网页只提供一条以 `clash.yaml` 结尾的主链接。运行 `sudo onevpn url` 可再次查看。使用独立设备时，执行 `sudo onevpn device url 设备名` 查看该设备自己的主链接。
 
-| 链接结尾 | 用途 |
-| --- | --- |
-| `clash.yaml` | 主链接。Clash 系客户端得到完整配置，小火箭请求得到适配版 YAML，Windows、安卓、Linux 浏览器和 iPhone Safari 打开时显示下载与导入页面 |
-| `compat.yaml` | 兼容配置，推荐模式 5 个节点，精简模式 3 个，完整模式 8 个。排除 AnyTLS、Snell v6、WireGuard 和 OpenVPN。所选协议均被排除时不生成此链接 |
-| `mihomo-bdp.yaml` | 适用于高带宽、高延迟线路的可选配置，详见[性能说明](../PERFORMANCE.md) |
-| `proxies.yaml` | 仅节点，供已有配置的 `proxy-providers` 使用 |
-| `shadowrocket.yaml` | 小火箭专用完整配置，含节点、自动优选、DNS 和规则。支持在「配置 → ＋」粘贴导入 |
-| `shadowrocket.txt` | 旧版纯节点订阅，精简模式 3 个节点，完整模式 8 个节点。要使用 Snell v6，请导入 `shadowrocket.yaml` |
-| `shadowrocket.conf` | 旧版单独的分流配置，与旧版纯节点订阅配合使用 |
+- Windows、安卓、Linux 浏览器或 iPhone Safari 打开链接时，看到下载和导入页面。
+- Clash Verge Rev、FlClash 和 Clash Meta 使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。
+- 服务器通过客户端标识（User-Agent）识别 Shadowrocket，提供适配小火箭的完整配置。网页上的小火箭按钮直接请求专用配置，用户无需另找地址。
 
-**Clash 系客户端**使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。兼容版仍需要支持 MRS 和内置规则集的内核。
+从旧版或测试版升级后，已添加的订阅地址可以继续刷新。请在各台设备上更新配置，确认选中了刚更新的 OneVPN。若只添加过节点，按下方说明重新导入完整配置。
 
 ### 浏览器导入
 
@@ -156,7 +146,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / RHEL）或 AppImage，下载前请核对 x64 或 ARM64。如果系统没有注册导入协议，复制主链接手动添加订阅。Linux 选择器和测速需要 JavaScript。
 
-**下载连接。** 自 v2.5.2 起，网页、订阅、测速及安装包下载使用 HTTP/2，兼容 HTTP/1.1。Caddy 不再启用 HTTP/3，无需单独为网页放行 UDP。升级会清理归属明确且不再使用的网页 UFW 规则。请勿关闭代理节点或跳跃范围仍在使用的 UDP 端口。旧参数 `--no-http3` 仍可使用。
+**下载连接。** 网页、订阅、测速及安装包下载使用 HTTP/2，兼容 HTTP/1.1。Caddy 不再启用 HTTP/3，无需单独为网页放行 UDP。升级会清理归属明确且不再使用的网页 UFW 规则。请勿关闭代理节点或跳跃范围仍在使用的 UDP 端口。旧参数 `--no-http3` 仍可使用。
 
 页脚显示浏览器报告的本次页面连接协议。展开「其他设备与客户端」点击「下载测速」，可单独查看测速请求的协议和含首包等待的平均速度。每次从 VPS 下载 2 MiB，不经过 GitHub，不测速代理节点。安装包请求可能使用另一条连接。
 
@@ -166,15 +156,15 @@ Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / R
 
 在安卓浏览器中打开主链接，在 FlClash 卡片点「一键导入」，或展开「其他设备与客户端」选择「导入 Clash Meta」。多个应用注册相同协议时，请在系统弹窗中选择目标应用。浏览器拦截唤起时可手动粘贴原链接。
 
-在 iPhone Safari 打开主链接，在 Shadowrocket 卡片点「一键导入」，确认下载并选用配置。无法唤起时，展开「其他设备与客户端」，长按「小火箭配置地址」复制到「配置 → ＋」。代理类型沿用小火箭自身设置。页面底部的「一键复制链接」复制原主订阅链接。剪贴板权限被拒绝时可手动复制。仅使用带摘要校验的本站复制脚本，不加载第三方资源。订阅链接请保密。
+在 iPhone Safari 打开主链接，在 Shadowrocket 卡片点「一键导入」，确认下载并选用配置。无法唤起时，复制主链接，打开小火箭的「配置 → ＋」，粘贴并选用。代理类型沿用小火箭自身设置。页面底部的「一键复制链接」复制原主订阅链接。剪贴板权限被拒绝时可手动复制。仅使用带摘要校验的本站复制脚本，不加载第三方资源。订阅链接请保密。
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
 小火箭完整配置在精简模式下导出 **4 个节点**，包含 Snell v6。完整模式导出 **11 个节点**，在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
 
-小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，随后将 `.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。组内优先使用支持 UDP 的节点，精简模式 4 个，完整模式 10 个，HTTPS CONNECT 仅支持 TCP。配置使用 [GeoSite 中国域名 YAML](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml)，请求每 24 小时刷新，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，再过滤广告域名。随后，`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。组内优先使用支持 UDP 的节点，精简模式 4 个，完整模式 10 个，HTTPS CONNECT 仅支持 TCP。广告域名和 [GeoSite 中国域名](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml) 都使用 YAML 格式，配置的更新间隔为 24 小时，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
-链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，优先更新内核，或试用兼容订阅。
+链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议，建议使用本项目验证过的 Mihomo v1.19.35 或兼容新版本。旧内核若提示未知类型，请优先更新客户端和内核。
 
 ## 协议和端口
 
@@ -215,11 +205,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.2/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.3/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.2/OneVPN.sh -o OneVPN.sh
-echo '8c646ad638a6253e08658e5ce7f612a5c8ab3b86aaeafec87583982667ae4ff9  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.3/OneVPN.sh -o OneVPN.sh
+echo 'a7629e7c48c33ca8e97b3be3b0877a03e47df169996ac8cd8a0ba5e11ec6dc8f  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only hy2,reality` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -345,7 +335,7 @@ sudo onevpn performance apply --plan
 
 发现 UDP 调整未完成时，先用 `sudo onevpn performance restore --plan` 预览，再用 `sudo onevpn performance restore` 恢复。直接执行 `apply` 会先恢复可确认的未完成调整，再决定是否需要提高上限。文件被修改或归属不明时，请先按[恢复说明](../PERFORMANCE.md#中断恢复)核对。状态查询和预览不会修复或删除文件。
 
-高速、高延迟线路可用 `sudo onevpn url` 获取单独的 `mihomo-bdp.yaml`（需启用 Hysteria 2）。它只放宽 Mihomo 客户端的 Hysteria 2 接收窗口上限。在此前候选版的 30 秒独立下载实验中，500 Mbps / 150 ms 和 1 Gbps / 200 ms 的吞吐提高，负载时延、CPU 和内存开销也升高。独立上传没有重现此前短测的大幅降速。详见[实验汇总](performance-v2.1.1.md)。切回原链接即可恢复。
+已使用旧版大窗口订阅的设备仍可刷新。该配置只放宽 Mihomo 客户端的 Hysteria 2 接收窗口上限。在此前候选版的 30 秒独立下载实验中，500 Mbps / 150 ms 和 1 Gbps / 200 ms 的吞吐提高，负载时延、CPU 和内存开销也升高。独立上传没有重现此前短测的大幅降速。详见[实验汇总](performance-v2.1.1.md)。重新导入主链接即可恢复默认窗口。
 
 安装参数 `--udp-tuning` 可在启动节点前应用上述调整，`--no-udp-tuning` 保留当前值（默认），与 `--no-bbr` 独立。参阅[适用条件、恢复方法与实测数据](../PERFORMANCE.md)。
 
@@ -353,7 +343,7 @@ sudo onevpn performance apply --plan
 
 | 命令 | 用途 |
 | --- | --- |
-| `sudo onevpn url` | 查看订阅链接和原生客户端配置路径 |
+| `sudo onevpn url` | 查看主订阅链接 |
 | `sudo onevpn status` | 查看安装模式、系统默认 TCP 拥塞控制、服务状态、端口和证书到期时间 |
 | `sudo onevpn ports` | 查看运行配置对应的入站端口 |
 | `sudo onevpn check` | 验证服务端配置、各端口进程归属、证书、订阅正文和无效令牌 |

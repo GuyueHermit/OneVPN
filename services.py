@@ -380,9 +380,8 @@ def verify_web(settings, token, documents):
     context = ssl.create_default_context()
     host = settings["host"]
     checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
-    for suffix in (".yaml", "-ads.yaml"):
-        if "shadowrocket" + suffix in documents:
-            checks.append(("clash" + suffix, documents["shadowrocket" + suffix], "Shadowrocket"))
+    if "shadowrocket.yaml" in documents:
+        checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
     checks.append(("", None, "OneVPN"))
     for filename, expected, agent in checks:
         path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"

@@ -153,6 +153,10 @@ LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
 DOMESTIC = "onevpn-domestic"
+AD_RULESET = "onevpn-ads"
+# The legacy .conf importer needs a Surge DOMAIN-SET, not a Mihomo YAML or MRS file.
+LEGACY_ADS = ("https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/"
+              "Filters/AWAvenue-Ads-Rule-Surge-Only.Ads.list")
 # Keep this list small and independent of remote updates. Avoid shared CDN suffixes.
 DOMESTIC_DOMAINS = (
     "qq.com", "weixin.com", "servicewechat.com", "tenpay.com", "xiaolianhb.com",
@@ -473,7 +477,7 @@ def split_dns(inline=True, family="dual"):
             "nameserver-policy": policy, "nameserver": overseas}
 
 
-def priority_rules(inline=False):
+def priority_rules(inline=False, *, legacy=False):
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
@@ -495,6 +499,8 @@ def priority_rules(inline=False):
         # A desktop Steam connection manager may connect by IP. Match only
         # the client itself, after LAN and known downloads, never game ports.
         rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
+    # Keep explicit LAN, service and download exceptions ahead of the ad filter.
+    rules.append(f"DOMAIN-SET,{LEGACY_ADS},REJECT" if legacy else f"RULE-SET,{AD_RULESET},REJECT")
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
@@ -534,22 +540,15 @@ def profile(nodes, family="dual"):
                            "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
     providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
+    providers[AD_RULESET] = ads_provider("mrs")
     cfg.update({"rule-providers": providers, "rules": split_rules()})
     return cfg
 
 
-AD_RULESET = "onevpn-ads"
-
-
-def filtered_profile(cfg, *, mobile=False):
-    """Opt in per URL. Leave the original DNS, groups and explicit exceptions intact."""
-    fmt = "yaml" if mobile else "mrs"
-    provider = {"type": "http", "behavior": "domain", "format": fmt,
-                "url": f"{GEO_BASE}/geosite/category-ads.{fmt}",
-                "path": f"./ruleset/{AD_RULESET}.{fmt}", "interval": 86400, "proxy": "OneVPN"}
-    rules = list(cfg["rules"])
-    rules.insert(rules.index("DOMAIN-SUFFIX,cn,DIRECT"), f"RULE-SET,{AD_RULESET},REJECT")
-    return {**cfg, "rules": rules, "rule-providers": {**cfg["rule-providers"], AD_RULESET: provider}}
+def ads_provider(fmt):
+    return {"type": "http", "behavior": "domain", "format": fmt,
+            "url": f"{GEO_BASE}/geosite/category-ads.{fmt}",
+            "path": f"./ruleset/{AD_RULESET}.{fmt}", "interval": 86400, "proxy": "OneVPN"}
 
 
 def shadowrocket_link(name, node, prefix):
@@ -618,6 +617,7 @@ def shadowrocket_profile(proxies, prefix, family="dual"):
         "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
         "url": f"{GEO_BASE}/geosite/cn.yaml", "path": "./ruleset/onevpn-geosite-cn.yaml",
         "proxy": "OneVPN"}}
+    cfg["rule-providers"][AD_RULESET] = ads_provider("yaml")
     cfg["rules"] = [*priority_rules(), f"RULE-SET,{CN_SITE},DIRECT", "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
     return cfg
 
@@ -629,8 +629,7 @@ def shadowrocket_docs(proxies, family="dual"):
     cfg = shadowrocket_profile(proxies, prefix, family)
     if cfg is None:
         return {}
-    docs = {"shadowrocket.yaml": yaml_text(cfg),
-            "shadowrocket-ads.yaml": yaml_text(filtered_profile(cfg, mobile=True))}
+    docs = {"shadowrocket.yaml": yaml_text(cfg)}
     # Preserve the two explicit legacy endpoints for existing subscriptions.
     links = [uri for name, node in proxies.items() if (uri := shadowrocket_link(name, node, prefix))]
     if links:
@@ -643,7 +642,7 @@ def shadowrocket_docs(proxies, family="dual"):
         "", "[Proxy Group]",
         f"OneVPN = url-test,policy-regex-filter=^{prefix},interval=60,timeout=4,tolerance=15,"
         "url=https://www.gstatic.com/generate_204",
-        "", "[Rule]", *priority_rules(),
+        "", "[Rule]", *priority_rules(legacy=True),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
     return {**docs, "shadowrocket.conf": "\n".join(config)}
@@ -655,9 +654,7 @@ def subscriptions(proxies, family="dual", hop=None):
         # Fixed-port compatibility and iOS exports must not inherit this option.
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    standard = profile(nodes, family)
-    docs = {"clash.yaml": yaml_text(standard), "clash-ads.yaml": yaml_text(filtered_profile(standard)),
-            "proxies.yaml": yaml_text({"proxies": nodes})}
+    docs = {"clash.yaml": yaml_text(profile(nodes, family)), "proxies.yaml": yaml_text({"proxies": nodes})}
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
         optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
@@ -740,25 +737,6 @@ if (/arch linux|manjaro/i.test(platform)) format.value = 'appimage';
 linux.addEventListener('change', choosePackage);
 choosePackage();
 
-// Keep the static links usable without JS. Update all clients, including the Linux clone.
-const filter = document.querySelector('.filter input');
-const hint = document.querySelector('.filter small');
-const imports = Array.from(document.querySelectorAll('a[data-sub]'), a => [a, a.getAttribute('href')]);
-const selected = url => filter.checked ? url.replace(/[.]yaml$/, '-ads.yaml') : url;
-const copyURL = () => new URL(selected('clash.yaml'), location.href).href;
-function selectSubscription() {
-  for (const [a, href] of imports) a.setAttribute('href', selected(href));
-  hint.textContent = filter.checked ? '过滤部分广告，已有订阅不受影响' : '导入标准订阅，不过滤广告';
-  input.hidden = true;
-  input.value = '';
-  button.textContent = '一键复制链接';
-}
-filter.addEventListener('change', selectSubscription);
-window.addEventListener('pageshow', selectSubscription);
-selectSubscription();
-document.querySelector('.filter p').remove();
-filter.closest('label').hidden = false;
-
 const cards = Array.from(document.querySelectorAll('article'));
 const main = cards.find(card => getComputedStyle(card).order === '-1') || cards[0];
 const status = document.createElement('p');
@@ -815,15 +793,13 @@ speed.onclick = async () => {
 more.hidden = false;
 button.hidden = false;
 button.onclick = async () => {
-  const url = copyURL();
+  const url = new URL('clash.yaml', location.href).href;
   try {
     await navigator.clipboard.writeText(url);
-    if (url !== copyURL()) return;
     input.hidden = true;
     button.textContent = '已复制 ✓';
     setTimeout(() => button.textContent = '一键复制链接', 2200);
   } catch {
-    if (url !== copyURL()) return;
     input.hidden = false;
     input.value = url;
     input.focus();
@@ -852,15 +828,8 @@ b{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.6px}
 b:before{content:"";width:13px;height:13px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
 h1{font-size:28px;line-height:1.3;margin:25px 0 7px}
 header span{color:#c4e2e6;font-size:14px}
-.filter{margin:0 7%;border-bottom:1px solid #e6ecef}
-.filter label:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;
- padding:16px 0;cursor:pointer;font-size:16px;font-weight:600}
-.filter small,.filter p{display:block;color:#58707c;font-size:13px;font-weight:400}
-.filter input{appearance:none;-webkit-appearance:none;flex:none;width:46px;height:26px;margin:0;
- border-radius:20px;cursor:pointer;background:#74858d}
-.filter input:before{content:"";display:block;margin:3px;border-radius:50%;width:20px;height:20px;background:white}
-.filter input:checked{background:#08745f}
-.filter input:checked:before{transform:translateX(20px)}
+header small{margin-left:auto;position:relative;font-size:12px;font-weight:500;letter-spacing:0;
+ color:#c4fff2;background:#10474d;border:1px solid #31716e;border-radius:16px;padding:3px 10px}
 section{display:flex;flex-direction:column;padding:0 7%}
 article{display:grid;grid-template-columns:1fr 1fr;gap:18px 12px;padding:26px 0;border-bottom:1px solid #e6ecef}
 h2{display:flex;gap:12px;align-items:center;margin:0;grid-column:1/-1;font-size:21px;line-height:1.35}
@@ -945,26 +914,23 @@ def import_route(settings, token):
     if count:
         ios = f"""<article class="ios"><h2><span>Shadowrocket<small>iPhone · iPad</small></span></h2>
 <a href="https://apps.apple.com/app/id932747118" rel="noreferrer">App Store ↗</a>
-<a data-sub href="shadowrocket://config/add/{url}">一键导入</a></article>"""
-    manual = f'<a data-sub href="{url}">小火箭配置地址</a>' if count else ""
+<a href="shadowrocket://config/add/{url}">一键导入</a></article>"""
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
 <link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
-<body><main><header><b>OneVPN</b>
+<body><main><header><b>OneVPN<small>广告过滤</small></b>
 <h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · 稳定优先</span></header>
-<div class="filter"><p>当前提供标准订阅。启用 JavaScript 后可选择去广告。</p>
-<label hidden><span>去广告<small></small></span><input type="checkbox" role="switch" checked autocomplete="off"></label></div>
 <section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
 <a download href="windows">↓ 下载客户端</a>
-<a data-sub href="clash://install-config?url={clash}">一键导入</a></article>
+<a href="clash://install-config?url={clash}">一键导入</a></article>
 {ios}
 <article class="android"><h2><span>FlClash<small>Android · ARM64</small></span></h2>
 <a download href="android">↓ 下载 APK</a>
-<a data-sub href="flclash://install-config?url={clash}">一键导入</a></article>
+<a href="flclash://install-config?url={clash}">一键导入</a></article>
 <details hidden><summary>其他设备与客户端</summary></details>
-<nav><a data-sub href="clashmeta://install-config?url={clash}">导入 Clash Meta</a>{manual}</nav>
+<nav><a href="clashmeta://install-config?url={clash}">导入 Clash Meta</a></nav>
 <aside>没有列出你的客户端？<button hidden aria-live="polite">一键复制链接</button>
 <input hidden readonly aria-label="订阅链接"><noscript>请复制地址栏链接</noscript></aside></section>
 <script src="copy.js" integrity="{COPY_HASH}" defer></script>
@@ -1006,20 +972,27 @@ def subscription_bodies(docs):
 
 def web_config(settings, token, cert, key, docs):
     variables, bodies = subscription_bodies(docs)
-    routes = [import_route(settings, token)]
+    page = import_route(settings, token)
+    routes = [page]
+    # Existing beta clients can refresh the same content without duplicate documents.
+    main_paths = page["match"][0]["path"]
     for filename, body in bodies.items():
-        match = [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/{filename}"]}]
+        paths = [f"/s/{token}/{filename}"]
+        if filename == "clash.yaml":
+            paths = main_paths
+        elif filename == "shadowrocket.yaml":
+            paths.append(f"/s/{token}/shadowrocket-ads.yaml")
+        match = [{"method": ["GET", "HEAD"], "path": paths}]
         mime = "text/yaml" if filename.endswith(".yaml") else "text/plain"
-        if filename in ("shadowrocket.yaml", "shadowrocket-ads.yaml"):
-            alias = filename.replace("shadowrocket", "clash")
-            match.append({"method": ["GET", "HEAD"], "path": [f"/s/{token}/{alias}"],
+        if filename == "shadowrocket.yaml":
+            match.append({"method": ["GET", "HEAD"], "path": main_paths,
                           "header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}})
         route = {
             "match": match,
             "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
                 "Content-Type": [mime + "; charset=utf-8"], "Content-Disposition": ["attachment; filename=" + filename]}}],
             "terminal": True}
-        if filename in ("shadowrocket.yaml", "shadowrocket-ads.yaml"):
+        if filename == "shadowrocket.yaml":
             routes.insert(0, route)
         else:
             routes.append(route)
@@ -1567,9 +1540,8 @@ def verify_web(settings, token, documents):
     context = ssl.create_default_context()
     host = settings["host"]
     checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
-    for suffix in (".yaml", "-ads.yaml"):
-        if "shadowrocket" + suffix in documents:
-            checks.append(("clash" + suffix, documents["shadowrocket" + suffix], "Shadowrocket"))
+    if "shadowrocket.yaml" in documents:
+        checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
     checks.append(("", None, "OneVPN"))
     for filename, expected, agent in checks:
         path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"
@@ -3960,7 +3932,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.3-beta.1"
+VERSION = "v2.5.3"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -4334,27 +4306,13 @@ def show_ports(cfg):
     print("请同时检查云安全组与主机防火墙。")
 
 
-def urls(cfg, cred, brief=False):
-    base = p.subscription_base(cfg, cred["token"])
-    if brief:
-        print("\n在 Clash Verge、FlClash 或 Clash Meta 导入或刷新下方订阅，选择「规则」和「稳定优先」。")
-        if (LIVE / "shadowrocket.yaml").is_file():
-            print("小火箭请用 iPhone 的 Safari 打开同一链接，在 Shadowrocket 卡片点「一键导入」并确认使用。")
-        print(base + "clash.yaml")
-        print("\n请勿分享链接。再次查看或获取兼容订阅，请运行 sudo onevpn url")
-        return
-    print("\n订阅链接包含全部连接凭据，请勿分享。")
-    for name, label in (("clash.yaml", "主链接，Windows、安卓浏览器或 iPhone Safari 打开可导入，也可直接粘贴到 Clash"),
-                        ("shadowrocket.yaml", "小火箭完整配置（配置 → ＋，一次导入节点、分流与自动优选）"),
-                        ("clash-ads.yaml", "去广告订阅（Clash / FlClash）"),
-                        ("shadowrocket-ads.yaml", "小火箭去广告完整配置"),
-                        ("compat.yaml", "Clash 兼容订阅"),
-                        ("mihomo-bdp.yaml", "Mihomo 可选订阅（高速长延迟线路，放宽 Hysteria 2 下载窗口上限）"),
-                        ("shadowrocket.txt", "旧版小火箭纯节点链接（保留兼容）"),
-                        ("shadowrocket.conf", "小火箭单独分流配置（保留兼容）"),
-                        ("proxies.yaml", "仅节点，供 proxy-providers 使用")):
-        if (LIVE / name).exists():
-            print(label + "\n" + base + name)
+def urls(cfg, cred):
+    print("\n主链接（含广告过滤） · 请勿分享")
+    print(p.subscription_base(cfg, cred["token"]) + "clash.yaml")
+    print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到 Clash。")
+    if (LIVE / "shadowrocket.yaml").is_file():
+        print("小火箭请用 Safari 打开同一链接，点「一键导入」并选用配置。")
+    print("再次查看请运行 sudo onevpn url")
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
             print("原生客户端配置  " + str(LIVE / name))
@@ -4833,14 +4791,14 @@ def execute_command(args, resources):
         if op == "install":
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
             if cfg.get("hy2_hop"):
-                print("另需放行 UDP %d-%d。固定端口兼容订阅仍可用。" % tuple(cfg["hy2_hop"]))
+                print("另需放行 UDP %d-%d。" % tuple(cfg["hy2_hop"]))
             if retired:
                 print("OneVPN 已不再使用  " + svc.format_ports(retired))
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
             if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
         if op != "renew":
-            urls(cfg, cred, brief=op == "install")
+            urls(cfg, cred)
         if op == "install" and not args.no_bbr:
             kernel.offer(args.bbr, previous is None and interactive)
 
