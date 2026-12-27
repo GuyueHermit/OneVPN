@@ -613,7 +613,7 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
 
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
     nodes = list(proxies.values())
-    if hop:
+    if hop and (policy or {}).get("hy2_client") != "fixed":
         # Fixed-port compatibility and iOS exports must not inherit this option.
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]

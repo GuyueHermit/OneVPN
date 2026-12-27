@@ -93,6 +93,10 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 如果还是连不上，在服务器运行 `sudo onevpn check` 查看哪一项检查失败。如果本机检查正常、客户端所有节点都显示超时，可运行 `sudo onevpn diagnose --connectivity` 检查服务器访问两个测速网址的结果。求助时请遮住链接和密码。
 
+**Hysteria 2 能连上，但用一会儿就断怎么办？**
+
+如果只有这个节点每隔约 30 秒断一次，先核对 UDP 放行范围。也可以在服务器运行 `sudo onevpn subscription --hy2-client fixed`，刷新 Clash 订阅后用同一个节点试一两分钟。该设置对主订阅和独立设备都生效，不删除原来的端口转发。将 `fixed` 换成 `auto` 并再次刷新即可恢复。详见[端口跳跃](docs/advanced.md#hysteria-2-端口跳跃)。
+
 **能自己决定哪些节点参加自动测速吗？**
 
 可以。默认只测推荐的 5 种协议中已启用的节点，其他节点仍可手选。执行 `sudo onevpn subscription --health-check off` 可改为仅手选，恢复时将 `off` 换成 `default`。修改后刷新订阅即可，代理核心无需重启。详见[自动测速设置](docs/advanced.md#自动测速设置)。
@@ -105,8 +109,8 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。程序和运行配置一致时，安装器会尽量保留现有连接。涉及证书、端口或节点变化时，连接可能短暂中断。
 
-**从 v2.5.4 升级到 v2.5.5**，保留原设置和端口时可继续使用原链接。若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
+**从 v2.5.4 或 v2.5.5 升级到 v2.5.6**，保留原设置和端口时可继续使用原链接。若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
 
 小火箭用户请更新「配置」里的 OneVPN，或用 Safari 打开原链接重新导入。如果提示订阅地址已变更，请改用新链接。
 
-[进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [正式版 v2.5.5](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.5)
+[进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [正式版 v2.5.6](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6)

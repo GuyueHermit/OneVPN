@@ -59,11 +59,13 @@ class Echo(http.server.BaseHTTPRequestHandler):
 def check_policy(conn, original):
     """Keep sending on one TCP connection while Caddy changes underneath it."""
     cfg, cred = original
-    assert not set(cfg).intersection({"health_check", "ads", "probe", "allow_domains"})
+    assert not set(cfg).intersection({"health_check", "ads", "probe", "allow_domains", "hy2_client"})
     pid = lambda service: run("systemctl", "show", "-p", "MainPID", "--value", service).strip()
     core, sock = pid(svc.CORE), conn.sock
     before = (svc.LIVE / "server.json").read_bytes()
     docs = {t: fetch(t, "clash.yaml") for t in (cred["token"], peer("phone"))}
+    hop = (svc.LIVE / "hop.json").read_bytes()
+    redirect = run("nft", "-nn", "list", "table", "inet", app.exposure.NFT)
 
     def still_connected():
         conn.request("GET", "/")
@@ -73,6 +75,22 @@ def check_policy(conn, original):
         assert (svc.LIVE / "server.json").read_bytes() == before
 
     try:
+        cli("subscription", "--hy2-client", "fixed")
+        still_connected()
+        assert (svc.LIVE / "hop.json").read_bytes() == hop
+        assert run("nft", "-nn", "list", "table", "inet", app.exposure.NFT) == redirect
+        for token, before_doc in docs.items():
+            expected = yaml.safe_load(before_doc)
+            hy = next(x for x in expected["proxies"] if x["type"] == "hysteria2")
+            assert hy.pop("hop-interval") == 30
+            assert hy.pop("ports")
+            assert yaml.safe_load(fetch(token, "clash.yaml")) == expected
+        web = pid(svc.WEB)
+        cli("subscription", "--hy2-client", "fixed")
+        assert pid(svc.WEB) == web
+        cli("subscription", "--hy2-client", "auto")
+        assert all(fetch(token, "clash.yaml") == body for token, body in docs.items())
+        still_connected()
         cli("install", "--health-check", "off")
         still_connected()
         for token in docs:
@@ -87,7 +105,8 @@ def check_policy(conn, original):
             assert "onevpn-ads" not in data["rule-providers"]
             assert data["proxy-groups"][1]["url"] == app.p.CHECK_URLS["cloudflare"]
     finally:
-        cli("subscription", "--ads", "on", "--probe", "google", "--health-check", "default")
+        cli("subscription", "--ads", "on", "--probe", "google", "--health-check", "default",
+            "--hy2-client", "auto")
     still_connected()
     assert app.read_state() == original
     assert all(fetch(token, "clash.yaml") == body for token, body in docs.items())

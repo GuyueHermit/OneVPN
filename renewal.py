@@ -68,6 +68,8 @@ def service_result(unit):
         info = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
         if proc.returncode or info.get("LoadState") != "loaded":
             return "unknown"
+        if info.get("Result") == "start-limit-hit":
+            return "limited"
         if info.get("SubState", "").startswith("auto-restart"):
             return "retrying"
         if info.get("ActiveState") in ("activating", "active"):
@@ -93,7 +95,7 @@ def report(data, cfg, expires, unit):
     print(f"HTTPS 证书到期  {expires}  ·  {remaining}")
     result = service_result(unit)
     labels = {"unknown": "无法确认", "unseen": "暂无本次启动记录", "running": "正在执行",
-              "retrying": "失败，等待重试", "failed": "失败", "ok": "成功"}
+              "retrying": "失败，等待重试", "failed": "失败", "limited": "启动次数达到上限", "ok": "成功"}
     print("定时续期服务  " + labels[result])
     try:
         record = read(data, cfg)
@@ -111,9 +113,13 @@ def report(data, cfg, expires, unit):
     if external:
         print("自备证书由外部工具续签，OneVPN 定时检查并加载文件。")
     interrupted = state == "running" and time.time() - record["last"] > 600
-    failed = failures or result in ("retrying", "failed", "unknown") or interrupted
+    failed = failures or result in ("retrying", "failed", "unknown", "limited") or interrupted
     if failed or left <= 0:
         level = "严重" if hours <= URGENT_HOURS else "预警" if hours <= WARN_HOURS else "注意"
+        if result == "limited":
+            return (f"证书续期异常（{level}）。systemd 已限制启动频率，本次未执行检查。"
+                    f"请先查看 journalctl -u {unit}。排除故障后可等待下次定时检查。"
+                    f"若需立即检查，依次执行 sudo systemctl reset-failed {unit} 和 sudo systemctl start {unit}。")
         advice = "检查外部续签工具及自备证书路径" if external else (
             "检查签发机构及 TCP " + ("443" if cfg.get("challenge") == "tls" else "80") + " 验证端口")
         return (f"证书续期异常（{level}），请{advice}。查看 journalctl -u {unit}，"

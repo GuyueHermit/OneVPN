@@ -32,12 +32,12 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.5"
+VERSION = "v2.5.6"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
-POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe")
+POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client")
 
 
 def parser():
@@ -60,6 +60,8 @@ def parser():
         target.add_argument("--health-check", metavar="default|off|all|列表",
                             help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 hy2,tuic 等")
         target.add_argument("--probe", choices=p.CHECK_URLS, help="自动组检测网址，默认 google")
+        target.add_argument("--hy2-client", choices=("auto", "fixed"),
+                            help="Clash 的 HY2 端口。auto 跟随服务端跳跃设置，fixed 只用主端口。保留服务端规则")
         target.add_argument("--ads", choices=("on", "off"), help="订阅广告过滤，默认开启")
         target.add_argument("--allow-domain", action="append", default=[], metavar="域名",
                             help="添加广告过滤例外，包括子域名，匹配后交给 OneVPN 组。可重复指定")
@@ -388,6 +390,12 @@ def set_policy(args, cfg):
         cfg.pop("probe", None)
     elif args.probe:
         cfg["probe"] = args.probe
+    if args.hy2_client == "auto":
+        cfg.pop("hy2_client", None)
+    elif args.hy2_client == "fixed":
+        if "hy2" not in cfg["nodes"]:
+            raise ValueError("请先启用 hy2，再设置订阅的 HY2 端口。")
+        cfg["hy2_client"] = "fixed"
     if args.ads == "on":
         cfg.pop("ads", None)
     elif args.ads == "off":
@@ -452,7 +460,20 @@ def check_params(args, old):
     return cfg
 
 
+def show_hy2_client(cfg):
+    if "hy2" not in cfg["nodes"]:
+        return
+    if cfg.get("hy2_client") == "fixed":
+        note = "，服务端保留原跳跃范围，已导入的旧配置仍可使用" if cfg.get("hy2_hop") else ""
+        print("Clash HY2  固定主端口（fixed）" + note)
+    elif cfg.get("hy2_hop"):
+        print("Clash HY2  主端口和跳跃范围（auto）")
+    else:
+        print("Clash HY2  跟随服务端（auto），当前仅使用主端口")
+
+
 def show_checks(cfg):
+    show_hy2_client(cfg)
     keys = p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default"))
     if keys:
         print("订阅自动检查  " + "、".join(p.NODES[k][2] for k in keys))
@@ -530,7 +551,7 @@ def subscription(args, previous, cred):
     if not svc.running_matches(CORE, LIVE, BIN):
         raise RuntimeError("无法确认运行中的核心程序、服务定义或配置与本版一致，请先执行完整升级。")
     if args.plan:
-        print("将只重启订阅服务，保留代理核心、密钥、端口和系统参数。")
+        print("需要加载新配置时只重启订阅服务，保留代理核心、密钥、端口和系统参数。")
         return
     if not svc.active(CORE) or not svc.active(TIMER):
         raise RuntimeError("代理核心或证书定时器未运行，请先执行 sudo onevpn check。")
@@ -696,7 +717,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             deployment.verify_chain(cfg["host"], leaf)
         svc.validate(candidate, binaries)
         reuse_core = install and not udp and svc.running_matches(CORE, candidate, binaries)
-        reuse_web = install and svc.running_matches(WEB, candidate, binaries) and svc.active(svc.DOWNLOAD_SOCKET)
+        reuse_web = ((install or web_only) and svc.running_matches(WEB, candidate, binaries)
+                     and svc.active(svc.DOWNLOAD_SOCKET))
         if install:
             print("候选程序及配置校验通过，正在准备更新…", flush=True)
         log = deployment.prepare(candidate, install_files(binaries) if install else [], udp, web_only=web_only)
@@ -881,6 +903,9 @@ def inspect_performance(args):
                 local = False
             active = bool(p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default")))
             ok = performance.connectivity(cfg.get("egress", "dual"), p.check_url(cfg) if active else None)
+            if cfg.get("hy2_hop") and cfg.get("hy2_client") != "fixed":
+                print("出口检测不经过客户端的 HY2 跳跃。若长连接周期性中断，可执行 "
+                      "sudo onevpn subscription --hy2-client fixed 并刷新订阅，改用 auto 可恢复。")
             if not local or not ok:
                 raise RuntimeError("部分检查未通过，请按上面的分项结果排查。")
     elif args.operation == "status":
@@ -1060,6 +1085,7 @@ def execute_command(args, resources):
         print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
         kernel.status()
         print(svc.port_summary(cfg))
+        show_hy2_client(cfg)
         units = {unit: svc.active(unit) for unit in (CORE, WEB, TIMER, svc.DOWNLOAD_SOCKET)}
         for unit, active in units.items():
             print(("运行中  " if active else "未运行  ") + unit)

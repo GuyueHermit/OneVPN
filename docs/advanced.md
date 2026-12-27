@@ -17,7 +17,7 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.5.5 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.5) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.5.6 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
@@ -134,7 +134,18 @@ sudo onevpn install --hy2-hop 23000-23007
 sudo onevpn check
 ```
 
-Clash 主订阅中的 HY2 使用固定端口和额外端口，每 30 秒切换。[Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。小火箭继续使用固定端口。切换端口不能解决整个网络都无法使用 UDP 的问题。
+**Clash 订阅默认跟随服务端设置（`auto`）。** 启用跳跃时，Mihomo 在主端口和额外端口中每 30 秒选择一次，详见 [Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。如果没有跳跃范围，就只使用主端口。小火箭和兼容订阅始终使用主端口。
+
+**短请求成功，长连接却周期性中断时**，先检查云安全组和本机防火墙。可以只改订阅来对比两种方式，保持代理进程、主端口、原跳跃范围和认证信息不变。用下面的命令预览并切换，刷新订阅后手选 Hysteria 2，用同一网络和应用连续使用至少一分钟。
+
+```bash
+sudo onevpn subscription --plan --hy2-client fixed
+sudo onevpn subscription --hy2-client fixed
+```
+
+`fixed` 会从主链接和所有独立设备的 Clash、节点列表及大带宽配置中去掉跳跃参数。已有配置可继续使用原转发规则。运行 `sudo onevpn subscription --hy2-client auto` 并刷新订阅即可恢复。使用 `sudo onevpn subscription` 查看当前选择。这个偏好会随升级保留，单独调整服务端范围不会重置它。
+
+如果固定端口同样失败，请尝试 REALITY 等 TCP 节点。`onevpn check` 可以核验本机转发规则，`onevpn diagnose --connectivity` 可以核对服务器出口。两者都无法替代从实际客户端到服务器的 UDP 测试。
 
 OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核心进程无需网络管理权限。启用后随核心启动恢复规则，入站过滤在转发后仍需允许基本端口。遇到同名或外部修改的表会停止。执行 `sudo onevpn install --no-hy2-hop` 可关闭跳跃。
 
@@ -251,11 +262,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.5/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.6/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.5/OneVPN.sh -o OneVPN.sh
-echo '031c74ca4de04a9c9c60edcfd4120ba85bcdc48555903081ead290cf74d2cb91  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.6/OneVPN.sh -o OneVPN.sh
+echo 'c9339390e8e2678d4b5cbb1d17ee72f26de0832b4bb612cc5f3e72bd2b91729b  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -419,6 +430,8 @@ sudo journalctl -u onevpn-renew.service -n 60 --no-pager
 sudo systemctl start onevpn-renew.service   # 排除故障后复查定时任务
 sudo onevpn check
 ```
+
+**提示「启动次数达到上限」怎么办？** 短时间内多次手动启动也会计入 [systemd 的启动频率限制](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#StartLimitIntervalSec=interval)。被拦下的这一次没有运行，最近成功记录仍可能正常。先查看上面的日志，解决原始故障后等待下次定时检查。如果需要立即确认，先运行 `sudo systemctl reset-failed onevpn-renew.service`，再执行上面的启动和自检命令。不要循环重试。
 
 **旧证书已过期，恢复事务未结束怎么办？** 保留 `/var/lib/onevpn/.transaction`。确认验证端口、系统时间或自备证书已修复，运行 `sudo onevpn renew`。旧版命令仍受阻时可重新运行新版安装器。程序先恢复并核对旧配置、身份、文件和端口归属，确认旧证书过期后才尝试更新证书。新证书必须通过当前时间、信任链、主机名、实际 HTTPS 和设备订阅校验。若报告外部文件变更，请核对备份和恢复日志，勿手工删除事务或关闭证书校验。
 
