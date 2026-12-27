@@ -255,13 +255,10 @@ def capacity():
     assert cfg["host"] == "onevpn.test" and cfg["nodes"] == list(app.p.RECOMMENDED)
     pem = app.live_pem()
     assert not cred.get("devices")
-    # Shared subscription sections now let 19 devices fit even with indentation.
-    count = 24
+    count = 32
     cred["devices"] = {f"d{i}": app.p.new_device(i+3) for i in range(count)}
     app.p.credentials(cfg["host"], svc.BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
     files = app.p.render(cfg, cred, pem["certificate"], pem["key"])
-    pretty = len(json.dumps(json.loads(files["web.json"]), indent=2).encode())
-    assert pretty > 1 << 20
     import fcntl
     with (svc.DATA / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -269,26 +266,20 @@ def capacity():
     check()
     sizes = [(svc.LIVE / name).stat().st_size for name in ("web.json", "server.json")]
     assert f"{count} / 32" in run("onevpn", "device", "list")
-    print("PASS", count, "extra devices, old padded size", pretty, "new web and core", sizes, flush=True)
+    print("PASS", count, "extra devices, web and core bytes", sizes, flush=True)
     before = fixture.snapshot()
     pids = run("systemctl", "show", "-p", "MainPID", svc.WEB, svc.CORE)
-    # Grow the fixture until the next add would exceed the byte budget.
-    for i in range(count, 32):
-        cred["devices"][f"d{i}"] = app.p.new_device(i+3)
-        app.p.credentials(cfg["host"], svc.BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
+    assert "32 台" in run("onevpn", "device", "add", "extra", ok=False)
+    # The real slot limit now comes first. Lower only this test process's
+    # budget to exercise the independent byte guard during a device edit.
+    with patch.object(app.p, "CREDENTIAL_LIMIT", sizes[0]), \
+            patch.object(sys, "argv", ["onevpn", "device", "rotate", "d0"]):
         try:
-            app.p.render(cfg, cred, pem["certificate"], pem["key"])
+            app.main()
         except ValueError as exc:
-            assert "web.json" in str(exc)
-            msg = run("onevpn", "device", "add", f"d{i}", ok=False)
-            assert "web.json" in msg and "8 KiB" in msg
-            print("First refused extra device", i+1, flush=True)
-            break
-        cli("device", "add", f"d{i}")
-        before = fixture.snapshot()
-        pids = run("systemctl", "show", "-p", "MainPID", svc.WEB, svc.CORE)
-    else:
-        raise AssertionError("oversize accepted")
+            assert "web.json" in str(exc) and "8 KiB" in str(exc)
+        else:
+            raise AssertionError("oversize accepted")
     assert pids == run("systemctl", "show", "-p", "MainPID", svc.WEB, svc.CORE)
     check(before)
     print("PASS oversize blocked with active service unchanged")

@@ -56,7 +56,45 @@ class Echo(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def transfer():
+def check_policy(conn, original):
+    """Keep sending on one TCP connection while Caddy changes underneath it."""
+    cfg, cred = original
+    assert not set(cfg).intersection({"health_check", "ads", "probe", "allow_domains"})
+    pid = lambda service: run("systemctl", "show", "-p", "MainPID", "--value", service).strip()
+    core, sock = pid(svc.CORE), conn.sock
+    before = (svc.LIVE / "server.json").read_bytes()
+    docs = {t: fetch(t, "clash.yaml") for t in (cred["token"], peer("phone"))}
+
+    def still_connected():
+        conn.request("GET", "/")
+        response = conn.getresponse()
+        assert response.status == 200 and response.read() == b"ok"
+        assert conn.sock is sock and pid(svc.CORE) == core
+        assert (svc.LIVE / "server.json").read_bytes() == before
+
+    try:
+        cli("install", "--health-check", "off")
+        still_connected()
+        for token in docs:
+            assert len(yaml.safe_load(fetch(token, "clash.yaml"))["proxy-groups"]) == 1
+        web = pid(svc.WEB)
+        cli("subscription", "--health-check", "off")
+        assert pid(svc.WEB) == web
+        cli("subscription", "--health-check", "all", "--ads", "off", "--probe", "cloudflare")
+        still_connected()
+        for token in docs:
+            data = yaml.safe_load(fetch(token, "clash.yaml"))
+            assert "onevpn-ads" not in data["rule-providers"]
+            assert data["proxy-groups"][1]["url"] == app.p.CHECK_URLS["cloudflare"]
+    finally:
+        cli("subscription", "--ads", "on", "--probe", "google", "--health-check", "default")
+    still_connected()
+    assert app.read_state() == original
+    assert all(fetch(token, "clash.yaml") == body for token, body in docs.items())
+    print("PASS policy changes, same socket and core, unchanged retry, original main and phone restored", flush=True)
+
+
+def transfer(policy=False):
     """The netns has only one connected route. No public DNS, probes or traffic."""
     check()
     cfg, cred = app.read_state()
@@ -123,6 +161,8 @@ def transfer():
                     assert res.status == 200 and res.read() == b"ok", node["name"]
                     if i == 0:
                         first = conn.sock
+                        if policy and node is nodes[0]:
+                            check_policy(conn, (cfg, cred))
                     assert first and conn.sock is first
                 print("PASS", node["name"], node["type"], "two hop intervals" if hopping else "tunnel", flush=True)
 
@@ -191,4 +231,4 @@ if __name__ == "__main__":
     elif sys.argv[2:] == ["devices"]:
         devices()
     else:
-        transfer()
+        transfer(policy=sys.argv[2:] == ["policy"])

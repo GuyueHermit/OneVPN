@@ -1,10 +1,12 @@
 """Exercise routing, ad filtering and rule updates with Mihomo or Concord.
 For offline tests set MRS_DIR (or SR_GEO
 with --shadowrocket) and ADS_DIR containing category-ads.mrs or category-ads.yaml.
-Only missing snapshot directories trigger public rule downloads.
+--snapshot DIR requires pinned files. --upstream uses current public rule downloads.
 """
+import argparse
 import base64
 import contextlib
+import hashlib
 import http.client
 import http.server
 import json
@@ -19,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -68,6 +71,11 @@ def query_a(port, host, expected):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def handle(self):
+        # The client cancels in-flight requests when an alternate DNS server wins.
+        with contextlib.suppress(ssl.SSLEOFError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            super().handle()
+
     """The test proxy answers CONNECT locally. It can never forward to an external host."""
     def log_message(self, *args):
         pass
@@ -157,6 +165,19 @@ def test_server(root, listen, cert, origin, state):
             proc.wait(timeout=6)
 
 
+def upstream(url):
+    # Real upstream checks must not silently substitute the cached snapshot.
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=45) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (502, 503, 504) or attempt == 2:
+                raise
+            print("Transient upstream error", exc.code, url, flush=True)
+            time.sleep(2 ** attempt)
+
+
 def main(root, stack):
     state = {"queries": set(), "requests": [], "snapshots": {}, "offline": True}
     cert, key = root / "cert.pem", root / "key.pem"
@@ -181,18 +202,19 @@ def main(root, stack):
     origin = listen("DIRECT")
     foreign = {"name": "overseas", "type": "http", "server": "tunnel.example", "port": listen("proxy")}
     mobile = "--shadowrocket" in sys.argv
+    policy = {"ads": "--ads-off" not in sys.argv,
+              "allow_domains": ["doubleclick.net"] if "--exception" in sys.argv else []}
     if mobile:
-        cfg = p.shadowrocket_profile({"https": foreign}, "Test")
+        cfg = p.shadowrocket_profile({"https": foreign}, "Test", policy=policy)
         if os.getenv("SR_GEO"):
             shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
         else:
             source = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
-            with urllib.request.urlopen(source, timeout=45) as response:
-                (root / "Country.mmdb").write_bytes(response.read())
+            (root / "Country.mmdb").write_bytes(upstream(source))
     else:
-        cfg = p.profile([foreign])
-    assert cfg["rules"].count(f"RULE-SET,{p.AD_RULESET},REJECT") == 1
-    assert p.AD_RULESET in cfg["rule-providers"]
+        cfg = p.profile([foreign], policy=policy)
+    assert cfg["rules"].count(f"RULE-SET,{p.AD_RULESET},REJECT") == int(policy["ads"])
+    assert (p.AD_RULESET in cfg["rule-providers"]) == policy["ads"]
     client = shutil.which("curl") if "--process" in sys.argv and not mobile else None
     if "--process" in sys.argv:
         assert client, "Process matching needs curl and a desktop profile"
@@ -228,8 +250,7 @@ def main(root, stack):
         if directory:
             snapshot = (Path(directory) / filename).read_bytes()
         else:
-            with urllib.request.urlopen(spec["url"], timeout=30) as response:
-                snapshot = response.read()
+            snapshot = upstream(spec["url"])
         state["snapshots"][path] = snapshot
         cache[path] = root / spec["path"]
         spec.update(url="https://" + https + path, interval=2)
@@ -256,7 +277,15 @@ def main(root, stack):
 
     def check_ads():
         # Reject must come from this ruleset. A DNS or origin failure alone is not a pass.
-        for host in ("ad.doubleclick.net", "ad.12306.cn"):
+        blocked = ["ad.doubleclick.net", "ad.12306.cn"]
+        if not policy["ads"]:
+            probe("ad.doubleclick.net", "proxy")
+            probe("ad.12306.cn", "DIRECT")
+            blocked = []
+        elif policy["allow_domains"]:
+            probe("ad.doubleclick.net", "proxy")
+            blocked.pop(0)
+        for host in blocked:
             offset = log.stat().st_size
             conn = http.client.HTTPConnection(IP, mixed, timeout=6)
             try:
@@ -273,7 +302,7 @@ def main(root, stack):
         probe("notdoubleclick.net", "proxy")
         probe("doubleclick.net.example", "proxy")
         probe("www.google.com", "proxy")
-        print("Ad rule rejected two domains; explicit exceptions and nearby names OK.", flush=True)
+        print(f"Ad rules rejected {len(blocked)} domains. Explicit exceptions and nearby names OK.", flush=True)
 
     with log.open("wb") as out:
         engine = [os.environ["CONCORD"], "run"] if "--concord" in sys.argv else [M]
@@ -333,7 +362,11 @@ def main(root, stack):
             expected.update((host, "DIRECT") for host in domestic)
             expected.update((host, "DIRECT") for host in DOWNLOADS)
             expected.update((host, "proxy") for host in SERVICES)
-            expected.update({("ad.doubleclick.net", "proxy"), ("ad.12306.cn", "DIRECT")})
+            expected.add(("ad.12306.cn", "DIRECT"))
+            # An explicit domain exception chooses OneVPN before any IP rule
+            # needs to resolve the name. The HTTP tunnel receives the domain.
+            if not policy["allow_domains"]:
+                expected.add(("ad.doubleclick.net", "proxy"))
             assert state["queries"] == expected, state["queries"]
             check_ads()
             print("Steam CDN and client downloads direct; services with a CN IP proxied; DNS paths OK.", flush=True)
@@ -359,6 +392,35 @@ def main(root, stack):
     test_server(root, listen, ca, origin, state)
 
 
+def rule_inputs():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--snapshot", type=Path)
+    source.add_argument("--upstream", action="store_true")
+    custom = parser.add_mutually_exclusive_group()
+    custom.add_argument("--ads-off", action="store_true")
+    custom.add_argument("--exception", action="store_true")
+    for name in ("--shadowrocket", "--concord", "--process"):
+        parser.add_argument(name, action="store_true")
+    args = parser.parse_args()
+    keys = ["MRS_DIR", "SR_GEO", "ADS_DIR"]
+    if args.upstream:
+        for key in keys:
+            os.environ.pop(key, None)
+        print("Rules from upstream", flush=True)
+    elif args.snapshot:
+        root = args.snapshot.resolve()
+        for row in Path(__file__).with_name("rules.sha256").read_text().splitlines():
+            digest, filename = row.split()
+            path = root / filename
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                parser.error(f"Missing or changed snapshot file: {filename}")
+        for key in keys:
+            os.environ[key] = str(root)
+        print("Fixed rule snapshot verified", flush=True)
+
+
 if __name__ == "__main__":
+    rule_inputs()
     with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
         main(Path(folder).resolve(), stack)

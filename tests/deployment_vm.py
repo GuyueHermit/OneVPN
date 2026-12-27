@@ -119,8 +119,8 @@ def inject(case):
             original_publish(dict(log, files=log["files"][:3]))
             raise OSError(errno.ENOSPC, "injected disk")
 
-        def wrong_doc(cfg, token, docs):
-            original_web(cfg, token, {**docs, "clash.yaml": "mismatched subscription"})
+        def wrong_doc(cfg, token, docs, **kwargs):
+            original_web(cfg, token, {**docs, "clash.yaml": "mismatched subscription"}, **kwargs)
 
         def kill(*args, **kwargs):
             assert d.JOURNAL.exists()

@@ -1,6 +1,7 @@
 """Linux service lifecycle, socket ownership and local HTTPS verification."""
 import errno
 import http.client
+import json
 import os
 import random
 import socket
@@ -163,6 +164,34 @@ def ctl(*args, check=True):
 
 def active(unit):
     return ctl("is-active", "--quiet", unit, check=False).returncode == 0
+
+
+def running_matches(unit, candidate, binaries):
+    """Reuse only a running stock unit with the same executable and loaded credential.
+
+    Files under 'current' alone do not tell us what systemd gave the process.
+    Unavailable /proc views and custom units take the normal restart path.
+    """
+    program, document = ("caddy", "web.json") if unit == WEB else ("sing-box", "server.json")
+    try:
+        if not (candidate / document).is_file() or not (LIVE / document).is_file():
+            return False
+        info = subprocess.check_output(["systemctl", "show", unit, "-p",
+                                        "MainPID,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload"],
+                                       text=True, timeout=10)
+        fields = dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
+        pid = fields.get("MainPID", "")
+        if (not pid.isdigit() or pid == "0" or fields.get("ActiveState") != "active" or
+                fields.get("NeedDaemonReload") != "no" or fields.get("DropInPaths", "") or
+                fields.get("FragmentPath") != str(UNITS / unit) or
+                (UNITS / unit).read_text(encoding="utf-8") != service(unit)):
+            return False
+        proc = Path("/proc", pid)
+        loaded = proc / "root/run/credentials" / unit / document
+        return ((proc / "exe").samefile(binaries / program) and
+                loaded.read_bytes() == (candidate / document).read_bytes() == (LIVE / document).read_bytes())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def proc_ports():
@@ -376,7 +405,7 @@ def preflight(settings, previous, fixed=(), credentials=None):
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
 
-def verify_web(settings, token, documents):
+def verify_web(settings, token, documents, *, leaf=None):
     context = ssl.create_default_context()
     host = settings["host"]
     checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
@@ -387,6 +416,8 @@ def verify_web(settings, token, documents):
         path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
             with context.wrap_socket(tcp, server_hostname=host) as conn:
+                if leaf is not None and conn.getpeercert(binary_form=True) != leaf:
+                    raise RuntimeError("当前 HTTPS 服务证书与部署记录不一致。")
                 conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
                               "Connection: close\r\n\r\n").encode())
                 response = http.client.HTTPResponse(conn)
@@ -407,6 +438,13 @@ def health(settings, token, directory=LIVE, seconds=15, retired=()):
             docs[name] = (directory / name).read_text(encoding="utf-8")
     if "clash.yaml" not in docs:
         raise RuntimeError("缺少完整订阅。")
+    leaf = None
+    if (directory / "web.json").is_file():
+        web = json.loads((directory / "web.json").read_text(encoding="utf-8"))
+        chain = web["apps"]["tls"]["certificates"]["load_pem"][0]["certificate"]
+        _, begin, chain = chain.partition("-----BEGIN CERTIFICATE-----")
+        pem, end, _ = chain.partition("-----END CERTIFICATE-----")
+        leaf = ssl.PEM_cert_to_DER_cert(begin + pem + end)
     while True:
         try:
             owners = {unit: service_sockets(unit) for unit in (WEB, CORE)}
@@ -420,7 +458,7 @@ def health(settings, token, directory=LIVE, seconds=15, retired=()):
             stale = [(net, port) for net, port in retired if table.get((net, port), set()) & owned]
             if stale:
                 raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
-            verify_web(settings, token, docs)
+            verify_web(settings, token, docs, leaf=leaf)
             return
         except (OSError, RuntimeError, http.client.HTTPException):
             if time.monotonic() > deadline:

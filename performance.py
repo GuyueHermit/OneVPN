@@ -556,6 +556,24 @@ def probe(target, family, port=None):
     return ms
 
 
+def connectivity(family, url):
+    """Compare the configured 204 endpoint with a second one, only on explicit request."""
+    print(f"VPS 直出（{family}）将各访问一次 Google 和 Cloudflare，未测试客户端到 VPS 的链路。", flush=True)
+    targets = sorted(SPEED_TARGETS[:2], key=lambda item: item[1] != url)
+    primary, other = targets
+    print("当前自动组检测目标  " + primary[0] if url else "当前订阅未开启自动检查组。")
+    first, second = [probe(t, family) is not None for t in targets]
+    if first and second:
+        print("两个目标均可用。若客户端仍全部超时，请核对客户端日志、服务器入站端口及本地网络。")
+    elif not first and not second:
+        print("两个目标均失败，请检查 VPS 出口、DNS 和 TLS。")
+    elif url and not first:
+        print(f"{other[0]} 可用，可用 sudo onevpn subscription --probe {other[0].lower()} 切换检测目标后刷新订阅。")
+    else:
+        print("仅有一个目标可达，请核对失败站点的网络路径。")
+    return first and second
+
+
 def speed(family="dual", port=None):
     from statistics import median
     if port is None:

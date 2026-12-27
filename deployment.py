@@ -7,9 +7,11 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import time
 
 DATA = Path("/var/lib/onevpn")
 LIVE = DATA / "current"
@@ -17,6 +19,8 @@ TX = DATA / ".transaction"
 JOURNAL = TX / "pending.json"
 GUARD = Path("/etc/systemd/system/onevpn-recover.service")
 UNITS = ("onevpn-web.service", "onevpn-core.service", "onevpn-renew.timer")
+EXPIRED = 75
+TLS_REPAIRED = "tls-repaired"
 WATCH = f"""# OneVPN managed file
 [Unit]
 Description=Recover interrupted OneVPN deployment
@@ -74,6 +78,18 @@ def fingerprint(path):
         for block in iter(lambda: f.read(1024*1024), b""):
             h.update(block)
     return [h.hexdigest(), path.stat().st_mode & 0o7777]
+
+
+def snapshot(directory):
+    """Each set contains only regular files. Never follow links during recovery."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise RuntimeError("恢复目录缺失或被替换。")
+    result = {}
+    for path in directory.iterdir():
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("恢复目录包含非普通文件。")
+        result[path.name] = fingerprint(path)
+    return result
 
 
 def switch_to(candidate):
@@ -172,7 +188,7 @@ def challenge(rules):
             clear()
 
 
-def prepare(candidate, files, udp):
+def prepare(candidate, files, udp, *, web_only=False):
     guard_owned()
     early = JOURNAL.exists()
     if early:
@@ -181,6 +197,12 @@ def prepare(candidate, files, udp):
         TX.mkdir(mode=0o700)
     log = dict(old=current(), new=candidate.name, files=[], udp=udp, udp_id=secrets.token_hex(16) if udp else None,
                installed=Path("/opt/onevpn/onevpn.py").is_file())
+    if log["old"]:
+        log["baseline"] = snapshot(DATA / log["old"])
+    if web_only:
+        if not log["old"] or files or udp or fingerprint(candidate / "server.json") != log["baseline"].get("server.json"):
+            raise RuntimeError("代理核心配置已变，不能只更新订阅。")
+        log["web_only"] = True
     scratch = {}
     for target, source, mode in files:
         before = fingerprint(target)
@@ -213,7 +235,9 @@ def prepare(candidate, files, udp):
             if network[1].get("ufw", {}).get(key) != tag or not exposure.owned(lines, key, tag):
                 raise RuntimeError("证书验证规则与部署目标不一致。")
             network[0].get("ufw", {}).pop(key, None)
-    if any(network):
+    if web_only and network[0] != network[1]:
+        raise RuntimeError("防火墙状态变化，不能只更新订阅。")
+    if any(network) and not web_only:
         log["network"] = network
     sync(candidate)
     if early:
@@ -235,21 +259,128 @@ def publish(log):
         ctl("daemon-reload")
 
 
+def restored_check():
+    """Child interpreter. Only an expired TLS chain gets a dedicated exit code."""
+    sys.path.insert(0, "/opt/onevpn")
+    import onevpn
+    import services
+    cfg, cred = onevpn.read_state()
+    services.validate(LIVE)
+    try:
+        services.health(cfg, cred["token"])
+    except ssl.SSLCertVerificationError as exc:
+        if exc.verify_code == 10:  # X509_V_ERR_CERT_HAS_EXPIRED
+            return EXPIRED
+        raise
+    if cred.get("devices"):
+        onevpn.verify_devices(cfg, cred)
+    if hasattr(services, "DOWNLOAD_SOCKET"):
+        ctl("is-active", "--quiet", services.DOWNLOAD_SOCKET)
+    return 0
+
+
+def verify_chain(host, pem, expired=False):
+    """Verify issuer, server purpose and identity offline. Live TLS always checks time."""
+    import ipaddress
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        identity = "-verify_hostname"
+    else:
+        identity = "-verify_ip"
+    with tempfile.TemporaryDirectory(dir=DATA) as folder:
+        path = Path(folder) / "chain.pem"
+        path.write_text(pem, encoding="ascii")
+        args = ["openssl", "verify", "-purpose", "sslserver", identity, host, "-untrusted", str(path)]
+        if expired:
+            # Only classify a *leaf* expiry, never a bad name, issuer, or not-yet-valid leaf.
+            end = subprocess.run(["openssl", "x509", "-in", str(path), "-noout", "-enddate"],
+                                 capture_output=True, check=True, text=True, timeout=10)
+            until = ssl.cert_time_to_seconds(end.stdout.strip().split("=", 1)[1])
+            if until > time.time():
+                raise RuntimeError("旧证书未确认过期，保留恢复记录。")
+            args.extend(["-attime", str(until - 1)])
+        result = subprocess.run([*args, str(path)], capture_output=True, timeout=10)
+        if result.returncode:
+            raise RuntimeError("TLS 证书未通过主机名、有效期或信任链校验，请检查证书完整链和服务器时间。")
+
+
+def stage_certificate(candidate):
+    """Use the *restored* renderer, credentials and issuer. Never reinstall under this lock."""
+    sys.path.insert(0, "/opt/onevpn")
+    import onevpn
+    import profiles
+    import services
+    import certs
+    import exposure
+    cfg, cred = onevpn.read_state()
+    pem = onevpn.live_pem()
+    verify_chain(cfg["host"], pem["certificate"], expired=True)
+    exposure.verify()
+    original = profiles.render(cfg, cred, pem["certificate"], pem["key"])
+    other = {"state.json", "ufw.json", "hop.json"}
+    if any(p.name not in other and p.name not in original for p in LIVE.iterdir()):
+        raise RuntimeError("旧配置目录有未知文件，已停止恢复。")
+    for name, text in original.items():
+        if (LIVE / name).read_bytes() != text.encode("utf-8"):
+            raise RuntimeError("恢复的配置与原身份不符，已停止自动修复。")
+    cert, key = certs.obtain(cfg, services.BIN / "lego", DATA / "acme")
+    verify_chain(cfg["host"], cert)
+    updated = profiles.render(cfg, cred, cert, key)
+    if updated.keys() != original.keys() or any(
+            updated[n] != original[n] for n in original if n not in ("web.json", "server.json")):
+        raise RuntimeError("证书修复会改变订阅，保留恢复记录。")
+    for name in other:
+        if (LIVE / name).exists():
+            updated[name] = (LIVE / name).read_text(encoding="utf-8")
+    for name, text in updated.items():
+        atomic(candidate / name, text)
+    services.validate(candidate)
+    sync(candidate)
+
+
+def helper(*args, timeout):
+    # The guard may run from .transaction, the upgrade from /tmp. Import the old modules
+    # only after restoring them. A stale process must never reuse its own module cache.
+    return subprocess.run(["/usr/bin/python3", "-IB", str(TX / "verify.py"), *args],
+                          timeout=timeout)
+
+
 def old_health():
-    # Import from the restored release in a clean interpreter without reacquiring the lock.
-    code = """import sys
-sys.path.insert(0, '/opt/onevpn')
-import onevpn, services
-cfg, cred = onevpn.read_state()
-services.validate(services.LIVE)
-services.health(cfg, cred['token'])
-"""
-    subprocess.run(["/usr/bin/python3", "-EsB", "-c", code], check=True, timeout=120)
+    result = helper("--restored-check", timeout=150)
+    if result.returncode == EXPIRED:
+        return False
+    result.check_returncode()
     for unit in UNITS:
         ctl("is-active", "--quiet", unit)
+    return True
 
 
-def rollback():
+def repair_certificate(log):
+    old = DATA / log["old"]
+    before = snapshot(old)
+    if before != log.get("baseline", before) or current() != log["old"]:
+        raise RuntimeError("旧配置已被修改，不能自动修复证书。")
+    candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
+    try:
+        helper("--stage-certificate", str(candidate), timeout=330).check_returncode()
+        if snapshot(old) != before or current() != log["old"]:
+            raise RuntimeError("证书修复期间检测到外部修改。")
+        sync(DATA)
+        log.update(baseline=before, repair=candidate.name, repaired_files=snapshot(candidate))
+        atomic(JOURNAL, json.dumps(log))
+    except BaseException:
+        if current() == log["old"] and not (JOURNAL.exists() and
+                json.loads(JOURNAL.read_text()).get("repair") == candidate.name):
+            shutil.rmtree(candidate, ignore_errors=True)
+        raise
+    switch_to(candidate)
+    ctl("restart", *UNITS)
+    if not old_health():
+        raise RuntimeError("替换后的证书仍然过期。")
+
+
+def rollback(repair_tls=False):
     log = json.loads(JOURNAL.read_text())
     if "challenge" in log:
         import exposure
@@ -257,9 +388,19 @@ def rollback():
         close()
         print("已撤销本次证书验证的临时放行。", file=sys.stderr)
         return
-    if current() not in (log["new"], log["old"]):
+    active = current()
+    if active not in (log["new"], log["old"]) and not (log.get("repair") and active == log["repair"]):
         raise RuntimeError("current 在部署期间被外部修改。")
+    if "baseline" in log and snapshot(DATA / log["old"]) != log["baseline"]:
+        raise RuntimeError("旧配置被外部修改，保留恢复记录。")
+    repaired = bool(log.get("repair") and active == log["repair"])
+    if repaired and snapshot(DATA / active) != log["repaired_files"]:
+        raise RuntimeError("证书修复目录已被修改，保留恢复记录。")
     restart = log["old"] and log["installed"]
+    if restart:
+        # Publishing the original files below may even replace this interpreter's
+        # source with an older deployment.py that does not understand helper mode.
+        atomic(TX / "verify.py", Path(__file__).read_text(encoding="utf-8"))
     if not restart and current() == log["new"]:
         ctl("disable", "--now", *UNITS)
     for item in reversed(log["files"]):
@@ -283,28 +424,45 @@ def rollback():
     if log.get("network"):
         import exposure
         exposure.transition(*reversed(log["network"]), restoring=True)
-    switch_to(DATA / log["old"] if log["old"] else None)
+    if not repaired:
+        switch_to(DATA / log["old"] if log["old"] else None)
     ctl("daemon-reload")
     if restart:
-        ctl("reset-failed", *UNITS)
-        ctl("enable", *UNITS)
-        ctl("restart", *UNITS)
-        old_health()
+        units = UNITS[:1] if log.get("web_only") and not repaired else UNITS
+        ctl("reset-failed", *units)
+        if units == UNITS:
+            ctl("enable", *UNITS)
+        ctl("restart", *units)
+        if not old_health():
+            if not repair_tls:
+                raise RuntimeError("回滚目标证书已过期。修复验证端口或更新自备证书后运行 sudo onevpn renew。")
+            if repaired:
+                switch_to(DATA / log["old"])
+            repair_certificate(log)
+            repaired = True
+        if log.get("network"):
+            import exposure
+            exposure.verify()
     close()
     print("已恢复上一套程序及配置，旧版健康检查通过。" if restart else "已撤销本次部署。", file=sys.stderr)
+    return TLS_REPAIRED if repaired else True
 
 
-def recover():
+def recover(repair_tls=False):
     if JOURNAL.exists():
         try:
-            rollback()
+            return rollback(repair_tls=repair_tls) or True
         except Exception as exc:
             raise RuntimeError(f"联合回滚失败，保留 {TX}。请排除故障后运行 systemctl restart {GUARD.name} 并检查日志。{exc}") from exc
-        return True
     return False
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--restored-check"]:
+        sys.exit(restored_check())
+    if len(sys.argv) == 3 and sys.argv[1] == "--stage-certificate":
+        stage_certificate(Path(sys.argv[2]))
+        sys.exit(0)
     import fcntl
     with (DATA / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

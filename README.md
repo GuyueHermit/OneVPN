@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 > **这条链接相当于密码。** 拿到它的人可以使用你的服务器。请勿分享链接或包含它的截图。如果不小心泄露了，请按[更换链接和密码的说明](docs/advanced.md#运维与安全)处理。
 
-**如果链接下方出现「BBRv3」和「使用当前内核」两个选项**，说明代理已经装好了。第一次使用建议输入 `2` 并回车，保留当前系统，无需重启。选项 `1` 是可选的网络优化，需要另装内核并重启，了解[风险和恢复步骤](docs/advanced.md#tcp-拥塞控制)后再决定。
+**如果链接下方出现内核选择菜单**，说明代理已经装好了。直接回车或输入 `2` 即可保留当前内核，无需重启。选项 `1` 需要另装内核并重启，请先了解[风险和恢复步骤](docs/advanced.md#tcp-拥塞控制)。
 
 ## 第三步 在电脑或手机上导入订阅
 
@@ -65,7 +65,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 - 在**安卓**客户端选中刚导入的配置，点击启动。首次连接时按系统提示允许建立 VPN 连接。
 - 打开**小火箭**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。
 
-现在打开一个平时需要代理的网站试试。使用默认规则时，客户端会拦截部分广告。中国大陆网站和局域网通常直连，其他网站通过你的服务器访问。想在第二台设备上使用，从第三步开始就行。
+现在打开一个平时需要代理的网站试试。使用默认规则时，客户端会拦截部分广告。中国大陆网站和局域网通常直连，其他网站通过你的服务器访问。
+
+**想在第二台设备上使用？** 建议先在服务器运行 `sudo onevpn device add phone`，用新链接从第三步开始。以后手机丢失，可单独运行 `sudo onevpn device remove phone` 撤销访问。添加和移除设备会短暂重启代理。如果这台设备用过主链接，它可能仍有主凭据，详见[独立设备订阅](docs/advanced.md#独立设备订阅)。
 
 ## 常见问题
 
@@ -89,18 +91,22 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 添加规则时，逗号隔开的数字表示单独的端口，短横线连接的数字表示连续范围。例如 `TCP 443,18000` 只需要两个端口，`UDP 23000-23007` 则包含 8 个端口。**请按自己服务器的清单填写**，保留原来的远程登录规则。
 
-如果还是连不上，在服务器运行 `sudo onevpn check` 查看哪一项检查失败。求助时请遮住链接和密码。
+如果还是连不上，在服务器运行 `sudo onevpn check` 查看哪一项检查失败。如果本机检查正常、客户端所有节点都显示超时，可运行 `sudo onevpn diagnose --connectivity` 检查服务器访问两个测速网址的结果。求助时请遮住链接和密码。
 
 **能自己决定哪些节点参加自动测速吗？**
 
-可以。默认只测推荐的 5 种协议中已启用的节点，其他节点仍可手选。要指定节点或关闭自动测速组，见[自动测速设置](docs/advanced.md#自动测速设置)。
+可以。默认只测推荐的 5 种协议中已启用的节点，其他节点仍可手选。执行 `sudo onevpn subscription --health-check off` 可改为仅手选，恢复时将 `off` 换成 `default`。修改后刷新订阅即可，代理核心无需重启。详见[自动测速设置](docs/advanced.md#自动测速设置)。
+
+**网站被广告过滤误拦了怎么办？**
+
+可用 `sudo onevpn subscription --allow-domain example.com` 把指定域名和子域名交给 OneVPN 组，请换成实际被拦的域名。也可用 `sudo onevpn subscription --ads off` 关闭过滤。修改后在客户端刷新订阅。详见[广告过滤](docs/advanced.md#广告过滤)。
 
 ## 升级现有服务器
 
-在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。升级期间连接会短暂中断。
+在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。程序和运行配置一致时，安装器会尽量保留现有连接。涉及证书、端口或节点变化时，连接可能短暂中断。
 
-**用公网 IP 安装并启用了 REALITY 的用户，升级到 v2.5.4 后请在每台设备上刷新原订阅。** 新版 REALITY 握手不再发送固定的占位域名。单独导入过 REALITY 节点的设备需要重新导入该节点。用域名安装的 REALITY 握手方式不变。
+**从 v2.5.4 升级到 v2.5.5**，保留原设置和端口时可继续使用原链接。若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
 
 小火箭用户请更新「配置」里的 OneVPN，或用 Safari 打开原链接重新导入。如果提示订阅地址已变更，请改用新链接。
 
-[进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [正式版 v2.5.4](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.4)
+[进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [正式版 v2.5.5](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.5)

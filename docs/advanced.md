@@ -17,15 +17,17 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.5.4 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.4) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.5.5 Release](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.5) 下载单文件安装程序。下载失败时会尝试仓库中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
-**默认推荐 BBRv3。** 安装通过自检并显示订阅后，优先使用系统已有的 BBRv3。需要另装内核时，仅在通过预检的交互新装中显示选择菜单。回车查看推荐项，输入 `2` 使用当前内核的 BBR（通常为 BBRv1）。换核、立即重启各需单独确认。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
+**默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。应用配置会短暂重启代理和订阅服务。只有打算改用新版推荐的 5 个节点时，才选 `2` 或执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 5 个节点时，才选 `2` 或执行 `sudo onevpn install --mode recommended`。
 
-**纯 IP 安装的 REALITY 需要更新客户端配置。** 从 v2.5.4 起，客户端配置使用服务器 IP，握手时省略域名（SNI），服务端按无域名握手匹配。升级后请在每台设备上刷新原订阅，包括独立设备订阅。单独导入过 REALITY 节点的设备需要重新导入该节点。域名安装的握手方式不变。若订阅端口改变，请使用新地址。
+安装器分别核对代理和 HTTPS 进程的可执行文件、systemd 服务定义及进程实际加载的配置。一致时可保留该进程，无法确认时按正常流程重启。证书、端口或身份变更可能短暂中断连接。旧测试版的独立实验订阅和专用身份会停用，升级前可用 `sudo bash OneVPN.sh --plan` 核对将停用的 TCP 和 UDP 端口。本版保留 12 个常规协议。
+
+**纯 IP 的 REALITY 握手。** 从 v2.5.4 起，客户端配置使用服务器 IP，握手时省略域名（SNI），服务端按无域名握手匹配。从更早版本升级、看到握手名称变更提示时，请刷新每台设备的订阅，单独导入过 REALITY 节点的设备需要重新导入该节点。域名安装的握手方式不变。若订阅端口改变，请使用新地址。
 
 ## 安装模式
 
@@ -58,6 +60,18 @@ Clash 客户端导入主链接后，选择「规则」模式即可启用下列�
 | 其余域名 | 通过 OneVPN 使用 Cloudflare、Google 的加密 DNS | 解析结果命中中国大陆 IP 时直连，否则走 OneVPN |
 
 ### 广告过滤
+
+`sudo onevpn subscription` 显示当前策略。下列命令按需选用，主订阅和所有独立设备同步生效，客户端需刷新订阅。加上 `--plan` 可先预览。
+
+```bash
+sudo onevpn subscription --allow-domain example.com     # 添加例外，含子域名
+sudo onevpn subscription --remove-domain example.com    # 仅移除这项
+sudo onevpn subscription --clear-allowlist              # 清空全部例外
+sudo onevpn subscription --ads off                      # 暂停过滤，保留例外列表
+sudo onevpn subscription --ads on                       # 恢复过滤
+```
+
+例外支持最多 64 个纯域名，可重复指定 `--allow-domain`。请只填写需要放行的具体域名。已有局域网、内置国内服务和 Steam 规则优先，其余命中例外列表的连接交给 OneVPN 组，包括可能原本走国内直连的域名。关闭过滤后同时移除订阅中的广告规则源、拦截规则和例外规则。客户端本地覆写或其他插件仍可能过滤流量。
 
 从 v2.5.3 起，主订阅和独立设备订阅都自带广告过滤。旧版带分流的配置刷新后也会使用广告规则，其中旧版小火箭独立 `.conf` 配置使用 [秋风 Only.Ads 域名表](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) 适配 DOMAIN-SET 格式。仅含节点的订阅及单独导入的原生 WireGuard、OpenVPN 文件不包含分流规则。
 
@@ -122,7 +136,9 @@ sudo onevpn check
 
 Clash 主订阅中的 HY2 使用固定端口和额外端口，每 30 秒切换。[Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。小火箭继续使用固定端口。切换端口不能解决整个网络都无法使用 UDP 的问题。
 
-OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核心进程无需网络管理权限。启用后随核心启动恢复规则，入站过滤在转发后仍需允许基本端口。遇到同名或外部修改的表会停止。执行 `sudo onevpn install --no-hy2-hop` 关闭，刷新订阅后撤销额外的云安全组放行。
+OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核心进程无需网络管理权限。启用后随核心启动恢复规则，入站过滤在转发后仍需允许基本端口。遇到同名或外部修改的表会停止。执行 `sudo onevpn install --no-hy2-hop` 可关闭跳跃。
+
+预览和安装完成时都会单列云安全组 UDP 变化。例如从 `23000-23007` 改为 `23004-23011`，新增 `23008-23011`，保留 `23004-23007`，可核对撤销 `23000-23003`。仍被其他 OneVPN UDP 监听复用的端口也会列为保留。请先刷新客户端，再确认其他服务无需使用旧端口，最后手动调整云安全组。
 
 ## 自动优选与续期
 
@@ -149,11 +165,13 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 已安装的服务器可先预览，再应用。下面的例子保留现有节点，只让 HY2 和 TUIC 参与自动测速，前提是两个节点均已启用。
 
 ```bash
-sudo onevpn install --plan --health-check hy2,tuic
-sudo onevpn install --health-check hy2,tuic
+sudo onevpn subscription --plan --health-check hy2,tuic
+sudo onevpn subscription --health-check hy2,tuic
 ```
 
-修改后请在各台设备上刷新订阅。需要恢复默认范围时，执行 `sudo onevpn install --health-check default` 并再次刷新。
+修改后请在各台设备上刷新订阅。需要恢复默认范围时，执行 `sudo onevpn subscription --health-check default` 并再次刷新。单独修改订阅策略只更新 HTTPS 订阅服务，保留核心进程，不执行签发、系统调优或程序更新。重复提交相同设置不会重启服务。同版 `sudo onevpn install --health-check off` 也走这条路径。附带安装模式、端口等其他安装参数或升级软件版本时仍执行完整安装流程。
+
+如果全部节点同时超时，可运行 `sudo onevpn diagnose --connectivity`。它执行本机检查并从 VPS 分别请求 Google 和 Cloudflare 的 204 检测网址一次，不做大文件下载。默认检测网址为 `https://www.gstatic.com/generate_204`。如果只有这个网址失败，可运行 `sudo onevpn subscription --probe cloudflare` 改用 `https://cp.cloudflare.com/generate_204`，恢复时使用 `--probe google`。刷新订阅后客户端只用所选的一个目标。VPS 直出结果无法判断手机、电脑到 VPS 的链路是否通畅。
 
 YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用期间检测间隔为 60 秒，超时 4 秒。Mihomo 加载配置时仍可能先检测一次。选择 `off` 只会关闭 OneVPN 配置里的自动测速组，客户端自己的测速、订阅更新和规则下载仍可能产生流量。
 
@@ -227,16 +245,17 @@ sudo onevpn device url phone
 
 - 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、HY2、Trojan、AnyTLS 和 TUIC。可选的 VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。
 - 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受[单服务凭据容量](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)限制。`sudo onevpn device list` 显示设备数、订阅与服务配置大小、可用余量。两项服务分别按最终写入的 UTF-8 字节数校验，计入凭据名称并各预留 8 KiB。超出预算时保留当前运行配置。
+- `device list` 还会估算剩余台数。切换模式前可运行 `sudo onevpn install --plan --mode full` 预览。估算使用当前证书或示例长度，针对新增协议使用固定长度的模拟字段，不生成密钥。实际结果会随证书、端口、设备名和例外列表变化。多设备可复用相同分流和 DNS 配置，链接与节点认证信息仍按设备隔离。
 - `sudo onevpn device rotate phone` 更新指定设备的链接和密钥，`sudo onevpn device remove phone` 撤销该设备。之前用过主链接的设备仍可能持有主凭据。
 - `sudo onevpn rotate-node hy2` 仅更换 Hysteria 2 的身份，相关客户端刷新原链接。单独使用 `rotate-link` 仅更换主链接，已经导入的密钥仍可用。若主订阅泄漏，请使用 `sudo onevpn rotate-all`，再为自己所有设备重新获取链接。
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.4/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.5/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.4/OneVPN.sh -o OneVPN.sh
-echo '1edea90f173cf5252ccdb176f47446652c35fdd1801d957ce691a3999dc13c43  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.5/OneVPN.sh -o OneVPN.sh
+echo '031c74ca4de04a9c9c60edcfd4120ba85bcdc48555903081ead290cf74d2cb91  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -371,9 +390,10 @@ sudo onevpn performance apply --plan
 | 命令 | 用途 |
 | --- | --- |
 | `sudo onevpn url` | 查看主订阅链接 |
-| `sudo onevpn status` | 查看安装模式、系统默认 TCP 拥塞控制、服务状态、端口和证书到期时间 |
+| `sudo onevpn status` | 查看安装模式、系统默认 TCP 拥塞控制、服务状态、端口、证书剩余时间和最近续期结果 |
+| `sudo onevpn subscription` | 查看自动测速范围、检测网址、广告过滤和例外列表 |
 | `sudo onevpn ports` | 查看运行配置对应的入站端口 |
-| `sudo onevpn check` | 验证服务端配置、各端口进程归属、证书、订阅正文和无效令牌 |
+| `sudo onevpn check` | 验证配置、端口归属、实际 HTTPS 证书及订阅正文，检查无效令牌、续期和客户端下载套接字 |
 | `sudo onevpn restart` | 重启服务并自检 |
 | `sudo onevpn renew` | 立即检查证书并在内容变化时应用 |
 | `sudo onevpn rotate-link` | 更换链接，旧链接失效。已下载的节点凭据仍然有效 |
@@ -388,9 +408,19 @@ sudo onevpn performance apply --plan
 - **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
 - Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。更新先用候选程序校验。切换失败会联合恢复程序、管理命令、服务定义、配置、凭据与本次 UDP 调整，再检查旧服务。本版创建的 UFW 与跳跃规则一并回滚。系统依赖包、外部签发证书和云安全组单独管理。
 - 存在待确认的内核试启动时，先确认或回退内核再升级。遇到“联合回滚失败”时请保留 `/var/lib/onevpn/.transaction`，按[恢复说明](../TESTING.md#恢复中断的更新)处理。
-- 订阅默认仅本机监听混合端口 7890。自动测速使用 `https://www.gstatic.com/generate_204`。服务端收到域名时使用 Cloudflare DoH，失败时可转到 Google DoH，并拒绝访问私有地址、部分保留地址以及目的端口 25。Mihomo 的 WireGuard、OpenVPN 节点在隧道内使用 1.1.1.1 和 8.8.8.8 解析远端域名。单独导入的原生 `wg.conf`、`client.ovpn` 沿用 1.1.1.1 和 9.9.9.9，不包含 Mihomo 分流规则。
+- 订阅默认仅本机监听混合端口 7890。自动测速默认使用 `https://www.gstatic.com/generate_204`，可按[自动测速设置](#自动测速设置)切换。服务端收到域名时使用 Cloudflare DoH，失败时可转到 Google DoH，并拒绝访问私有地址、部分保留地址以及目的端口 25。Mihomo 的 WireGuard、OpenVPN 节点在隧道内使用 1.1.1.1 和 8.8.8.8 解析远端域名。单独导入的原生 `wg.conf`、`client.ovpn` 沿用 1.1.1.1 和 9.9.9.9，不包含 Mihomo 分流规则。
 
 ## 证书常见问题
+
+**还能连接，但自检提示续期异常怎么办？** `sudo onevpn status` 显示当前证书剩余时间、最近检查、最近成功和连续失败次数。成功包括证书仍有效且无需更新的检查。首次执行前暂无历史记录。一次性续期服务正常结束后可处于 inactive 状态。续期失败时，自检会返回非零，剩余 48 小时内提示预警，24 小时内提示严重。自备证书请先确认外部工具已经更新正确的文件。
+
+```bash
+sudo journalctl -u onevpn-renew.service -n 60 --no-pager
+sudo systemctl start onevpn-renew.service   # 排除故障后复查定时任务
+sudo onevpn check
+```
+
+**旧证书已过期，恢复事务未结束怎么办？** 保留 `/var/lib/onevpn/.transaction`。确认验证端口、系统时间或自备证书已修复，运行 `sudo onevpn renew`。旧版命令仍受阻时可重新运行新版安装器。程序先恢复并核对旧配置、身份、文件和端口归属，确认旧证书过期后才尝试更新证书。新证书必须通过当前时间、信任链、主机名、实际 HTTPS 和设备订阅校验。若报告外部文件变更，请核对备份和恢复日志，勿手工删除事务或关闭证书校验。
 
 **首次安装等了几十秒，是否需要重新运行？** 先看当前进度。脚本会分阶段显示连接、地址验证、等待签发、下载和校验结果，等待期间每 10 秒报告一次。证书和私钥加载成功后才会启动节点和自检。获取签发机构目录时遇到临时网络故障，会在下单前自动重试一次。单次 HTTP 请求限时 30 秒，签发轮询窗口 120 秒，整个证书操作最多等待约 4 分钟。出现错误时按提示排查，避免反复申请。
 

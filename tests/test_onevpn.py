@@ -166,6 +166,7 @@ class Tests(unittest.TestCase):
         stack.enter_context(patch.object(onevpn, "staging", return_value=contextlib.nullcontext("candidate")))
         stack.enter_context(patch.object(onevpn, "LIVE", Path(stack.enter_context(tempfile.TemporaryDirectory()))))
         stack.enter_context(patch.object(onevpn.exposure, "LIVE", onevpn.LIVE))
+        stack.enter_context(patch.object(onevpn.performance, "STATE", onevpn.LIVE / "udp.json"))
         stack.enter_context(patch.object(onevpn.kernel, "read_state", return_value={}))
         stack.enter_context(patch.object(bbr, "current", return_value="cubic"))
         self.cfg = config("--mode", "full")

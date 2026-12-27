@@ -504,10 +504,10 @@ def install(menu):
     code, grub = preflight()
     print("\n当前内核未确认支持 BBRv3。安装 XanMod 后需重启整台服务器。")
     if menu:
-        print("  1  BBRv3（推荐，默认）另装内核，验证后设为长期默认")
-        print("  2  使用当前内核提供的 BBR（通常为 BBRv1），无需重启")
+        print("  1  BBRv3（进阶）另装内核，验证后设为长期默认")
+        print("  2  保留当前内核（推荐，默认），无需重启")
         while True:
-            answer = input("输入 1 或 2，回车选择 1 > ").strip() or "1"
+            answer = input("输入 1 或 2，回车选择 2 > ").strip() or "2"
             if answer == "2":
                 print("已保留系统内核及当前 TCP 设置。")
                 return

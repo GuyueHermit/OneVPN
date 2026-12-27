@@ -31,6 +31,8 @@ NODES = {
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("reality", "hy2")
 RECOMMENDED = (*LITE, "trojan", "anytls", "tuic")
+CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
+              "cloudflare": "https://cp.cloudflare.com/generate_204"}
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
 # require independent authentication without breaking legacy clients or adding ports.
 DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
@@ -414,7 +416,7 @@ def split_dns(inline=True, family="dual"):
             "nameserver-policy": policy, "nameserver": overseas}
 
 
-def priority_rules(inline=False, *, legacy=False):
+def priority_rules(inline=False, *, legacy=False, policy=None):
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
@@ -437,13 +439,15 @@ def priority_rules(inline=False, *, legacy=False):
         # the client itself, after LAN and known downloads, never game ports.
         rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
     # Keep explicit LAN, service and download exceptions ahead of the ad filter.
-    rules.append(f"DOMAIN-SET,{LEGACY_ADS},REJECT" if legacy else f"RULE-SET,{AD_RULESET},REJECT")
+    if (policy or {}).get("ads", True):
+        rules.extend(f"DOMAIN-SUFFIX,{domain},OneVPN" for domain in (policy or {}).get("allow_domains", ()))
+        rules.append(f"DOMAIN-SET,{LEGACY_ADS},REJECT" if legacy else f"RULE-SET,{AD_RULESET},REJECT")
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
-def split_rules():
+def split_rules(policy=None):
     # Let the IP set resolve unclassified domains with the default overseas DoH.
-    return [*priority_rules(inline=True), f"RULE-SET,{CN_SITE},DIRECT",
+    return [*priority_rules(inline=True, policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
@@ -462,7 +466,11 @@ def check_label(settings):
     return "稳定优先" if checked else "手动选择"
 
 
-def base_profile(nodes, *, inline, family="dual", health_check="default", prefix=""):
+def check_url(policy):
+    return CHECK_URLS[(policy or {}).get("probe", "google")]
+
+
+def base_profile(nodes, *, inline, family="dual", health_check="default", prefix="", policy=None):
     names = [p["name"] for p in nodes]
     by_name = {prefix + info[2]: key for key, info in NODES.items()}
     available = {by_name.get(name, name): name for name in names}
@@ -473,7 +481,7 @@ def base_profile(nodes, *, inline, family="dual", health_check="default", prefix
         ordered = sorted(checked, key=lambda k: rank.get(k, len(rank)))
         stable, fast = prefix + "稳定优先", prefix + "自动优选"
         groups[0]["proxies"][:0] = [stable, fast]
-        common = {"url": "https://www.gstatic.com/generate_204", "expected-status": 204,
+        common = {"url": check_url(policy), "expected-status": 204,
                   "interval": 60, "timeout": 4000, "lazy": True, "max-failed-times": 2}
         groups.extend([
             {**common, "name": stable, "type": "fallback", "proxies": [available[k] for k in ordered]},
@@ -484,16 +492,17 @@ def base_profile(nodes, *, inline, family="dual", health_check="default", prefix
             "ipv6": family != "ipv4"}
 
 
-def profile(nodes, family="dual", health_check="default"):
-    cfg = base_profile(nodes, inline=True, family=family, health_check=health_check)
+def profile(nodes, family="dual", health_check="default", *, policy=None):
+    cfg = base_profile(nodes, inline=True, family=family, health_check=health_check, policy=policy)
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
                            "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
     providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
-    providers[AD_RULESET] = ads_provider("mrs")
-    cfg.update({"rule-providers": providers, "rules": split_rules()})
+    if (policy or {}).get("ads", True):
+        providers[AD_RULESET] = ads_provider("mrs")
+    cfg.update({"rule-providers": providers, "rules": split_rules(policy)})
     return cfg
 
 
@@ -540,7 +549,7 @@ def shadowrocket_link(name, node, prefix):
     return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
 
 
-def shadowrocket_profile(proxies, prefix, family="dual", health_check="default"):
+def shadowrocket_profile(proxies, prefix, family="dual", health_check="default", *, policy=None):
     """A single Clash YAML document for Shadowrocket's configuration importer."""
     nodes = []
     for name, original in proxies.items():
@@ -557,22 +566,25 @@ def shadowrocket_profile(proxies, prefix, family="dual", health_check="default")
         nodes.append(node)
     if not nodes:
         return None
-    cfg = base_profile(nodes, inline=False, family=family, health_check=health_check, prefix=prefix + " ")
+    cfg = base_profile(nodes, inline=False, family=family, health_check=health_check, prefix=prefix + " ",
+                       policy=policy)
     # Use a YAML domain list and the app's own GeoIP database, without MRS.
     cfg["rule-providers"] = {CN_SITE: {
         "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
         "url": f"{GEO_BASE}/geosite/cn.yaml", "path": "./ruleset/onevpn-geosite-cn.yaml",
         "proxy": "OneVPN"}}
-    cfg["rule-providers"][AD_RULESET] = ads_provider("yaml")
-    cfg["rules"] = [*priority_rules(), f"RULE-SET,{CN_SITE},DIRECT", "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
+    if (policy or {}).get("ads", True):
+        cfg["rule-providers"][AD_RULESET] = ads_provider("yaml")
+    cfg["rules"] = [*priority_rules(policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
+                    "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
     return cfg
 
 
-def shadowrocket_docs(proxies, family="dual", health_check="default"):
+def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=None):
     # Restrict the optional group to this installation, even with other subscriptions present.
     first = next(iter(proxies.values()))
     prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
-    cfg = shadowrocket_profile(proxies, prefix, family, health_check)
+    cfg = shadowrocket_profile(proxies, prefix, family, health_check, policy=policy)
     if cfg is None:
         return {}
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
@@ -585,7 +597,7 @@ def shadowrocket_docs(proxies, family="dual", health_check="default"):
     if checked:
         labels = "|".join(re.escape(NODES[k][2]).replace(r"\ ", " ") for k in checked)
         group = (f"OneVPN = url-test,policy-regex-filter=^{prefix} (?:{labels})$,"
-                 "interval=60,timeout=4,tolerance=15,url=https://www.gstatic.com/generate_204")
+                 f"interval=60,timeout=4,tolerance=15,url={check_url(policy)}")
     config = [
         "[General]",
         "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
@@ -593,28 +605,29 @@ def shadowrocket_docs(proxies, family="dual", health_check="default"):
         "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
         "", "[Proxy Group]",
         group,
-        "", "[Rule]", *priority_rules(legacy=True),
+        "", "[Rule]", *priority_rules(legacy=True, policy=policy),
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
     return {**docs, "shadowrocket.conf": "\n".join(config)}
 
 
-def subscriptions(proxies, family="dual", hop=None, health_check="default"):
+def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
     nodes = list(proxies.values())
     if hop:
         # Fixed-port compatibility and iOS exports must not inherit this option.
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check)), "proxies.yaml": yaml_text({"proxies": nodes})}
+    docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy)),
+            "proxies.yaml": yaml_text({"proxies": nodes})}
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
         optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
                     if n["type"] == "hysteria2" else n for n in nodes]
-        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family, health_check))
+        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family, health_check, policy=policy))
     small = [v for k, v in proxies.items() if k in COMPAT]
     if small:
-        docs["compat.yaml"] = yaml_text(profile(small, family, health_check))
-    docs.update(shadowrocket_docs(proxies, family, health_check))
+        docs["compat.yaml"] = yaml_text(profile(small, family, health_check, policy=policy))
+    docs.update(shadowrocket_docs(proxies, family, health_check, policy=policy))
     return docs
 
 
@@ -871,7 +884,7 @@ def import_route(settings, token):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
 <link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
-<body><main><header><b>OneVPN<small>广告过滤</small></b>
+<body><main><header><b>OneVPN<small>{'广告过滤' if settings.get('ads', True) else '过滤已关'}</small></b>
 <h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · {check_label(settings)}</span></header>
 <section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
 <a download href="windows">↓ 下载客户端</a>
@@ -900,8 +913,8 @@ def import_route(settings, token):
         "terminal": True}
 
 
-def subscription_bodies(docs):
-    """Store repeated YAML sections once per token to fit systemd's credential budget.
+def subscription_bodies(docs, common=None):
+    """Share literal policy sections across devices and private sections only within a token.
 
     Only literal, byte-identical sections are shared. Caddy substitutes them in the
     response from request-local variables, never from a header or query parameter.
@@ -911,18 +924,27 @@ def subscription_bodies(docs):
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
         parts[name] = re.split(r"(?m)(?=^[a-z][a-z-]*:)", body) if name.endswith(".yaml") else [body]
-    counts = Counter(part for sections in parts.values() for part in sections if len(part) > 128)
+    # These sections contain policy, names and destinations only. Never hoist
+    # proxies, URI lists, device paths or download pages into the common handler.
+    def policy_only(part):
+        return common is not None and (part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:"))
+                                       or (part.startswith("[General]\n") and part == docs.get("shadowrocket.conf")))
+    counts = Counter(part for sections in parts.values() for part in sections if len(part) > 128
+                     and not policy_only(part))
     shared = {part: f"ov{i}" for i, (part, count) in enumerate(counts.items()) if count > 1}
 
     def literal(part):
+        if policy_only(part):
+            key = common.setdefault(part, f"ovpolicy{len(common)}")
+            return "{http.vars." + key + "}"
         return "{http.vars." + shared[part] + "}" if part in shared else part
 
     return ({key: part for part, key in shared.items()},
             {name: "".join(map(literal, sections)) for name, sections in parts.items()})
 
 
-def web_config(settings, token, cert, key, docs):
-    variables, bodies = subscription_bodies(docs)
+def web_config(settings, token, cert, key, docs, common=None):
+    variables, bodies = subscription_bodies(docs, common)
     page = import_route(settings, token)
     routes = [page]
     # Existing beta clients can refresh the same content without duplicate documents.
@@ -989,40 +1011,103 @@ def device_profiles(settings, cred, cert, key, config, proxies):
                 client[k]["ws-opts"] = proxies[k]["ws-opts"]
             inbound[k]["users"].append(user)
         yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"),
-                                                cfg.get("health_check", "default"))
+                                                cfg.get("health_check", "default"), policy=cfg)
 
 
 CREDENTIAL_LIMIT = 1024 * 1024
 CREDENTIAL_RESERVE = 8 * 1024
 
 
+def budget(name):
+    return CREDENTIAL_LIMIT - CREDENTIAL_RESERVE - len(name.encode("utf-8"))
+
+
+def compact(obj):
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
 def credential_json(name, obj):
     """Each service loads one credential. systemd also charges its ID."""
-    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    text = compact(obj)
     size = len(text.encode("utf-8"))
-    budget = CREDENTIAL_LIMIT - CREDENTIAL_RESERVE - len(name.encode("utf-8"))
-    if size > budget:
-        raise ValueError(f"{name} 为 {size} 字节，超过 systemd 单服务凭据预算 {budget} 字节"
+    if size > budget(name):
+        raise ValueError(f"{name} 为 {size} 字节，超过 systemd 单服务凭据预算 {budget(name)} 字节"
                          "（预留 8 KiB）。请减少独立设备或协议。")
     return text
 
 
-def render(settings, cred, cert, key):
+def documents(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
     docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"),
-                         settings.get("health_check", "default"))
-    web = web_config(settings, cred["token"], cert, key, docs)
+                         settings.get("health_check", "default"), policy=settings)
+    common = {} if cred.get("devices") else None
+    web = web_config(settings, cred["token"], cert, key, docs, common)
     routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
     tokens = [cred["token"]]
     for cfg, token, extra in device_profiles(settings, cred, cert, key, config, proxies):
         tokens.append(token)
-        other = web_config(cfg, token, cert, key, extra)
+        other = web_config(cfg, token, cert, key, extra, common)
         routes[-1:-1] = other["apps"]["http"]["servers"]["subscription"]["routes"][:-1]
     # Share static document headers across devices to stay within the credential limit.
     routes.insert(0, {"match": [{"path": [f"/s/{t}/*" for t in tokens]}],
                       "handle": [{"handler": "headers", "response": {"set": {
                           "Cache-Control": ["private, no-store"], "Vary": ["User-Agent, Accept"],
                           "X-Content-Type-Options": ["nosniff"]}}}]})
+    if common:
+        routes[0]["handle"].append({"handler": "vars", **{key: part for part, key in common.items()}})
     routes[-1:-1] = import_styles(tokens)
+    return config, web, docs
+
+
+def render(settings, cred, cert, key):
+    config, web, docs = documents(settings, cred, cert, key)
     return {"server.json": credential_json("server.json", config), "web.json": credential_json("web.json", web),
             **docs, **native_files(settings, cred)}
+
+
+def estimate(settings, credentials, pem):
+    """Measure the real renderer without generating keys, making requests or staging files.
+
+    Only byte counts leave this function. Fixed-width substitutes cover new protocols.
+    Price the first device separately because it enables cross-device deduplication.
+    """
+    cfg = {"host": "vpn.example.org", **settings}
+    saved = credentials or {}
+    cert = pem.get("certificate", ("C" * 64 + "\n") * 36)
+    key = pem.get("key", ("K" * 64 + "\n") * 4)
+
+    def pair(n):
+        return {"private": "s" * n, "public": "p" * n}
+
+    def identity(index, item):
+        return {"token": f"placeholder{index:032d}", "slot": index, "ss": "x" * 44,
+                "short_id": "x" * 16, "reality": pair(43), "wg_server": pair(44),
+                "wg_client": pair(44), "wg_psk": "x" * 44,
+                "ovpn": {k: ("x" * 64 + "\n") * (4 if k.endswith(".key") else 12)
+                         for k in ("ca.crt", "server.crt", "server.key", "client.crt", "client.key", "wrap")},
+                **item,
+                "pw": {**dict.fromkeys(NODES, "x" * 32), **item.get("pw", {})},
+                "uuid": {**dict.fromkeys(NODES, "u" * 36), **item.get("uuid", {})}}
+
+    master = identity(0, saved)
+    existing = {name: identity(i, obj) for i, (name, obj) in enumerate(saved.get("devices", {}).items(), 3)}
+    names = ("server.json", "web.json")
+
+    def sizes(devices):
+        server, web, _ = documents(cfg, {**master, "devices": devices}, cert, key)
+        return {k: len(compact(v).encode("utf-8")) for k, v in zip(names, (server, web))}
+
+    current = sizes(existing)
+    if not DEVICE_NODES.intersection(cfg["nodes"]) or len(existing) >= 32:
+        return current, 0
+    # Two-digit slots and long names conservatively price additional peers.
+    sample = {"a" * 32: identity(32, {})}
+    first = sizes(sample)
+    second = sizes({**sample, "b" * 32: identity(33, {})})
+    room = 32 - len(existing)
+    for name in names:
+        step = max(1, second[name] - first[name])
+        count = ((budget(name) - current[name]) // step if existing
+                 else 1 + (budget(name) - first[name]) // step)
+        room = min(room, max(0, count))
+    return current, room

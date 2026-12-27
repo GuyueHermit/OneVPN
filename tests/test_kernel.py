@@ -77,11 +77,12 @@ class KernelTests(unittest.TestCase):
     def test_menu_needs_consent(self):
         with patch.object(kernel.sys.stdin, "isatty", return_value=True), \
              patch.object(kernel, "preflight", return_value=("bookworm", GRUB)), \
-             patch("builtins.input", side_effect=["2", "", "n"]) as answer, \
+             patch("builtins.input", side_effect=["2", "", "1", "n"]) as answer, \
              patch.object(kernel, "download") as download:
             kernel.install(True)
             kernel.install(True)
-            self.assertEqual(answer.call_count, 3)
+            kernel.install(True)
+            self.assertEqual(answer.call_count, 4)
             download.assert_not_called()
 
     def test_install_without_tty_cannot_arm_or_download(self):

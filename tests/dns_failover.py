@@ -24,7 +24,7 @@ TEST6 = "2001:db8::2"
 class DoH(Handler):
     def handle(self):
         # Both engines cancel the losing TLS request after a race.
-        with contextlib.suppress(ssl.SSLEOFError, BrokenPipeError, ConnectionResetError):
+        with contextlib.suppress(ssl.SSLEOFError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             super().handle()
 
     def do_POST(self):

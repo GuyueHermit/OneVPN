@@ -1,5 +1,49 @@
 # OneVPN 测试说明
 
+## v2.5.5 续期恢复、订阅策略与升级
+
+在 Debian 12 和 Ubuntu 26.04 的隔离 QEMU 虚拟机上运行 248 项单元测试，全部通过。Debian 另用普通用户测试，避免依赖 root 才能读取的安装数据。Windows 测试通过 246 项，跳过两项 POSIX 专用测试。三份 Bash 脚本通过语法检查，单文件重建结果与安装入口、进阶文档中的 SHA-256 一致。GitHub Actions 会在主分支、发布分支、版本标签和指向主分支的拉取请求上运行 Linux 单测和分发包检查。
+
+| 场景 | 核验结果 |
+| --- | --- |
+| v2.5.4 原地升级 | 使用原版单文件安装器和本地证书。无独立设备的推荐配置升级后，服务端和订阅文件逐字节一致，核心和 HTTPS 进程 PID 未变。另测已有独立设备的升级，保留设置、端口和凭据 |
+| 证书过期且回滚未完成 | Debian 复现 v2.5.4 续期受阻，由新安装器恢复。Ubuntu 在原文件被改动或替换证书主机名不符时保留事务。在正确证书切换后发送 SIGKILL，下一次续期完成校验并清理 |
+| 续期服务与下载套接字 | 破坏自备证书源文件，确认服务中的证书仍能通过 TLS，但 `onevpn check` 返回非零。修复后失败计数归零。停用下载套接字也触发自检失败 |
+| 订阅策略 | 用 Mihomo 保持一条 TCP 隧道，切换测速、备用目标与过滤，再恢复原设置。代理 PID、原连接和核心配置未变。重复提交相同策略时 HTTPS 进程也未重启 |
+| 32 个独立设备和一个主链接 | Debian 的精简、推荐、完整模式均通过 systemd 启动、逐设备 HTTPS 正文与无效令牌检查。该样本的 `web.json` 分别为 344,144、467,412、651,791 字节。上限仍按实际配置校验，样本不表示并发性能 |
+| 故障恢复 | 覆盖下载与摘要、部分写入失败、systemd、核心和订阅启动失败、正文不一致、SIGKILL、UDP 调整、UFW 和 nftables 回滚。Ubuntu 在未提交事务下重启，恢复原配置、身份和系统参数 |
+| 客户端与证书 | 在 Linux 用 sing-box 1.14.10、Caddy 2.11.9、Mihomo 1.19.36 验证 IP、域名、完整 12 节点、移动配置和分享链接。独立设备 HY2 的同一 TCP 流跨过两次跳跃。Windows 本地 Pebble CA 验证 8 次签发，备用链临时 404 后恢复且未重复下单 |
+
+移动配置通过 Mihomo 验证，未使用 iOS 或 Android 真机。本轮未测试 ARM64、第三方内核安装或真实掉电。故障注入只在可丢弃的本地环境进行。单元测试不需要生产凭据或外部规则。
+
+```bash
+for script in bootstrap.sh install.sh OneVPN.sh; do bash -n "$script" || exit 1; done
+python3 -B -m unittest discover -s tests
+```
+
+**分流测试分两组执行。** `--snapshot` 要求同一目录中六份文件与 [rules.sha256](tests/rules.sha256) 匹配，缺失或变化即停止。固定样本取自 [MetaCubeX 规则仓库](https://github.com/MetaCubeX/meta-rules-dat/tree/a8dc064e04882da27e3fd19c22c4f9498b235c66/geo) 的 `geosite/cn.mrs`、`geoip/cn.mrs`、`geosite/cn.yaml`、`geosite/category-ads.mrs` 和 `geosite/category-ads.yaml`，另含当时的 `country.mmdb`，以摘要为准。仓库不附带第三方规则原件，请保留匹配的快照。`--upstream` 忽略本地缓存环境变量，从上游重新获取规则。两组都验证了桌面和移动配置，实时下载遇到临时 HTTP 503 后重试成功。关闭广告过滤、设置域名例外及保留其他域名拦截的测试使用固定快照。
+
+```bash
+python3 tests/routing.py --snapshot /path/to/rules
+python3 tests/routing.py --snapshot /path/to/rules --shadowrocket
+python3 tests/routing.py --snapshot /path/to/rules --exception
+python3 tests/routing.py --snapshot /path/to/rules --ads-off
+python3 tests/routing.py --upstream
+python3 tests/routing.py --upstream --shadowrocket
+```
+
+**下列测试会改动系统配置，仅可在已准备好 `onevpn.test` 的一次性 QEMU 测试机上运行。** [证书故障测试](tests/recovery_vm.py) 使用 `/root/ca.crt`、`/root/ca.key`、`/root/lab.crt` 和 `/root/lab.key`，测试 CA 仅在虚拟机内受信任。`--upgrade` 需要先安装 v2.5.4，`--status` 与 `--interrupt` 使用新版。旧证书过期时刻需在测试 CA 的有效期内。网络测试使用启用 UFW、8 端口跳跃和 `phone` 独立设备的推荐模式，容量测试使用另一台未管理 UFW 且关闭跳跃的机器。
+
+```bash
+python3 -B tests/recovery_vm.py --disposable-qemu --upgrade
+python3 -B tests/recovery_vm.py --disposable-qemu --status
+python3 -B tests/recovery_vm.py --disposable-qemu --interrupt
+python3 -B tests/network_vm.py --disposable-qemu policy
+python3 -B tests/capacity_vm.py --disposable-qemu
+```
+
+在另两台全新 Ubuntu 虚拟机中，Pebble 位于单独的网络命名空间，分别通过 UFW 验证 TCP 80 和 TCP 443。两台都测试了申请失败、申请时终止进程、管理员改动临时规则三种情况。另测卸载、重新安装、保持外部防火墙改动，以及 32 台设备时降低测试进程的凭据预算。超预算操作被拒绝，原进程和配置未变。
+
 ## v2.5.4 安装模式与自动测速
 
 在禁用外部网络的 Alpine Linux 3.22 x86_64 虚拟机上，使用 Python 3.12.16 和 PyYAML 6.0.2 分组运行了全部 217 项单元测试，全部通过。两份安装脚本通过 Bash 语法检查，单文件重建结果与安装入口、进阶文档中的 SHA-256 一致。
@@ -242,6 +286,8 @@ python3 -B tests/deployment_vm.py --disposable-qemu
 v2.1.0 的恢复服务只在事务期间启用，等待安装锁，进程中断后或下次启动时检查待恢复记录。系统依赖包、已签发证书、ACME 账户、UFW 和云安全组及独立的内核事务均在范围外。v2.2.0 额外纳入本次安装管理的 UFW 与 HY2 转发规则。普通升级失败不换核，不重启主机。
 
 若提示联合回滚失败，保留 `/var/lib/onevpn/.transaction`、`set-*` 及各目录里的 `.onevpn-swap-*`。先核对空间、服务、占用端口和外部文件变动。排除故障后可按以下顺序重试。不要公开配置、私钥或原始错误日志。
+
+如果明确提示回滚目标证书已过期，请按[证书恢复步骤](docs/advanced.md#证书常见问题)修复验证条件，再用 `sudo onevpn renew` 或新版安装器处理。普通恢复服务不会主动向签发机构申请证书。
 
 ```bash
 sudo journalctl -u onevpn-recover.service -u onevpn-core -u onevpn-web -n 80

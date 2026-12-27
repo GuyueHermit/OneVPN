@@ -27,15 +27,17 @@ import kernel
 import performance
 import profiles as p
 import release
+import renewal
 import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.4"
+VERSION = "v2.5.5"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "downloads.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
+POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe")
 
 
 def parser():
@@ -52,8 +54,18 @@ def parser():
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
                         help="新装推荐 5 个，lite 精简 2 个，full 全部 12 个。升级默认保留当前协议")
-    deploy.add_argument("--health-check", metavar="default|off|all|列表",
-                        help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 hy2,tuic 等。升级沿用原设置")
+    subscription = cmds.add_parser("subscription", help="查看或修改订阅策略，不重启代理核心")
+    subscription.add_argument("--plan", action="store_true", help="预览订阅策略和容量，不写入")
+    for target in (deploy, subscription):
+        target.add_argument("--health-check", metavar="default|off|all|列表",
+                            help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 hy2,tuic 等")
+        target.add_argument("--probe", choices=p.CHECK_URLS, help="自动组检测网址，默认 google")
+        target.add_argument("--ads", choices=("on", "off"), help="订阅广告过滤，默认开启")
+        target.add_argument("--allow-domain", action="append", default=[], metavar="域名",
+                            help="添加广告过滤例外，包括子域名，匹配后交给 OneVPN 组。可重复指定")
+        target.add_argument("--remove-domain", action="append", default=[], metavar="域名",
+                            help="撤销广告过滤例外。可重复指定")
+        target.add_argument("--clear-allowlist", action="store_true", help="清空广告过滤例外")
     deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅优先 TCP 443")
@@ -66,7 +78,7 @@ def parser():
     tuning = deploy.add_mutually_exclusive_group()
     tuning.add_argument("--no-bbr", action="store_true", help="本次不调整 TCP 和内核")
     tuning.add_argument("--bbr", choices=("auto", "system", "v3"), default="auto",
-                        help="新装默认推荐 BBRv3。system 沿用系统内核，v3 主动进入预检，换核需交互确认")
+                        help="默认保留系统内核。system 跳过选项菜单，v3 主动进入预检，换核需交互确认")
     family = cmds.add_parser("egress", help="查看或切换代理出口，不修改服务器的 SSH 和网卡")
     family.add_argument("family", choices=p.EGRESS, nargs="?")
     boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
@@ -81,7 +93,9 @@ def parser():
     perf.add_argument("operation", choices=("apply", "restore", "status"), default="status", nargs="?")
     perf.add_argument("--plan", action="store_true", help="只读预览，不执行恢复。restore 可重试中断的恢复")
     diag = cmds.add_parser("diagnose", help="被动采样 UDP 计数，可选多目标测速")
-    diag.add_argument("--speed", action="store_true", help="主动测试 VPS 出口，访问 Google、Cloudflare、Apple，含 1 MiB 下载")
+    probes = diag.add_mutually_exclusive_group()
+    probes.add_argument("--speed", action="store_true", help="主动测试 VPS 出口，访问 Google、Cloudflare、Apple，含 1 MiB 下载")
+    probes.add_argument("--connectivity", action="store_true", help="检查本机订阅和两个 204 目标，不下载测速文件")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
     node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
     node.add_argument("node", choices=p.NODES)
@@ -349,11 +363,14 @@ def check_egress(family):
             raise ValueError(f"服务器没有可用的 {family.upper()} 出口路由（{reason}），保留现有配置。")
 
 
-def check_params(args, old):
-    cfg = copy.deepcopy(old or {"ports": p.PORTS})
-    cfg.pop("web_h3", None)
-    cfg["egress"] = args.egress or cfg.get("egress", "dual")
-    cfg["nodes"] = select_nodes(args, old)
+def allow_domain(value):
+    domain = p.clean_host(value)
+    if p.is_ip(domain):
+        raise ValueError("广告过滤例外请使用域名，不支持 IP 地址。")
+    return domain
+
+
+def set_policy(args, cfg):
     if args.health_check is not None:
         policy = args.health_check.strip().lower()
         if policy == "default":
@@ -367,6 +384,35 @@ def check_params(args, old):
             if "https" in keys and len(cfg["nodes"]) > 1:
                 raise ValueError("HTTPS CONNECT 仅支持 TCP，混合订阅不能将它加入自动检查组。")
             cfg["health_check"] = ",".join(keys)
+    if args.probe == "google":
+        cfg.pop("probe", None)
+    elif args.probe:
+        cfg["probe"] = args.probe
+    if args.ads == "on":
+        cfg.pop("ads", None)
+    elif args.ads == "off":
+        cfg["ads"] = False
+    add = set(map(allow_domain, args.allow_domain))
+    remove = set(map(allow_domain, args.remove_domain))
+    if add & remove or (remove and args.clear_allowlist):
+        raise ValueError("请勿同时添加和移除同一域名，清空例外时无需指定移除项。")
+    domains = set() if args.clear_allowlist else set(map(allow_domain, cfg.get("allow_domains", ())))
+    domains = (domains - remove) | add
+    if len(domains) > 64:
+        raise ValueError("最多设置 64 个广告过滤例外域名。")
+    if domains:
+        cfg["allow_domains"] = sorted(domains)
+    else:
+        cfg.pop("allow_domains", None)
+
+
+def check_params(args, old):
+    cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    for legacy in ("web_h3", "naive", "naive_port"):
+        cfg.pop(legacy, None)
+    cfg["egress"] = args.egress or cfg.get("egress", "dual")
+    cfg["nodes"] = select_nodes(args, old)
+    set_policy(args, cfg)
     if args.hy2_hop is not None:
         if "hy2" not in cfg["nodes"]:
             raise ValueError("端口跳跃需要启用 hy2。")
@@ -410,8 +456,13 @@ def show_checks(cfg):
     keys = p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default"))
     if keys:
         print("订阅自动检查  " + "、".join(p.NODES[k][2] for k in keys))
+        print("自动组检测  " + p.check_url(cfg))
     else:
         print("订阅仅手动选择节点，不生成自动检查组。")
+    print("广告过滤  " + ("开启" if cfg.get("ads", True) else "关闭"))
+    if cfg.get("allow_domains"):
+        print("过滤例外" + ("（暂停）" if not cfg.get("ads", True) else "（OneVPN 组）"),
+              "、".join(cfg["allow_domains"]))
 
 
 def show_ports(cfg):
@@ -430,7 +481,7 @@ def show_ports(cfg):
 
 
 def urls(cfg, cred):
-    print("\n主链接（含广告过滤） · 请勿分享")
+    print("\n主链接（含广告过滤） · 请勿分享" if cfg.get("ads", True) else "\n主链接（广告过滤已关闭） · 请勿分享")
     print(p.subscription_base(cfg, cred["token"]) + "clash.yaml")
     print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到 Clash。")
     if (LIVE / "shadowrocket.yaml").is_file():
@@ -439,6 +490,79 @@ def urls(cfg, cred):
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
             print("原生客户端配置  " + str(LIVE / name))
+
+
+def policy_requested(args):
+    return args.health_check is not None or any(getattr(args, key) for key in POLICY_KEYS[1:])
+
+
+def policy_install(args):
+    """Do not interpret an actual release upgrade as a subscription edit."""
+    if not policy_requested(args):
+        return False
+    defaults = vars(parser().parse_args(["install"]))
+    if any(value != defaults[key] for key, value in vars(args).items()
+           if key not in (*POLICY_KEYS, "no_bbr", "plan")):
+        return False
+    return SOURCE == APP or all((APP / name).is_file() and (APP / name).read_bytes() == (SOURCE / name).read_bytes()
+                                for name in MODULES)
+
+
+def subscription(args, previous, cred):
+    cfg = copy.deepcopy(previous)
+    set_policy(args, cfg)
+    show_checks(cfg)
+    if not policy_requested(args) and not args.plan:
+        return
+    if deployment.JOURNAL.exists():
+        raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
+    if cfg.get("naive_port") or cfg.get("web_h3"):
+        raise RuntimeError("检测到旧版监听设置，请先使用新安装包执行完整升级。")
+    if args.plan:
+        show_capacity(cfg, cred)
+    if cfg == previous:
+        print("订阅策略未变，无需重启。")
+        return
+    pem = live_pem()
+    files = p.render(cfg, cred, pem["certificate"], pem["key"])
+    if (LIVE / "server.json").read_bytes() != files["server.json"].encode("utf-8"):
+        raise RuntimeError("代理配置与当前版本不符，请先执行完整升级。")
+    if not svc.running_matches(CORE, LIVE, BIN):
+        raise RuntimeError("无法确认运行中的核心程序、服务定义或配置与本版一致，请先执行完整升级。")
+    if args.plan:
+        print("将只重启订阅服务，保留代理核心、密钥、端口和系统参数。")
+        return
+    if not svc.active(CORE) or not svc.active(TIMER):
+        raise RuntimeError("代理核心或证书定时器未运行，请先执行 sudo onevpn check。")
+    exposure.verify()
+    activate(cfg, cred, files, web_only=True)
+    print("已更新订阅策略，代理核心未重启。请在使用主链接和独立链接的设备上刷新订阅。")
+
+
+def show_capacity(cfg, cred, *, listing=False):
+    pem = live_pem() if (LIVE / "web.json").is_file() else {}
+    try:
+        sizes, room = p.estimate(cfg, cred, pem)
+    except ModuleNotFoundError as exc:
+        if exc.name != "yaml" or cred:
+            raise
+        print("未安装 python3-yaml，暂时无法估算订阅容量。正式安装时会补齐依赖并核验。")
+        return
+    devices = (cred or {}).get("devices", {})
+    if not listing:
+        print("预计配置大小  " + "  ".join(f"{name} {size:,} / {p.budget(name):,} 字节"
+                                                for name, size in sizes.items()))
+    print(f"按当前模板估算，现有 {len(devices)} 台独立设备，还可添加约 {room} 台（最多 32 台）。")
+    for name, size in sizes.items():
+        if size > p.budget(name):
+            warning = f"{name} 预计超过 systemd 凭据预算，请减少独立设备、协议或过滤例外。"
+            if not listing:
+                raise ValueError(warning)
+            print(warning)
+        elif p.budget(name) - size < 32768:
+            print(f"{name} 接近容量上限，证书长度和设备名可能影响结果。")
+    if not listing:
+        print("按现有证书或示例长度估算，最终以安装时的实际字节数为准。")
 
 
 def device(args, cfg, cred):
@@ -452,9 +576,10 @@ def device(args, cfg, cred):
         print("设备", "、".join(sorted(devices)) or "无")
         for filename, label in (("web.json", "订阅配置"), ("server.json", "服务配置")):
             size = (LIVE / filename).stat().st_size
-            budget = p.CREDENTIAL_LIMIT - p.CREDENTIAL_RESERVE - len(filename.encode())
+            budget = p.budget(filename)
             print(f"{label}容量  {size / 1024:.1f} KiB / {p.CREDENTIAL_LIMIT // 1024} KiB"
                   f"  本版可用余量 {max(0, budget - size) / 1024:.1f} KiB")
+        show_capacity(cfg, cred, listing=True)
         return
     if not name or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", name):
         raise ValueError("请指定 1–32 位英文字母、数字、下划线或短横线作为设备名。")
@@ -538,6 +663,8 @@ def read_state():
             raise RuntimeError("current 指向的配置已丢失，请先恢复备份。")
         return None, None
     state = json.loads((LIVE / "state.json").read_text(encoding="utf-8"))
+    if state.get("schema", 1) != 1:
+        raise RuntimeError("配置格式不受当前版本支持，请使用与原安装匹配的版本。")
     return state["settings"], state["credentials"]
 
 
@@ -562,22 +689,36 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
                     files[name] = (LIVE / name).read_text()
         for name, body in files.items():
             deployment.atomic(candidate / name, body)
-        state = json.dumps({"settings": cfg, "credentials": cred}, indent=2)
+        state = json.dumps({"schema": 1, "settings": cfg, "credentials": cred}, indent=2)
         deployment.atomic(candidate / "state.json", state)
+        if "web.json" in files:
+            leaf = json.loads(files["web.json"])["apps"]["tls"]["certificates"]["load_pem"][0]["certificate"]
+            deployment.verify_chain(cfg["host"], leaf)
         svc.validate(candidate, binaries)
+        reuse_core = install and not udp and svc.running_matches(CORE, candidate, binaries)
+        reuse_web = install and svc.running_matches(WEB, candidate, binaries) and svc.active(svc.DOWNLOAD_SOCKET)
         if install:
             print("候选程序及配置校验通过，正在准备更新…", flush=True)
-        log = deployment.prepare(candidate, install_files(binaries) if install else [], udp)
+        log = deployment.prepare(candidate, install_files(binaries) if install else [], udp, web_only=web_only)
+        changed = {Path(item["target"]) for item in log.get("files", ())}
+        reuse_core = reuse_core and not changed.intersection({BIN / "sing-box", UNITS / CORE})
+        reuse_web = reuse_web and not changed.intersection({BIN / "caddy", UNITS / WEB, APP / "downloads.py",
+                                                            UNITS / svc.DOWNLOAD_SOCKET, UNITS / svc.DOWNLOAD_SERVICE})
         deployment.publish(log)
         if "network" in log:
             exposure.transition(*log["network"])
         if udp:
             performance.apply(udp, log["udp_id"])
         deployment.switch_to(candidate)
-        svc.ctl("restart", WEB)
-        if not web_only:
+        if not reuse_web:
+            svc.ctl("restart", WEB)
+        if not web_only and not reuse_core:
             svc.ctl("restart", CORE)
         if install:
+            if reuse_core:
+                print("核心程序、服务定义和运行配置一致，保留代理进程。")
+            if reuse_web:
+                print("订阅服务及运行配置一致，保留 HTTPS 进程。")
             print("正在自检本机端口和 HTTPS 订阅…", flush=True)
         svc.health(cfg, cred["token"], retired=retired)
         if cred.get("devices"):
@@ -648,7 +789,40 @@ def previous_ports(previous):
     # Account for the old listener only when reporting and checking retired ports.
     if previous.get("web_h3"):
         ports.add(("udp", previous["ports"]["web"]))
+    if previous.get("naive_port"):
+        ports.update((net, previous["naive_port"]) for net in ("tcp", "udp"))
     return ports
+
+
+def hop_ports(cfg):
+    span = (cfg or {}).get("hy2_hop")
+    return set(range(span[0], span[1] + 1)) if span else set()
+
+
+def hop_changes(previous, cfg):
+    """Cloud rules also cover forwarded UDP and may still serve another listener."""
+    before, after = hop_ports(previous), hop_ports(cfg)
+    old_udp = before | {n for net, n in previous_ports(previous) if net == "udp"}
+    new_udp = after | {n for net, n in svc.ports_for(cfg) if net == "udp"}
+    return after - old_udp, (before | after) & old_udp & new_udp, before - new_udp
+
+
+def ranges(ports):
+    groups = []
+    for n in sorted(ports):
+        if groups and groups[-1][1] + 1 == n:
+            groups[-1][1] = n
+        else:
+            groups.append([n, n])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in groups) or "无"
+
+
+def show_hop_changes(previous, cfg):
+    if hop_ports(previous) or hop_ports(cfg):
+        add, keep, retire = hop_changes(previous, cfg)
+        print(f"云安全组 UDP 跳跃范围  新增 {ranges(add)}  保留 {ranges(keep)}  可核对撤销 {ranges(retire)}")
+        if retire:
+            print("请在客户端刷新订阅、确认其他服务也不需要后再撤销旧范围。")
 
 
 def changes(args, previous, cfg, protected=()):
@@ -660,12 +834,15 @@ def changes(args, previous, cfg, protected=()):
         print("当前", mode_summary(before), "、".join(previous["nodes"]))
     for label, names in (("新增", after-before), ("保留", after & before), ("停用", before-after)):
         print(label + "协议", "、".join(k for k in p.NODES if k in names) or "无")
-    print("新增端口", svc.format_ports(new_ports - old_ports) or "无")
-    print("停用端口", svc.format_ports(old_ports - new_ports) or "无")
+    old_usage = old_ports | {("udp", n) for n in hop_ports(previous)}
+    new_usage = new_ports | {("udp", n) for n in hop_ports(cfg)}
+    print("新增端口", svc.format_ports(new_ports - old_usage) or "无")
+    print("停用端口", svc.format_ports(old_ports - new_usage) or "无")
+    show_hop_changes(previous, cfg)
     print("出口", p.EGRESS[previous.get("egress", "dual")] if previous else "未安装", "→", p.EGRESS[cfg["egress"]])
     print("TCP 拥塞控制", bbr.current(), "→", "保留系统设置" if args.no_bbr else
           "使用系统内核 BBR（保留自定义算法）" if args.bbr == "system" else
-          "优先 BBRv3，换核需预检及确认，可选系统 BBR" if args.bbr == "v3" or not previous else
+          "预检 BBRv3，换核需单独确认" if args.bbr == "v3" else
           "沿用当前内核，尝试将 CUBIC 调整为 BBR")
     values, note = performance.plan(cfg, protected) if args.udp_tuning else ({}, "保留系统设置")
     print("UDP Socket 上限", note)
@@ -678,7 +855,8 @@ def inspect_performance(args):
     elif args.plan:
         performance.notice(deployment_only=True)
     try:
-        cfg = read_state()[0] or {}
+        cfg, cred = read_state()
+        cfg = cfg or {}
         state = kernel.read_state()
         managed = "是" if state.get("version") == platform.release() else "否"
     except (OSError, ValueError, RuntimeError):
@@ -691,6 +869,20 @@ def inspect_performance(args):
         performance.diagnose(cfg, args.duration)
         if args.speed:
             performance.speed(cfg.get("egress", "dual") if cfg else None)
+        if args.connectivity:
+            if not cfg:
+                raise RuntimeError("无法确认本机订阅和出口设置，已跳过联网检查。")
+            try:
+                svc.health(cfg, cred["token"], seconds=2)
+                print("本机监听、TLS 和订阅检查通过。")
+                local = True
+            except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"本机监听、TLS 或订阅异常（{type(exc).__name__}），请运行 sudo onevpn check。")
+                local = False
+            active = bool(p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default")))
+            ok = performance.connectivity(cfg.get("egress", "dual"), p.check_url(cfg) if active else None)
+            if not local or not ok:
+                raise RuntimeError("部分检查未通过，请按上面的分项结果排查。")
     elif args.operation == "status":
         network_status()
         performance.status(cfg, managed)
@@ -722,9 +914,14 @@ def install_plan(args, previous, limited=False, credentials=None):
     if trial and not args.plan:
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
+    if previous and (previous.get("naive") or previous.get("naive_port")):
+        print("正式版将移除旧测试版的独立实验订阅、监听和专用凭据。主订阅和独立设备链接沿用。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
-            and p.is_ip(previous["host"])):
-        print("从旧版纯 IP 部署升级时，REALITY 握手名称会改变。升级后请在所有设备刷新订阅，单独导入的节点请重新导入。")
+            and p.is_ip(previous["host"]) and (LIVE / "server.json").is_file()):
+        old = json.loads((LIVE / "server.json").read_text(encoding="utf-8"))
+        if any(n.get("tag") == "reality" and n.get("tls", {}).get("server_name") == "onevpn.invalid"
+               for n in old.get("inbounds", ())):
+            print("从旧版纯 IP 部署升级时，REALITY 握手名称会改变。升级后请在所有设备刷新订阅，单独导入的节点请重新导入。")
     interactive = not args.plan and sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
     if limited:
         print("权限受限，未读取已有安装。按全新安装预览，无法确认升级条件。请用 sudo bash OneVPN.sh --plan 核对升级。")
@@ -767,6 +964,7 @@ def install_plan(args, previous, limited=False, credentials=None):
     print("订阅和下载使用 HTTPS（HTTP/2，兼容 HTTP/1.1），网页仅监听 TCP。")
     if args.plan:
         exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
+        show_capacity(cfg, credentials)
     return cfg, interactive
 
 
@@ -786,6 +984,8 @@ def execute_command(args, resources):
     if op == "uninstall":
         uninstall()
         return
+    if previous and (op == "subscription" or (op == "install" and policy_install(args))):
+        return subscription(args, previous, cred)
     retired = set()
     udp = {}
     if op == "install":
@@ -800,7 +1000,8 @@ def execute_command(args, resources):
                 show_checks(cfg)
                 print("随机端口须在目标服务器以 root 预览。订阅优先 TCP 443，保留证书验证端口。")
                 print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
-                print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else "优先 BBRv3，换核需要确认")
+                print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else
+                      "预检 BBRv3，换核需单独确认" if args.bbr == "v3" else "默认保留当前内核，尝试启用系统 BBR")
                 return
             show_ports(cfg)
             changes(args, previous, cfg)
@@ -859,9 +1060,12 @@ def execute_command(args, resources):
         print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
         kernel.status()
         print(svc.port_summary(cfg))
-        for unit in (CORE, WEB, TIMER):
-            print(("运行中  " if svc.active(unit) else "未运行  ") + unit)
-        print("HTTPS 证书到期  " + expiry(live_pem()["certificate"]))
+        units = {unit: svc.active(unit) for unit in (CORE, WEB, TIMER, svc.DOWNLOAD_SOCKET)}
+        for unit, active in units.items():
+            print(("运行中  " if active else "未运行  ") + unit)
+        issue = renewal.report(DATA, cfg, expiry(live_pem()["certificate"]), RENEW)
+        if issue:
+            print(issue)
         if "ovpn" in cfg["nodes"]:
             print("OpenVPN 证书到期  " + expiry(cred["ovpn"]["client.crt"]))
         if op != "status":
@@ -870,8 +1074,11 @@ def execute_command(args, resources):
             exposure.verify()
             if cred.get("devices"):
                 verify_devices(cfg, cred)
-            if not svc.active(TIMER):
-                raise RuntimeError("证书定时器未运行，请检查 onevpn-renew.timer。")
+            missing = [unit for unit, active in units.items() if not active]
+            if missing:
+                raise RuntimeError("服务或套接字未运行，请检查 " + "、".join(missing))
+            if issue:
+                raise RuntimeError("当前本机 TLS 和订阅可用，但证书续期检查异常。")
             print("本机检查通过，包含配置、端口归属、TLS 证书、订阅内容与无效令牌。")
     else:
         if op in ("rotate-all", "rotate-link", "rotate-node"):
@@ -899,6 +1106,9 @@ def execute_command(args, resources):
               and certs.ovpn_due(cred["ovpn"])):
             cred["ovpn"] = p.ovpn_identity(cfg["host"])
             print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
+        if op == "install" and cred:
+            for identity in (cred, *cred.get("devices", {}).values()):
+                identity.get("pw", {}).pop("naive", None)
         cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
         if op == "rotate-all" and devices:
             cred["devices"] = devices
@@ -909,6 +1119,8 @@ def execute_command(args, resources):
         if op == "renew" and all((LIVE / name).is_file() and
                                  (LIVE / name).read_text(encoding="utf-8") == body
                                  for name, body in files.items()):
+            # A repeated expired file or a stale running process is not a successful check.
+            svc.health(cfg, cred["token"], seconds=3)
             print("运行配置未变，无需重启。")
             return
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
@@ -920,8 +1132,10 @@ def execute_command(args, resources):
             print("请确认云安全组已放行  " + svc.port_summary(cfg))
             if cfg.get("hy2_hop"):
                 print("另需放行 UDP %d-%d。" % tuple(cfg["hy2_hop"]))
-            if retired:
-                print("OneVPN 已不再使用  " + svc.format_ports(retired))
+            show_hop_changes(previous, cfg)
+            unused = retired - {("udp", n) for n in hop_ports(cfg)}
+            if unused:
+                print("OneVPN 已不再使用  " + svc.format_ports(unused))
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
             if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
                 print("订阅端口已变更，客户端请重新导入下方新地址。")
@@ -939,6 +1153,7 @@ def main():
         parser().print_help()
         return
     if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
+            or (args.action == "subscription" and (args.plan or not policy_requested(args)))
             or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
         return execute(args)
@@ -960,14 +1175,25 @@ def main():
             # Re-import the current release after waiting for a concurrent update.
             lock.close()
             os.execv(sys.executable, [sys.executable, "-EsB", *sys.argv])
-        if deployment.recover():
-            raise RuntimeError("已处理上一次中断的事务，请重新执行命令。")
-        deployment.clear()
-        deployment.gc()
-        for path in APP.glob(".incoming-*"):
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-        execute(args)
+        tracking = renewal.track(DATA, read_state) if args.action == "renew" else contextlib.nullcontext()
+        with tracking:
+            recovered = deployment.recover(repair_tls=args.action in ("renew", "install"))
+            if recovered == deployment.TLS_REPAIRED:
+                print("已恢复原配置并验证替换后的 TLS 证书，订阅及设备身份保持不变。")
+                if args.action == "renew":
+                    return
+                # An upgrade invoked from the bundle can safely restart its preflight
+                # after repairing an older installation with that version's renderer.
+                if SOURCE != APP:
+                    os.execv(sys.executable, [sys.executable, "-EsB", *sys.argv])
+            if recovered:
+                raise RuntimeError("已处理上一次中断的事务，请重新执行命令。")
+            deployment.clear()
+            deployment.gc()
+            for path in APP.glob(".incoming-*"):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+            return execute(args)
 
 
 if __name__ == "__main__":
