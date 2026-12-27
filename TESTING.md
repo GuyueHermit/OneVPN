@@ -1,5 +1,45 @@
 # OneVPN 测试说明
 
+## v2.6.0 Beta 2 · NaiveProxy 默认推荐与跨版本升级
+
+基于 [v2.5.6](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6)，沿用 sing-box 1.14.10、Caddy 2.11.9 和 lego 5.10.3。新增的 Naive 订阅在客户端使用 Mihomo v1.19.36。Linux 安装、回退和中断测试均在隔离的 x86_64 QEMU 虚拟机执行。Debian 12、Ubuntu 22.04 和 Ubuntu 26.04 各通过 268 项单元测试。Windows 通过 266 项，跳过 2 项 POSIX 专用测试。
+
+| 场景 | 验收结果 |
+| --- | --- |
+| Ubuntu 22.04 最小镜像 | 使用 Python 3.10、systemd 249。没有 nftables 时，HY2 自动使用固定主端口，主账号和独立设备的两个 Naive 节点均可传输 TCP 和 UDP |
+| Ubuntu 26.04 纯 IPv4 新装 | 使用带 IP SAN 的测试证书，默认推荐模式创建 6 个协议、7 个节点。预览给出的端口号、双传输监听和 8 个 HY2 跳跃端口与安装一致 |
+| v2.5.6 与 Beta 2 往返 | 保留协议升级时，原设置、身份、活动文件、核心和 HTTPS 进程 PID 均不变。明确选择推荐模式后只新增 Naive 身份和监听。保留仅手选、Cloudflare 检测、过滤例外和 HY2 固定端口策略。降级时移除 Naive 规则、监听、密码及专用链接，原订阅仍可用 |
+| Beta 1 升级 | Debian 12 保留原有 7 个常规协议、Naive 端口和主账号、独立设备的身份。Ubuntu 上另测未开启 Naive 的 Beta 1，升级保留原选择，原网页 HTTP/3 监听移除。网页继续使用 HTTPS |
+| 客户端版本 | 先用 Mihomo 1.19.35 和 1.19.36 读取原样导出的文件。两版都接受 `clash.yaml`，仅新版接受 `mihomo-naive.yaml`。Windows 纯 IP 和域名回环覆盖 7 个推荐节点，纯 IP 完整模式覆盖 14 个节点。小火箭格式仍只导出 5 个推荐节点 |
+| 实际传输和策略变更 | 隔离网络命名空间中，主账号和独立设备共 14 个节点通过实际代理请求，HY2 经过两个跳跃间隔。保持一条连接，更改并还原测速、广告过滤及 HY2 端口策略时，核心 PID 与连接不变。另对每个身份的 Naive HTTPS 和 QUIC 各校验 64 KiB TCP 及 10 个 512 字节 UDP 回显 |
+| 身份与端口 | 添加、轮换和移除独立设备，单独轮换 Naive 密码、主链接及全部凭据。核对旧链接返回 404。真实占用 TCP 或 UDP 时指定冲突端口会停止，实际改端口同步更新 UFW。停用后再开启会生成新的专用密码 |
+| 容量 | Debian 12 的精简、推荐、完整模式分别加载主账号和 32 台独立设备，校验每份 HTTPS 订阅及实际配置大小。样本 `web.json` 分别为 345,880、511,083、696,449 字节。这里验证配置容量，未测 32 台设备并发 |
+| 中断与恢复 | 覆盖下载和摘要失败、服务异常、磁盘故障模拟、进程终止、安装中断后重启、UFW 及 nftables 回滚。重启后恢复测试域名的本地解析，再次核对两个身份的 HTTPS 与 QUIC |
+| 证书故障 | 完整模式的旧证书过期时，外部文件变更和主机名不符均会阻止操作。换证时中断后可继续恢复，主账号和设备订阅保持原值。另验续期失败、下载套接字停用及恢复 |
+
+常规 12 个协议的 4,095 种非空组合分别验证开启和关闭 Naive。用同一套临时身份对照 v2.5.6，核对四种测速策略下的配置内容。另对 35 组配置比较实际渲染的文件，关闭 Naive 时无变化，开启时保留普通订阅和原生配置字节。
+
+### 复现新增测试
+
+只运行单元测试时使用 `python3 -B -m unittest discover -s tests`。本机回环需指定 `SB`、`CADDY`、`MIHOMO`，可选 `OPENSSL`。使用临时证书，保持操作系统信任库和代理设置不变。
+
+```bash
+python3 -B tests/smoke.py --recommended --naive
+python3 -B tests/smoke.py --ip --recommended --naive
+python3 -B tests/smoke.py --ip --naive
+```
+
+**下列命令仅供已准备的一次性 QEMU 测试机使用。** `onevpn.test` 在机内解析到 `127.0.0.1`，使用 `/root/lab.crt`、`/root/lab.key` 和仅虚拟机信任的 `/root/ca.crt`。运行 `mihomo35` 与 `mihomo` 分别对应 1.19.35、1.19.36。连接测试仅在临时客户端中指定实验室 CA，保留证书验证。`rotate` 会更换测试机的全部身份，测试前请保留一个空设备槽位和设备名 `spare`。
+
+```bash
+python3 -Bu tests/naive_vm.py --disposable-qemu
+python3 -Bu tests/naive_vm.py --disposable-qemu rotate
+# 推荐模式、默认订阅策略、IPv4 出口、8 个跳跃端口及独立设备 phone
+python3 -Bu tests/network_vm.py --disposable-qemu policy
+```
+
+上述结果不代表公网吞吐、移动设备实测或 ARM64 兼容性。
+
 ## v2.5.6 订阅端口和续期服务启动限制
 
 本版在 Debian 12、Ubuntu 22.04 和 Ubuntu 26.04 上运行 256 项单元测试。Windows 通过 254 项，跳过两项 POSIX 专用测试。下面的安装、服务和故障测试均在隔离的 QEMU 虚拟机上进行。

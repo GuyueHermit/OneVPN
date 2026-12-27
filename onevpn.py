@@ -32,11 +32,11 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.5.6"
+VERSION = "v2.6.0-beta.2"
 MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
-CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.NODES)))
+CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
 POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client")
 
 
@@ -53,7 +53,10 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
-                        help="新装推荐 5 个，lite 精简 2 个，full 全部 12 个。升级默认保留当前协议")
+                        help="新装推荐 6 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
+    naive = deploy.add_mutually_exclusive_group()
+    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（Mihomo 1.19.36+）")
+    naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用订阅、监听和密码")
     subscription = cmds.add_parser("subscription", help="查看或修改订阅策略，不重启代理核心")
     subscription.add_argument("--plan", action="store_true", help="预览订阅策略和容量，不写入")
     for target in (deploy, subscription):
@@ -68,7 +71,7 @@ def parser():
         target.add_argument("--remove-domain", action="append", default=[], metavar="域名",
                             help="撤销广告过滤例外。可重复指定")
         target.add_argument("--clear-allowlist", action="store_true", help="清空广告过滤例外")
-    deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.NODES))
+    deploy.add_argument("--only", help="自定义协议，用逗号分隔。all 表示全部。支持 " + ",".join(p.PROTOCOLS))
     deploy.add_argument("--port", action="append", default=[], metavar="NAME=PORT",
                         help="固定指定端口，如 --port web=7443。新装节点随机分配，订阅优先 TCP 443")
     hop = deploy.add_mutually_exclusive_group()
@@ -100,7 +103,7 @@ def parser():
     probes.add_argument("--connectivity", action="store_true", help="检查本机订阅和两个 204 目标，不下载测速文件")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
     node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
-    node.add_argument("node", choices=p.NODES)
+    node.add_argument("node", choices=p.PROTOCOLS)
     device = cmds.add_parser("device", help="独立设备订阅，不增开端口")
     device.add_argument("operation", choices=("list", "add", "url", "rotate", "remove"))
     device.add_argument("name", nargs="?")
@@ -141,9 +144,12 @@ def ask_address():
 
 
 def mode_summary(nodes):
-    label = ("精简" if set(nodes) == set(p.LITE) else
-             "推荐" if set(nodes) == set(p.RECOMMENDED) else
-             "完整" if set(nodes) == set(p.NODES) else "自定义")
+    group = set(nodes)
+    label = ("精简" if group == set(p.LITE) else
+             "推荐" if group in (set(p.RECOMMENDED), set(p.BETA_RECOMMENDED)) else
+             "完整" if group in (set(p.NODES), set(p.PROTOCOLS)) else "自定义")
+    if "naive" in group:
+        return f"{label}模式（{len(group)} 个协议，{len(group) + 1} 个节点）"
     return f"{label}模式（{len(nodes)} 个节点）"
 
 
@@ -152,31 +158,35 @@ def ask_custom():
     choices = {}
     for i, name in enumerate(CUSTOM_ORDER, 1):
         choices[str(i)] = name
-        print(f"  {i:2}  {p.NODES[name][2]}")
+        print(f"  {i:2}  {p.PROTOCOLS[name]}")
     while True:
         reply = input("输入协议编号，用空格或逗号隔开，例如 1,2 > ").strip()
         nodes = [choices.get(s, s) for s in re.split(r"[,，\s]+", reply)]
-        if all(n in p.NODES for n in nodes) and len(nodes) == len(set(nodes)):
+        if (all(n in p.PROTOCOLS for n in nodes) and len(nodes) == len(set(nodes))
+                and any(n in p.NODES for n in nodes)):
             return nodes
-        print("请至少选择一个有效编号，不要重复。按 Ctrl+C 可取消。")
+        print("请至少选择一个常规协议，不要重复。按 Ctrl+C 可取消。")
 
 
 def select_nodes(args, old):
     if args.only is not None:
         if args.mode in ("lite", "full", "recommended") or (args.mode == "custom" and args.only == "all"):
             raise ValueError("请单独使用 --mode 或 --only 协议列表。")
-        return list(p.NODES) if args.only == "all" else [n.strip() for n in args.only.split(",")]
+        return list(p.PROTOCOLS) if args.only == "all" else [n.strip() for n in args.only.split(",")]
     mode = args.mode
     interactive = not args.plan and sys.stdin.isatty()
-    if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme):
+    if mode is None and interactive and not (args.accept_tos or args.cert or args.port or args.acme
+                                              or args.naive or args.no_naive):
         choices = {"1": "lite", "2": "recommended", "3": "custom"}
         print("\n选择安装模式")
         print("  1  精简 " + "、".join(p.NODES[name][2] for name in p.LITE))
-        print("  2  推荐" + ("" if old else "（默认）") + " " + "、".join(p.NODES[name][2] for name in p.RECOMMENDED))
-        print(f"  3  自定义 从全部 {len(p.NODES)} 个协议中选择")
+        print("  2  推荐" + ("" if old else "（默认）") + " " + "、".join(p.PROTOCOLS[n] for n in p.BETA_RECOMMENDED))
+        print(f"  3  自定义 从全部 {len(p.PROTOCOLS)} 个协议中选择")
         if old:
-            print("  4  保留当前协议（默认）  " + mode_summary(old["nodes"]) + "  " + "、".join(old["nodes"]))
+            current = p.protocols(old)
+            print("  4  保留当前协议（默认）  " + mode_summary(current) + "  " + "、".join(current))
             choices["4"] = None
+        print("NaiveProxy 提供 HTTPS 和 QUIC，仅新版订阅包含，需 Mihomo 1.19.36+。")
         while True:
             hint = "保留当前协议" if old else "使用推荐模式"
             answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
@@ -189,12 +199,13 @@ def select_nodes(args, old):
             raise ValueError("自定义模式需要选择协议，请使用 --only hy2,reality 等。")
         return ask_custom()
     if mode == "full":
-        return list(p.NODES)
+        return list(p.PROTOCOLS)
     if mode == "lite":
         return list(p.LITE)
     if mode == "recommended" or not old:
-        return list(p.RECOMMENDED)
-    return list(old["nodes"])
+        return list(p.BETA_RECOMMENDED)
+    # A stale flag without a listener must not open a new port on upgrade.
+    return p.protocols(old) if old.get("naive_port") else list(old["nodes"])
 
 
 def fixed_ports(args):
@@ -381,9 +392,9 @@ def set_policy(args, cfg):
             cfg["health_check"] = policy
         else:
             keys = [k.strip() for k in policy.split(",")]
-            if (len(set(keys)) != len(keys) or not all(k in cfg["nodes"] and k in p.NODES for k in keys)):
+            if len(set(keys)) != len(keys) or not all(k in p.protocols(cfg) and k in p.PROTOCOLS for k in keys):
                 raise ValueError("--health-check 请使用 default、off、all 或不重复的已启用协议，例如 hy2,tuic。")
-            if "https" in keys and len(cfg["nodes"]) > 1:
+            if "https" in keys and len(p.protocols(cfg)) > 1:
                 raise ValueError("HTTPS CONNECT 仅支持 TCP，混合订阅不能将它加入自动检查组。")
             cfg["health_check"] = ",".join(keys)
     if args.probe == "google":
@@ -419,7 +430,15 @@ def check_params(args, old):
     for legacy in ("web_h3", "naive", "naive_port"):
         cfg.pop(legacy, None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
-    cfg["nodes"] = select_nodes(args, old)
+    selected = select_nodes(args, old)
+    custom = args.mode == "custom" or args.only not in (None, "all")
+    if selected.count("naive") > 1 or (custom and args.no_naive and "naive" in selected):
+        raise ValueError("NaiveProxy 不能重复选择，也不能同时指定 naive 和 --no-naive。")
+    cfg["nodes"] = [n for n in selected if n != "naive"]
+    if not cfg["nodes"]:
+        raise ValueError("为保留通用订阅，请至少选择一个常规协议，例如 --only reality,naive。")
+    if args.naive or ("naive" in selected and not args.no_naive):
+        cfg["naive"] = True
     set_policy(args, cfg)
     if args.hy2_hop is not None:
         if "hy2" not in cfg["nodes"]:
@@ -430,11 +449,14 @@ def check_params(args, old):
         cfg.pop("hy2_hop", None)
     for item in args.port:
         name, eq, port = item.partition("=")
-        if name not in p.PORTS or not eq or not port.isdecimal():
+        if (name not in p.PORTS and name != "naive") or not eq or not port.isdecimal():
             raise ValueError("端口格式错误，请使用 --port reality=8443 等。")
-        if name != "web" and name not in cfg["nodes"]:
+        if name != "web" and name not in p.protocols(cfg):
             raise ValueError(f"本次没有启用 {name}，请去掉对应 --port 或先在 --only 中选择该协议。")
-        cfg["ports"][name] = int(port)
+        if name == "naive":
+            cfg["naive_port"] = int(port)
+        else:
+            cfg["ports"][name] = int(port)
     if args.cert or args.key:
         if not args.cert or not args.key or args.acme:
             raise ValueError("请同时提供 --cert 和 --key，且不要同时使用 --acme。")
@@ -474,9 +496,11 @@ def show_hy2_client(cfg):
 
 def show_checks(cfg):
     show_hy2_client(cfg)
-    keys = p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default"))
+    keys = p.checked_nodes(p.protocols(cfg), cfg.get("health_check", "default"))
     if keys:
-        print("订阅自动检查  " + "、".join(p.NODES[k][2] for k in keys))
+        print("订阅自动检查  " + "、".join(p.PROTOCOLS[k] for k in keys))
+        if "naive" in keys:
+            print("Naive HTTPS 和 QUIC 只在 mihomo-naive.yaml 中参与自动检查。")
         print("自动组检测  " + p.check_url(cfg))
     else:
         print("订阅仅手动选择节点，不生成自动检查组。")
@@ -487,7 +511,7 @@ def show_checks(cfg):
 
 
 def show_ports(cfg):
-    print(mode_summary(cfg["nodes"]))
+    print(mode_summary(p.protocols(cfg)))
     show_checks(cfg)
     print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     print("\n需要允许的入站端口")
@@ -497,13 +521,24 @@ def show_ports(cfg):
     for (net, port), name in svc.ports_for(cfg).items():
         method = "TLS-ALPN-01" if cfg.get("challenge") == "tls" else "HTTP-01"
         label = {"web": "HTTPS 订阅", "acme": method + " 证书签发与续期"}.get(name)
-        print(f"  {port:5}/{net}   {name:<9} {label or p.NODES[name][2]}")
+        if name == "naive":
+            label = "Naive HTTPS" if net == "tcp" else "Naive QUIC"
+        print(f"  {port:5}/{net}   {name:<9} {label or p.PROTOCOLS[name]}")
     print("请同时检查云安全组与主机防火墙。")
+
+
+def subscription_links(cfg, token):
+    base = p.subscription_base(cfg, token)
+    if cfg.get("naive_port"):
+        print("推荐订阅（含 Naive HTTPS 和 QUIC，需 Mihomo 1.19.36+）")
+        print(base + "mihomo-naive.yaml")
+        print("通用订阅和浏览器导入（旧版 Clash、小火箭等，不含 Naive）")
+    print(base + "clash.yaml")
 
 
 def urls(cfg, cred):
     print("\n主链接（含广告过滤） · 请勿分享" if cfg.get("ads", True) else "\n主链接（广告过滤已关闭） · 请勿分享")
-    print(p.subscription_base(cfg, cred["token"]) + "clash.yaml")
+    subscription_links(cfg, cred["token"])
     print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到 Clash。")
     if (LIVE / "shadowrocket.yaml").is_file():
         print("小火箭请用 Safari 打开同一链接，点「一键导入」并选用配置。")
@@ -537,7 +572,7 @@ def subscription(args, previous, cred):
         return
     if deployment.JOURNAL.exists():
         raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
-    if cfg.get("naive_port") or cfg.get("web_h3"):
+    if cfg.get("web_h3") or bool(cfg.get("naive_port")) != bool(cfg.get("naive")):
         raise RuntimeError("检测到旧版监听设置，请先使用新安装包执行完整升级。")
     if args.plan:
         show_capacity(cfg, cred)
@@ -622,14 +657,16 @@ def device(args, cfg, cred):
         devices[name] = p.new_device(devices[name]["slot"])
     if op != "url":
         pem = live_pem()
-        p.credentials(cfg["host"], BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
+        p.credentials(cfg["host"], BIN / "sing-box", nodes=p.protocols(cfg), existing=cred)
         activate(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]))
     if op == "remove":
         print("已撤销设备链接和凭据", name)
     else:
+        if cfg.get("naive_port"):
+            nodes.append("naive")
         print("设备", name, "独立节点", "、".join(nodes))
         print("私密订阅，请勿分享")
-        print(p.subscription_base(cfg, devices[name]["token"]) + "clash.yaml")
+        subscription_links(cfg, devices[name]["token"])
 
 
 def check_owned():
@@ -811,8 +848,6 @@ def previous_ports(previous):
     # Account for the old listener only when reporting and checking retired ports.
     if previous.get("web_h3"):
         ports.add(("udp", previous["ports"]["web"]))
-    if previous.get("naive_port"):
-        ports.update((net, previous["naive_port"]) for net in ("tcp", "udp"))
     return ports
 
 
@@ -848,14 +883,14 @@ def show_hop_changes(previous, cfg):
 
 
 def changes(args, previous, cfg, protected=()):
-    before = set(previous["nodes"]) if previous else set()
-    after = set(cfg["nodes"])
+    before = set(p.protocols(previous)) if previous else set()
+    after = set(p.protocols(cfg))
     old_ports = previous_ports(previous)
     new_ports = set(svc.ports_for(cfg))
     if previous:
-        print("当前", mode_summary(before), "、".join(previous["nodes"]))
+        print("当前", mode_summary(before), "、".join(p.protocols(previous)))
     for label, names in (("新增", after-before), ("保留", after & before), ("停用", before-after)):
-        print(label + "协议", "、".join(k for k in p.NODES if k in names) or "无")
+        print(label + "协议", "、".join(k for k in p.PROTOCOLS if k in names) or "无")
     old_usage = old_ports | {("udp", n) for n in hop_ports(previous)}
     new_usage = new_ports | {("udp", n) for n in hop_ports(cfg)}
     print("新增端口", svc.format_ports(new_ports - old_usage) or "无")
@@ -901,7 +936,7 @@ def inspect_performance(args):
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"本机监听、TLS 或订阅异常（{type(exc).__name__}），请运行 sudo onevpn check。")
                 local = False
-            active = bool(p.checked_nodes(cfg["nodes"], cfg.get("health_check", "default")))
+            active = bool(p.checked_nodes(p.protocols(cfg), cfg.get("health_check", "default")))
             ok = performance.connectivity(cfg.get("egress", "dual"), p.check_url(cfg) if active else None)
             if cfg.get("hy2_hop") and cfg.get("hy2_client") != "fixed":
                 print("出口检测不经过客户端的 HY2 跳跃。若长连接周期性中断，可执行 "
@@ -939,8 +974,10 @@ def install_plan(args, previous, limited=False, credentials=None):
     if trial and not args.plan:
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
-    if previous and (previous.get("naive") or previous.get("naive_port")):
-        print("正式版将移除旧测试版的独立实验订阅、监听和专用凭据。主订阅和独立设备链接沿用。")
+    if cfg.get("naive"):
+        print("启用 NaiveProxy（HTTPS 和 QUIC）。Mihomo 1.19.36+ 请使用 mihomo-naive.yaml，原链接仍可用。")
+    elif previous and previous.get("naive_port"):
+        print("将停用 NaiveProxy，移除独立订阅、监听和专用密码。通用订阅和独立设备链接沿用。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
             and p.is_ip(previous["host"]) and (LIVE / "server.json").is_file()):
         old = json.loads((LIVE / "server.json").read_text(encoding="utf-8"))
@@ -1021,10 +1058,10 @@ def execute_command(args, resources):
             if not limited:
                 performance.notice()
             if limited:
-                print(mode_summary(cfg["nodes"]))
+                print(mode_summary(p.protocols(cfg)))
                 show_checks(cfg)
                 print("随机端口须在目标服务器以 root 预览。订阅优先 TCP 443，保留证书验证端口。")
-                print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
+                print("启用协议  " + "、".join(p.PROTOCOLS[n] for n in p.protocols(cfg)))
                 print("TCP 拥塞控制", "保留系统设置" if args.no_bbr else
                       "预检 BBRv3，换核需单独确认" if args.bbr == "v3" else "默认保留当前内核，尝试启用系统 BBR")
                 return
@@ -1033,11 +1070,11 @@ def execute_command(args, resources):
             print("出口和端口预检通过，可以继续安装或升级。")
             return
         print("代理出口  " + p.EGRESS[cfg["egress"]])
-        print("OneVPN  ·  " + mode_summary(cfg["nodes"]) + "  ·  默认" + p.check_label(cfg))
+        print("OneVPN  ·  " + mode_summary(p.protocols(cfg)) + "  ·  默认" + p.check_label(cfg))
         show_checks(cfg)
         if not args.no_bbr:
             print("自检后优先启用内核已有的 BBR。另装 BBRv3 内核需通过预检并单独确认。")
-        print("启用协议  " + "、".join(p.NODES[n][2] for n in cfg["nodes"]))
+        print("启用协议  " + "、".join(p.PROTOCOLS[n] for n in p.protocols(cfg)))
         if not p.is_ip(cfg["host"]):
             socket.getaddrinfo(cfg["host"], None, type=socket.SOCK_STREAM)
         old_ports = previous_ports(previous)
@@ -1081,7 +1118,7 @@ def execute_command(args, resources):
     elif op in ("status", "check", "restart"):
         if op == "restart":
             svc.ctl("restart", WEB, CORE)
-        print(f"{cfg['host']}  ·  {mode_summary(cfg['nodes'])}")
+        print(f"{cfg['host']}  ·  {mode_summary(p.protocols(cfg))}")
         print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
         kernel.status()
         print(svc.port_summary(cfg))
@@ -1118,7 +1155,7 @@ def execute_command(args, resources):
             devices = {name: p.new_device(item["slot"]) for name, item in cred.get("devices", {}).items()}
             cred = None
         if op == "rotate-node":
-            if args.node not in cfg["nodes"]:
+            if args.node not in p.protocols(cfg):
                 raise ValueError("该节点未启用。")
             p.forget_node(cred, args.node)
         if op == "rotate-link":
@@ -1132,13 +1169,12 @@ def execute_command(args, resources):
               and certs.ovpn_due(cred["ovpn"])):
             cred["ovpn"] = p.ovpn_identity(cfg["host"])
             print("OpenVPN 独立证书即将到期，正在更新。请刷新订阅或重新导入 client.ovpn。")
-        if op == "install" and cred:
-            for identity in (cred, *cred.get("devices", {}).values()):
-                identity.get("pw", {}).pop("naive", None)
-        cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
+        if op == "install" and cred and not cfg.get("naive"):
+            p.forget_node(cred, "naive")
+        cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=p.protocols(cfg), existing=cred)
         if op == "rotate-all" and devices:
             cred["devices"] = devices
-            p.credentials(cfg["host"], binaries / "sing-box", nodes=cfg["nodes"], existing=cred)
+            p.credentials(cfg["host"], binaries / "sing-box", nodes=p.protocols(cfg), existing=cred)
         files = p.render(cfg, cred, cert, key)
         if op == "install":
             files.update(network_docs)
@@ -1151,7 +1187,8 @@ def execute_command(args, resources):
             return
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
                  enable_bbr=op == "install" and not args.no_bbr, binaries=binaries, udp=udp)
-        print(f"已启用 {len(cfg['nodes'])} 个节点，本机检查通过。")
+        count = len(cfg["nodes"]) + (2 if cfg.get("naive_port") else 0)
+        print(f"已启用 {count} 个节点，本机检查通过。")
         if op == "rotate-all" and devices:
             print("设备链接也已更新。请运行 onevpn device url 设备名。")
         if op == "install":

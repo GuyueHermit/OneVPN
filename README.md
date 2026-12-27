@@ -1,6 +1,8 @@
-# OneVPN · 一键搭建个人代理
+# OneVPN · v2.6.0 Beta 2
 
-OneVPN 帮你把自己的云服务器（VPS）配置成个人代理。安装完成后，你会得到一条**私密订阅链接**。把链接粘贴到已有的客户端，或用浏览器打开它，下载客户端并一键导入。配置自带广告过滤，无需另装插件。
+**[这是 v2.6.0-beta.2 预发布版](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.0-beta.2)**，基于 [v2.5.6 正式版](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6)。新装推荐模式增加 NaiveProxy。如果不打算试用，请用[正式版安装说明](https://github.com/GuyueHermit/OneVPN/blob/main/README.md)。
+
+OneVPN 帮你把自己的云服务器（VPS）配置成个人代理。安装后把私密订阅链接粘贴到客户端，或用浏览器打开通用链接，下载客户端并一键导入。配置自带广告过滤，无需另装插件。
 
 **已经拿到链接？** 直接跳到[第三步，下载客户端或导入订阅](#第三步-在电脑或手机上导入订阅)。
 
@@ -12,7 +14,7 @@ OneVPN 帮你把自己的云服务器（VPS）配置成个人代理。安装完�
 2. 点击「远程连接」或「控制台」，用管理员账号登录。复制下面一整行，粘贴到**服务器的终端**里，按回车。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/install.sh | bash
 ```
 
 如果提示输入密码，请输入服务器账号的密码。输入时屏幕可能不显示字符，输完按回车即可。
@@ -23,15 +25,22 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 | 屏幕上的提示 | 它有什么用 | 第一次怎么选 |
 | --- | --- | --- |
-| 选择安装模式 | 决定有几条连接方式可供切换，客户端里叫「节点」 | **直接回车**用推荐的 5 个节点。输入 `1` 只装 2 个，输入 `3` 自己挑 |
+| 选择安装模式 | 决定有几条连接方式可供切换，客户端里叫「节点」 | **直接回车**用推荐的 6 个协议、7 个节点。输入 `1` 只装 2 个，输入 `3` 自己挑 |
 | 检测到公网 IP，或请输入服务器公网 IPv4 或域名 | 告诉电脑和手机去哪里连接 | 和服务器详情页一致就**直接回车**。不同或没检测到，就填刚才记下的公网 IPv4 |
 | 同意条款并开始安装？ | 申请保护订阅链接的 HTTPS 证书，之后自动续期 | 阅读 [Let’s Encrypt 条款](https://letsencrypt.org/repository/)，同意后输入 `y` 并回车 |
 | 选择代理访问网站时使用的出口 | 决定服务器用 IPv4 还是 IPv6 访问网站 | **直接回车**保留默认设置。即使只检测到一种网络，问是否禁用另一种时也可以回车 |
 | 检测到 UFW，允许放行缺少的端口？ | 允许设备通过服务器自带的防火墙连接 | 核对列出的端口，同意后输入 `y` 并回车 |
 
-精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 Trojan TLS、AnyTLS 和 TUIC v5。需要 Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
+精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 Trojan TLS、AnyTLS、TUIC v5 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
 
-按推荐模式安装，看到「**已启用 5 个节点，本机检查通过**」后，复制从 `https://` 开始、以 `/clash.yaml` 结尾的**完整一行**。如果里面有冒号和端口号，也要一起复制。
+按推荐模式安装，看到「**已启用 7 个节点，本机检查通过**」后，根据客户端选择一条链接。请复制从 `https://` 开始的**完整一行**，包括可能出现的端口号。
+
+| 使用场景 | 复制的链接结尾 | 推荐模式的节点数 |
+| --- | --- | --- |
+| 支持 Naive 的 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 及更新内核 | `/mihomo-naive.yaml` | 7 个，包括 Naive HTTPS 和 QUIC |
+| 旧版 Clash、小火箭、浏览器下载和导入，或不确定内核版本 | `/clash.yaml` | 原来的 5 个 |
+
+请核对客户端实际使用的内核版本。Mihomo 1.19.35 会拒绝包含 Naive 的整份订阅，遇到这种情况请换用通用链接。
 
 > **这条链接相当于密码。** 拿到它的人可以使用你的服务器。请勿分享链接或包含它的截图。如果不小心泄露了，请按[更换链接和密码的说明](docs/advanced.md#运维与安全)处理。
 
@@ -43,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 ### 方法一 用浏览器下载客户端并一键导入
 
-把完整链接粘贴到浏览器**地址栏**，打开「连接你的设备」页面。没有看到自己的设备时，展开「其他设备与客户端」。
+把 `/clash.yaml` 通用链接粘贴到浏览器**地址栏**，打开「连接你的设备」页面。没有看到自己的设备时，展开「其他设备与客户端」。客户端卡片及「一键复制链接」使用通用订阅。确认内核支持 Naive 后，可以点「导入含 Naive 的订阅」。
 
 | 设备 | 在网页上怎么做 |
 | --- | --- |
@@ -56,8 +65,8 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 ### 方法二 把链接粘贴到已有的客户端
 
-- 使用 **Clash Verge Rev、FlClash 或 Clash Meta** 时，打开「订阅」或「配置」，找到「添加」或「从链接导入」，粘贴主链接，保存并选中新配置。
-- 使用 **Shadowrocket** 时，打开「配置 → ＋」，粘贴同一条链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
+- 使用 **Clash Verge Rev、FlClash 或 Clash Meta** 时，打开「订阅」或「配置」，找到「添加」或「从链接导入」，粘贴与内核相符的链接，保存并选中新配置。
+- 使用 **Shadowrocket** 时，打开「配置 → ＋」，粘贴通用链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
 
 ## 第四步 打开连接
 
@@ -99,7 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 **能自己决定哪些节点参加自动测速吗？**
 
-可以。默认只测推荐的 5 种协议中已启用的节点，其他节点仍可手选。执行 `sudo onevpn subscription --health-check off` 可改为仅手选，恢复时将 `off` 换成 `default`。修改后刷新订阅即可，代理核心无需重启。详见[自动测速设置](docs/advanced.md#自动测速设置)。
+可以。默认只测推荐协议中已启用且当前订阅包含的节点，其他节点仍可手选。执行 `sudo onevpn subscription --health-check off` 可改为仅手选，恢复时将 `off` 换成 `default`。修改后刷新订阅即可，代理核心无需重启。详见[自动测速设置](docs/advanced.md#自动测速设置)。
 
 **网站被广告过滤误拦了怎么办？**
 
@@ -109,7 +118,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。程序和运行配置一致时，安装器会尽量保留现有连接。涉及证书、端口或节点变化时，连接可能短暂中断。
 
-**从 v2.5.4 或 v2.5.5 升级到 v2.5.6**，保留原设置和端口时可继续使用原链接。若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
+**从正式版升级**时，选 `2` 会切换到本版推荐的 6 个协议。如果只想在原有协议上增加 NaiveProxy，请在上面的 Beta 2 安装命令末尾把 `| bash` 改为 `| bash -s -- --naive`。**从 Beta 1 升级**会保留已启用的 Naive 端口和凭据，原先未启用的仍然关闭。详见[启用、停用和退回正式版](docs/advanced.md#naiveproxy)。
+
+若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
 
 小火箭用户请更新「配置」里的 OneVPN，或用 Safari 打开原链接重新导入。如果提示订阅地址已变更，请改用新链接。
 

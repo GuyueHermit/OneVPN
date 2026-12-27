@@ -169,7 +169,7 @@ class Tests(unittest.TestCase):
         stack.enter_context(patch.object(onevpn.performance, "STATE", onevpn.LIVE / "udp.json"))
         stack.enter_context(patch.object(onevpn.kernel, "read_state", return_value={}))
         stack.enter_context(patch.object(bbr, "current", return_value="cubic"))
-        self.cfg = config("--mode", "full")
+        self.cfg = config("--mode", "full", "--no-naive")
         vp = {k: k + "-test\n" for k in ("ca.crt", "client.crt", "client.key", "server.crt", "server.key", "wrap")}
         with patch.object(profiles, "keypair", example_keys), patch.object(profiles, "ovpn_identity", return_value=vp):
             self.cred = profiles.credentials(self.cfg["host"], "dummy")
@@ -398,6 +398,23 @@ class Tests(unittest.TestCase):
                     native = {f for k, f in [("wg", "wg.conf"), ("ovpn", "client.ovpn")] if k in subset}
                     self.assertEqual(set(profiles.native_files(cfg, cred)), native)
 
+                    # Adding Naive must be purely additive for every valid
+                    # selection of regular protocols, including OpenVPN only.
+                    beta = dict(cfg, naive=True, naive_port=21234)
+                    profiles.credentials(cfg["host"], "dummy", nodes=profiles.protocols(beta), existing=cred)
+                    extended, extra = profiles.server_and_clients(beta, cred, "crt", "key")
+                    self.assertEqual(extended["inbounds"].pop()["tag"], "naive")
+                    self.assertEqual(extended, server)
+                    self.assertEqual(set(profiles.bindings(beta)) - set(profiles.bindings(cfg)),
+                                     {("tcp", 21234), ("udp", 21234)})
+                    group = profiles.profile(list(extra.values()))["proxy-groups"][1]
+                    allowed = {profiles.NODES[k][2] for k in profiles.RECOMMENDED if k in subset}
+                    self.assertEqual(set(group["proxies"]), allowed | {"Naive HTTPS", "Naive QUIC"})
+                    for key in profiles.NAIVE_NAMES:
+                        self.assertEqual(extra.pop(key)["type"], "naive")
+                    self.assertEqual(proxies, extra)
+                    self.assertEqual(profiles.native_files(cfg, cred), profiles.native_files(beta, cred))
+
     def test_mode_menu_and_invalid_choices(self):
         args = onevpn.parser().parse_args(["install"])
         for replies, expected in [(["1"], list(profiles.LITE)), (["invalid", "2"], list(profiles.RECOMMENDED)),
@@ -407,14 +424,14 @@ class Tests(unittest.TestCase):
             with patch.object(sys.stdin, "isatty", return_value=True), \
                  patch("builtins.input", side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(onevpn.check_params(args, self.cfg)["nodes"], expected)
-        for cfg in (self.cfg, config(), config("--only", "wg,ss"), config("--only", "hy2,reality,trojan,ss")):
+        for cfg in (self.cfg, config("--no-naive"), config("--only", "wg,ss"), config("--only", "hy2,reality,trojan,ss")):
             with patch.object(sys.stdin, "isatty", return_value=True), \
                  patch("builtins.input", return_value="4"), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(onevpn.check_params(args, cfg), cfg)
 
     def test_menu_defaults_to_preserving_installed_nodes(self):
         args = onevpn.parser().parse_args(["install"])
-        for old in (config(), self.cfg, config("--only", "hy2,reality,trojan,ss"), config("--only", "wg")):
+        for old in (config("--no-naive"), self.cfg, config("--only", "hy2,reality,trojan,ss"), config("--only", "wg")):
             with patch.object(sys.stdin, "isatty", return_value=True), \
                  patch("builtins.input", return_value="") as ask, contextlib.redirect_stdout(io.StringIO()) as out:
                 cfg = onevpn.check_params(args, old)
@@ -645,7 +662,8 @@ class Tests(unittest.TestCase):
             self.assertIn("HTTP-01", log.getvalue())
             self.assertNotIn("13443/tcp", log.getvalue())
             self.assertIn("9443/tcp", log.getvalue())
-        self.assertIn("推荐模式（5 个节点）", log.getvalue())
+        self.assertIn("推荐模式（6 个协议，7 个节点）", log.getvalue())
+        self.assertIn("NaiveProxy", log.getvalue())
         self.assertNotIn("1194/udp", log.getvalue())
         install.assert_not_called()
         obtain.assert_not_called()
@@ -942,7 +960,9 @@ class Tests(unittest.TestCase):
         self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
         self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))
         with patch.object(sys.stdin, "isatty", return_value=False):
-            self.assertEqual(settings, onevpn.check_params(args, settings))
+            self.assertTrue(settings["naive"])
+            # The installed state also has the port allocated by preflight.
+            self.assertEqual(settings, onevpn.check_params(args, dict(settings, naive_port=25555)))
 
     def test_no_ip_detection_can_use_domain(self):
         args = onevpn.parser().parse_args(["install"])

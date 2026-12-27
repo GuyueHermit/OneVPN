@@ -322,6 +322,8 @@ def random_nodes(settings, previous, fixed, credentials=None):
 def random_hop(settings):
     """Pick eight adjacent ports after allocating every ordinary listener."""
     excluded = set(settings["ports"].values()) | reserved_ports() | {p for _, p in proc_ports()}
+    if settings.get("naive_port"):
+        excluded.add(settings["naive_port"])
     dynamic = ephemeral()
     for start in port_order():
         if start + 7 >= 30000:
@@ -379,13 +381,17 @@ def preflight(settings, previous, fixed=(), credentials=None):
                     or not free("udp", port, allow_own=False)):
                 raise RuntimeError(f"跳跃端口 {port} 与当前服务、保留端口或临时端口范围冲突。")
     excluded = set(ports.values()) | {port for _, port in taken} | reserved | extras
+    old_naive = (previous or {}).get("naive_port")
+    requested = settings.get("naive_port") if "naive" in fixed else None
+    if settings.get("naive") and (requested or old_naive):
+        excluded.add(requested or old_naive)
     order = port_order()
     candidates = (port for port in order if port not in excluded and port not in dynamic)
     assigned = set()
     for name in ["web", *sorted(settings["nodes"], key=lambda n: (n not in fixed, n in fresh, n in pending))]:
         current = ports[name]
         nets = transports(name)
-        if name not in fresh and current not in extras and all(
+        if name not in fresh and current not in extras and current != requested and all(
                 (net, current) not in assigned and not (net == "tcp" and current == challenge)
                 and free(net, current) for net in nets):
             assigned.update((net, current) for net in nets)
@@ -400,6 +406,20 @@ def preflight(settings, previous, fixed=(), credentials=None):
         assigned.update((net, replacement) for net in nets)
         print(f"{name} 随机分配 {replacement}/{'、'.join(nets)}。" if name in fresh else
               f"{name} 的 {current}/{'、'.join(nets)} 不可用，已自动改用 {replacement}。", flush=True)
+    if settings.get("naive"):
+        def available(port):
+            return (port not in reserved and port not in extras and port != challenge
+                    and all((net, port) not in assigned and free(net, port, allow_own=port == old_naive)
+                            for net in ("tcp", "udp")))
+
+        if requested is not None and not available(requested):
+            raise RuntimeError(f"指定的 NaiveProxy 端口 {requested} 必须同时可用 TCP 和 UDP，且不能与跳跃范围冲突。")
+        port = requested or (old_naive if old_naive and available(old_naive) else None)
+        port = port or next((n for n in candidates if available(n)), None)
+        if not port:
+            raise RuntimeError("找不到同时可用的 NaiveProxy TCP 和 UDP 端口。")
+        settings["naive_port"] = port
+        print(f"NaiveProxy 使用 {port}/tcp（HTTPS）和 {port}/udp（QUIC）。")
     settings.pop("web_h3", None)  # Drop the legacy web transport on upgrade.
     bindings(settings)
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
@@ -411,9 +431,11 @@ def verify_web(settings, token, documents, *, leaf=None):
     checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
     if "shadowrocket.yaml" in documents:
         checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
-    checks.append(("", None, "OneVPN"))
+    checks.append(("clash.yaml", None, "OneVPN"))
+    if "mihomo-naive.yaml" in documents:
+        checks.append(("mihomo-naive.yaml", None, "OneVPN"))
     for filename, expected, agent in checks:
-        path = f"/s/{token}/{filename}" if filename else "/s/invalid/clash.yaml"
+        path = f"/s/{token if expected is not None else 'invalid'}/{filename}"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
             with context.wrap_socket(tcp, server_hostname=host) as conn:
                 if leaf is not None and conn.getpeercert(binary_form=True) != leaf:
@@ -438,6 +460,8 @@ def health(settings, token, directory=LIVE, seconds=15, retired=()):
             docs[name] = (directory / name).read_text(encoding="utf-8")
     if "clash.yaml" not in docs:
         raise RuntimeError("缺少完整订阅。")
+    if bool(settings.get("naive_port")) != ("mihomo-naive.yaml" in docs):
+        raise RuntimeError("NaiveProxy 监听与订阅文件不一致。")
     leaf = None
     if (directory / "web.json").is_file():
         web = json.loads((directory / "web.json").read_text(encoding="utf-8"))

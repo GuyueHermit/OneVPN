@@ -2,7 +2,7 @@ name: Verify OneVPN
 
 on:
   push:
-    branches: [main, 'release/**']
+    branches: [main, 'release/**', 'beta/**']
     tags: ['v*']
   pull_request:
     branches: [main]

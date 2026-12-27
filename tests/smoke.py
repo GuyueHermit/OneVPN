@@ -1,6 +1,6 @@
 """End-to-end tests using the actual three engines and an ephemeral HTTPS origin.
 
-Usage: SB=... CADDY=... MIHOMO=... python3 tests/smoke.py [--ip]
+Usage: SB=... CADDY=... MIHOMO=... python3 tests/smoke.py [--ip] [--recommended] [--naive]
 These tests never install a certificate in the operating system or change system proxy settings.
 """
 import concurrent.futures
@@ -124,7 +124,9 @@ def main(root):
     ports = {"web": pick(used), **{k: pick(used, v[1]) for k, v in p.NODES.items()}}
     chosen = p.LITE if "--lite" in sys.argv else p.RECOMMENDED if "--recommended" in sys.argv else p.NODES
     settings = {"host": HOST, "nodes": list(chosen), "ports": ports}
-    credentials = p.credentials(HOST, SB, OPENSSL, nodes=settings["nodes"])
+    if "--naive" in sys.argv:
+        settings.update(naive=True, naive_port=pick(used, "tcp udp"))
+    credentials = p.credentials(HOST, SB, OPENSSL, nodes=p.protocols(settings))
     test_certificates(root, HOST)
     cert, key = Path("cert.pem").read_text(), Path("key.pem").read_text()
     files = p.render(settings, credentials, cert, key)
@@ -151,6 +153,8 @@ def main(root):
         run(SB, "check", "-c", "server.json")
         run(C, "validate", "--config", "web.json")
         run(M, "-d", str(root), "-t", "-f", "mihomo-bdp.yaml")
+        if settings.get("naive"):
+            run(M, "-d", str(root), "-t", "-f", "mihomo-naive.yaml")
         profiles = ["clash.yaml", "compat.yaml"]
         if "--shadowrocket" in sys.argv:
             if os.getenv("SR_GEO"):
@@ -286,8 +290,19 @@ def main(root):
             data = get("/s/" + credentials["token"] + "/" + name, 200)
             assert data == files[name]
         mobile = "--shadowrocket" in sys.argv
+        extra = primary.replace("clash.yaml", "mihomo-naive.yaml")
+        get("/s/wrong/mihomo-naive.yaml", 404)
+        if settings.get("naive"):
+            assert "Mihomo 1.19.36+" in desktop
+            assert "clash://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{extra}", safe="") in desktop
+            assert get(extra, 200, windows, "text/html") == files["mihomo-naive.yaml"]
+        else:
+            get(extra, 404)
+            assert "mihomo-naive.yaml" not in desktop
         if "--bdp" in sys.argv:
             primary = primary.replace("clash.yaml", "mihomo-bdp.yaml")
+        elif settings.get("naive") and not mobile:
+            primary = extra
         clients = yaml.safe_load(get(primary, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
         print("HTTPS subscription and 404 checks passed.", flush=True)
 
@@ -296,9 +311,15 @@ def main(root):
         listeners = []
         entries = {}
         names = [name for name in settings["nodes"] if not (mobile and name == "ovpn")]
+        if primary == extra:
+            names.extend(p.NAIVE_NAMES)
         assert len(names) == len(clients)
         for name, client in zip(names, clients):
-            assert client["name"].endswith(p.NODES[name][2])
+            if name in p.NAIVE_NAMES:
+                assert client["name"] == p.NAIVE_NAMES[name] and client["type"] == "naive"
+                client["ca"] = Path("root.pem").read_text()
+            else:
+                assert client["name"].endswith(p.NODES[name][2])
             entries[name] = pick(used)
             listeners.append({"name": "test-" + name, "type": "mixed", "listen": IP,
                               "port": entries[name], "proxy": client["name"]})

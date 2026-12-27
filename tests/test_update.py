@@ -233,7 +233,10 @@ class Update(unittest.TestCase):
                 for mode in (["--plan"], []):
                     args = onevpn.parser().parse_args(["install", *mode, *flags])
                     with patch.object(sys.stdin, "isatty", return_value=False):
-                        self.assertEqual(onevpn.check_params(args, old), dict(old, nodes=list(want)))
+                        expected = dict(old, nodes=list(want))
+                        if "full" in flags:
+                            expected["naive"] = True
+                        self.assertEqual(onevpn.check_params(args, old), expected)
 
     def test_limited_preview(self):
         with patch.object(os, "geteuid", return_value=1001, create=True), patch.object(sys, "platform", "linux"), \

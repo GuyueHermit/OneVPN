@@ -257,7 +257,7 @@ def capacity():
     assert not cred.get("devices")
     count = 32
     cred["devices"] = {f"d{i}": app.p.new_device(i+3) for i in range(count)}
-    app.p.credentials(cfg["host"], svc.BIN / "sing-box", nodes=cfg["nodes"], existing=cred)
+    app.p.credentials(cfg["host"], svc.BIN / "sing-box", nodes=app.p.protocols(cfg), existing=cred)
     files = app.p.render(cfg, cred, pem["certificate"], pem["key"])
     import fcntl
     with (svc.DATA / "lock").open("a") as lock:

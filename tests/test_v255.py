@@ -44,7 +44,7 @@ class Local(unittest.TestCase):
         self.set(d, "TX", self.tx)
         self.set(d, "JOURNAL", self.pending)
         self.set(d, "atomic", lambda path, body, *a: path.write_text(body, encoding="utf-8"))
-        self.cfg = config()
+        self.cfg = config("--no-naive")
         with patch.object(p, "keypair", side_effect=example_keys):
             self.cred = p.credentials(self.cfg["host"], None, nodes=self.cfg["nodes"])
             self.cred["devices"] = {"phone": p.new_device(3)}
@@ -421,7 +421,7 @@ class MigrationAndDiagnosis(Local):
     def test_retire_experimental_flags_and_ports(self):
         previous = dict(self.cfg, ports=dict(self.cfg["ports"], hy2=25555),
                         naive=True, naive_port=20998, web_h3=True, health_check="off")
-        new = app.check_params(args("install", "--plan"), previous)
+        new = app.check_params(args("install", "--plan", "--no-naive"), previous)
         for key in ("naive", "naive_port", "web_h3"):
             self.assertNotIn(key, new)
         self.assertEqual(new["health_check"], "off")
@@ -432,7 +432,7 @@ class MigrationAndDiagnosis(Local):
         self.assertNotIn("naive", p.NODES)
         self.assertFalse(any("naive" in name for name in p.render(new, self.cred, "crt", "key")))
 
-    def test_stable_install_retires_only_obsolete_identity_fields(self):
+    def test_no_naive_retires_only_obsolete_identity_fields(self):
         original = copy.deepcopy(self.cred)
         for obj in [self.cred, self.cred["devices"]["phone"]]:
             obj["pw"]["naive"] = "old-experimental-key"
@@ -449,7 +449,7 @@ class MigrationAndDiagnosis(Local):
         self.mock(app.certs, "obtain", return_value=("crt", "key"))
         self.mock(app, "urls")
         activate = self.mock(app, "activate")
-        app.execute(args("install", "--no-bbr"))
+        app.execute(args("install", "--no-bbr", "--no-naive"))
         self.assertEqual(activate.call_args.args[1], original)
         self.assertEqual(activate.call_args.kwargs["retired"], {("tcp", 20997), ("udp", 20997)})
 

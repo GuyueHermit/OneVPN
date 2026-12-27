@@ -26,7 +26,7 @@ class Defaults(unittest.TestCase):
         self.assertNotIn("hy2_hop", cfg)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(onevpn.select_nodes(onevpn.parser().parse_args(["install"]), None), cfg["nodes"])
+            self.assertEqual(onevpn.select_nodes(onevpn.parser().parse_args(["install"]), None), p.protocols(cfg))
         self.assertEqual(len(config("--mode", "full")["nodes"]), 12)
         self.assertEqual(config("--mode", "lite")["nodes"], ["reality", "hy2"])
         with self.assertRaises(ValueError):

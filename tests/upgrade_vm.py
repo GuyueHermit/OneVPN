@@ -19,7 +19,7 @@ def menus():
         start = snapshot()
         preview = install("--plan")
         assert snapshot() == start
-        summary = app.mode_summary(cfg["nodes"])
+        summary = app.mode_summary(app.p.protocols(cfg))
         assert summary in preview and "停用协议 无" in preview and "新增端口 无" in preview
         interactive = sp.run(["script", "-qec", "bash OneVPN.sh --no-bbr --cache /root/cache", "/dev/null"],
                              input="\n\n", text=True, capture_output=True, timeout=120, check=True)

@@ -31,6 +31,11 @@ NODES = {
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("reality", "hy2")
 RECOMMENDED = (*LITE, "trojan", "anytls", "tuic")
+# Keep the stable protocol table and state readable by v2.5.6 on downgrade.
+# One extra listener exposes two distinct clients in the opt-in Mihomo export.
+PROTOCOLS = {**{k: v[2] for k, v in NODES.items()}, "naive": "NaiveProxy"}
+BETA_RECOMMENDED = (*RECOMMENDED, "naive")
+NAIVE_NAMES = {"naive-https": "Naive HTTPS", "naive-quic": "Naive QUIC"}
 CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
               "cloudflare": "https://cp.cloudflare.com/generate_204"}
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
@@ -154,6 +159,10 @@ def transports(name):
     return ("tcp" if name == "web" else NODES[name][1]).split()
 
 
+def protocols(settings):
+    return [*settings["nodes"], "naive"] if settings.get("naive") else list(settings["nodes"])
+
+
 def bindings(settings, pending=()):
     used = {}
     if not settings.get("cert"):
@@ -174,6 +183,12 @@ def bindings(settings, pending=()):
             if (net, port) in used:
                 raise ValueError(f"{name} 与 {used[net, port]} 的 {port}/{net} 端口冲突。")
             used[net, port] = name
+    if "naive_port" in settings:
+        port = settings["naive_port"]
+        for net in ("tcp", "udp"):
+            if not 1 <= port <= 65535 or (net, port) in used:
+                raise ValueError(f"NaiveProxy 端口 {port}/{net} 无效或冲突。")
+            used[net, port] = "naive"
     return used
 
 
@@ -224,7 +239,7 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
     for name in nodes:
         if name in ("reality", "tuic", "vless", "vmess") and name not in cred["uuid"]:
             cred["uuid"][name] = str(uuid.uuid4())
-        if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https") and name not in cred["pw"]:
+        if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https", "naive") and name not in cred["pw"]:
             cred["pw"][name] = secrets.token_urlsafe(24)
         if name == "ss" and name not in cred:
             cred["ss"] = random_key()
@@ -245,7 +260,7 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
         if "wg" in nodes and "wg_client" not in item:
             item["wg_client"] = keypair(binary, "wg")
             item["wg_psk"] = random_key()
-        credentials(host, binary, openssl, nodes=[n for n in nodes if n in DEVICE_NODES], existing=item)
+        credentials(host, binary, openssl, nodes=[n for n in nodes if n in DEVICE_NODES or n == "naive"], existing=item)
         for k in ("reality", "short_id", "wg_server"):
             item.pop(k, None)
     return cred
@@ -356,6 +371,17 @@ def server_and_clients(settings, cred, cert, key):
         (endpoints if name in ("wg", "ovpn") else incoming).append(server)
         proxies[name] = client
 
+    if settings.get("naive_port"):
+        port = settings["naive_port"]
+        auth = {"username": "onevpn", "password": pw["naive"]}
+        # Omitting network lets sing-box accept HTTPS and QUIC on the same number.
+        incoming.append({"type": "naive", "tag": "naive", "listen": "::", "listen_port": port,
+                         "users": [auth], "tls": tls.copy()})
+        for name, label in NAIVE_NAMES.items():
+            proxies[name] = {"name": label, "type": "naive", "server": host, "port": port,
+                             "protocol": name.split("-")[1], "udp": True, "udp-over-tcp": True,
+                             "udp-over-tcp-version": 2, **auth}
+
     # Resolve first, so that a DNS name pointing at a private address is also filtered.
     strategy = "prefer_ipv4" if family == "dual" else family + "_only"
     rules = [{"action": "resolve", "strategy": strategy},
@@ -455,14 +481,19 @@ def checked_nodes(keys, policy="default"):
     """Intersect with this export. Never promote an excluded node as a fallback."""
     if policy == "off":
         return []
-    allowed = RECOMMENDED if policy == "default" else (
+    allowed = BETA_RECOMMENDED if policy == "default" else (
         keys if policy == "all" else policy.split(","))
+    if "naive" in allowed:
+        allowed = (*allowed, *NAIVE_NAMES)
     # Preserve UDP on mixed subscriptions. HTTPS CONNECT is TCP only.
     return [k for k in keys if k in allowed and (k != "https" or len(keys) == 1)]
 
 
 def check_label(settings):
-    checked = checked_nodes(settings["nodes"], settings.get("health_check", "default"))
+    policy = settings.get("health_check", "default")
+    checked = checked_nodes(protocols(settings), policy)
+    if checked == ["naive"]:
+        return "仅新版订阅自动优选"
     return "稳定优先" if checked else "手动选择"
 
 
@@ -473,11 +504,13 @@ def check_url(policy):
 def base_profile(nodes, *, inline, family="dual", health_check="default", prefix="", policy=None):
     names = [p["name"] for p in nodes]
     by_name = {prefix + info[2]: key for key, info in NODES.items()}
+    by_name.update({prefix + name: k for k, name in NAIVE_NAMES.items()})
     available = {by_name.get(name, name): name for name in names}
     checked = checked_nodes(available, health_check)
     groups = [{"name": "OneVPN", "type": "select", "proxies": [*names, "DIRECT"]}]
     if checked:
-        rank = {k: i for i, k in enumerate((*RECOMMENDED, "snell", "ss"))}
+        priority = ("reality", "naive-https", *RECOMMENDED[1:], "naive-quic", "snell", "ss")
+        rank = {k: i for i, k in enumerate(priority)}
         ordered = sorted(checked, key=lambda k: rank.get(k, len(rank)))
         stable, fast = prefix + "稳定优先", prefix + "自动优选"
         groups[0]["proxies"][:0] = [stable, fast]
@@ -612,6 +645,9 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
 
 
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
+    # Older Mihomo versions reject the entire document on an unknown type.
+    naive = [v for v in proxies.values() if v["type"] == "naive"]
+    proxies = {k: v for k, v in proxies.items() if v["type"] != "naive"}
     nodes = list(proxies.values())
     if hop and (policy or {}).get("hy2_client") != "fixed":
         # Fixed-port compatibility and iOS exports must not inherit this option.
@@ -619,6 +655,8 @@ def subscriptions(proxies, family="dual", hop=None, health_check="default", *, p
                  if k == "hy2" else v for k, v in proxies.items()]
     docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy)),
             "proxies.yaml": yaml_text({"proxies": nodes})}
+    if naive:
+        docs["mihomo-naive.yaml"] = yaml_text(profile(nodes + naive, family, health_check, policy=policy))
     if "hy2" in proxies:
         # Keep initial windows and all generic / compatibility profiles unchanged.
         optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
@@ -874,6 +912,14 @@ def import_route(settings, token):
     url = html.escape(base + "shadowrocket.yaml", quote=True)
     clash = quote(base + "clash.yaml", safe="")
     count = sum(n != "ovpn" for n in settings["nodes"])
+    beta = ""
+    if settings.get("naive_port"):
+        extra = quote(base + "mihomo-naive.yaml", safe="")
+        # The first nav moves into the optional client list. Leave this second
+        # one visible without changing the browser assets on stable upgrades.
+        beta = f"""<nav aria-label="NaiveProxy"><strong>NaiveProxy · 仅限 Mihomo 1.19.36+</strong>
+<a href="clash://install-config?url={extra}">导入含 Naive 的订阅</a>
+<a href="mihomo-naive.yaml">查看 YAML</a></nav>"""
     ios = ""
     if count:
         ios = f"""<article class="ios"><h2><span>Shadowrocket<small>iPhone · iPad</small></span></h2>
@@ -885,7 +931,7 @@ def import_route(settings, token):
 <meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
 <link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
 <body><main><header><b>OneVPN<small>{'广告过滤' if settings.get('ads', True) else '过滤已关'}</small></b>
-<h1>连接你的设备</h1><span>{len(settings['nodes'])} 个协议 · 中国大陆直连 · {check_label(settings)}</span></header>
+<h1>连接你的设备</h1><span>{len(protocols(settings))} 个协议 · 中国大陆直连 · {check_label(settings)}</span></header>
 <section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
 <a download href="windows">↓ 下载客户端</a>
 <a href="clash://install-config?url={clash}">一键导入</a></article>
@@ -894,7 +940,7 @@ def import_route(settings, token):
 <a download href="android">↓ 下载 APK</a>
 <a href="flclash://install-config?url={clash}">一键导入</a></article>
 <details hidden><summary>其他设备与客户端</summary></details>
-<nav><a href="clashmeta://install-config?url={clash}">导入 Clash Meta</a></nav>
+<nav><a href="clashmeta://install-config?url={clash}">导入 Clash Meta</a></nav>{beta}
 <aside>没有列出你的客户端？<button hidden aria-live="polite">一键复制链接</button>
 <input hidden readonly aria-label="订阅链接"><noscript>请复制地址栏链接</noscript></aside></section>
 <script src="copy.js" integrity="{COPY_HASH}" defer></script>
@@ -920,10 +966,13 @@ def subscription_bodies(docs, common=None):
     response from request-local variables, never from a header or query parameter.
     """
     parts = {}
+    # Split the optional suffix so the regular proxy list can be shared
+    # with the Naive export, still strictly within this token.
+    split = r"(?m)(?=^(?:[a-z][a-z-]*:|- name: Naive HTTPS$))"
     for name, body in docs.items():
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
-        parts[name] = re.split(r"(?m)(?=^[a-z][a-z-]*:)", body) if name.endswith(".yaml") else [body]
+        parts[name] = re.split(split, body) if name.endswith(".yaml") else [body]
     # These sections contain policy, names and destinations only. Never hoist
     # proxies, URI lists, device paths or download pages into the common handler.
     def policy_only(part):
@@ -1003,7 +1052,11 @@ def device_profiles(settings, cred, cert, key, config, proxies):
                 client[k].update(ip=ip, ipv6=ip6)
                 continue
             user = obj["users"][0]
-            if k == "https":
+            if k == "naive":
+                user["username"] = "device-" + name
+                for client_key in NAIVE_NAMES:
+                    client[client_key]["username"] = user["username"]
+            elif k == "https":
                 user["username"] = client[k]["username"] = "device-" + name
             else:
                 user["name"] = "device-" + name
@@ -1086,7 +1139,7 @@ def estimate(settings, credentials, pem):
                 "ovpn": {k: ("x" * 64 + "\n") * (4 if k.endswith(".key") else 12)
                          for k in ("ca.crt", "server.crt", "server.key", "client.crt", "client.key", "wrap")},
                 **item,
-                "pw": {**dict.fromkeys(NODES, "x" * 32), **item.get("pw", {})},
+                "pw": {**dict.fromkeys(PROTOCOLS, "x" * 32), **item.get("pw", {})},
                 "uuid": {**dict.fromkeys(NODES, "u" * 36), **item.get("uuid", {})}}
 
     master = identity(0, saved)
