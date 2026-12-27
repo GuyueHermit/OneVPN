@@ -52,6 +52,8 @@ class History(Isolated):
         self.mock(svc, "reserved_ports", return_value=set())
         self.mock(svc, "ephemeral", return_value=range(32768, 61000))
         self.mock(svc, "port_order", return_value=range(15100, 15300))
+        # Port previews must not inspect UFW on a developer's machine or CI runner.
+        self.mock(fw, "shutil").which.return_value = None
 
     @staticmethod
     def step(previous, *flags, cred=None):
