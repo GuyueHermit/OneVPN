@@ -68,6 +68,7 @@ cat > "$src/portal.py" <<'ONEVPN_PORTAL_END'
 import base64
 import hashlib
 import html
+import json
 import re
 from functools import lru_cache
 from urllib.parse import quote
@@ -186,6 +187,7 @@ def client(key, platform, packages, naive):
     if key == "oc":
         assert all(package + "-github" in downloads.OFFICIAL for package in packages)
         download += (f'<div class="alternative"><span>下载慢？</span>'
+                     '<button type="button" class="method" hidden>分段下载</button>'
                      f'<a class="official" href="{packages[0]}-github" target="_blank" '
                      f'rel="noopener noreferrer" referrerpolicy="no-referrer" '
                      f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a></div>')
@@ -276,6 +278,12 @@ def template(naive, shadow, stats, policy, filter_label):
 <div class="art" aria-hidden="true"></div>{icon("note")}{icon("spark")}</div>
 <div id="notice" role="status" aria-live="polite"></div>
 <div class="sheet"><div class="panels">{panels}</div>
+<section id="transfer" hidden aria-label="安装包下载">
+<div class="transfer-line"><strong id="file-label"></strong><span id="file-status" role="status"></span></div>
+<progress aria-label="下载进度"></progress>
+<div class="transfer-line"><span id="file-stats"></span><div class="transfer-controls">
+<a id="save-file" hidden>再次保存</a><button id="continue-file" hidden>继续下载</button>
+<button id="cancel-file">取消</button></div></div></section>
 <div class="copy-group"><button id="copy" hidden aria-label="一键复制链接">{icon("copy")}复制订阅链接</button>
 <input id="manual" hidden readonly aria-label="订阅链接"></div>
 <noscript>点击对应客户端的按钮，或复制地址栏中的订阅链接到客户端。</noscript>
@@ -285,7 +293,8 @@ def template(naive, shadow, stats, policy, filter_label):
 <details id="help"><summary>{icon("help")}下载与导入帮助{icon("chevron")}</summary>
 <div class="help"><h3>下载与安装</h3>
 <p>首次下载时服务器会获取并校验安装包。Windows 版 OneClash 已含运行库。升级前先从托盘退出旧版，安装后可从开始菜单打开。安卓不清楚型号时可选 OneClash 通用 APK。FlClash 按处理器分包，Clash Mi 和 Karing 的 ARM 通用包不含 x86。华为设备需要支持安装 APK 和 Android VPN。</p>
-<p>如果下载一直很慢，试试「GitHub 备用下载」。它使用上面选择的安装包架构。切换来源需要重新下载，原下载可在浏览器中暂停。</p>
+<p>Windows 上部分 Chrome 和 Edge 浏览器会分段下载 OneClash，完成校验后提示保存。请保持此页打开。需要关闭页面时选「普通下载」。其他支持的设备可点「分段下载」。</p>
+<p>如果下载一直很慢，试试「GitHub 备用下载」。它使用上面选择的安装包架构。切换来源需要重新下载，请先取消原任务。</p>
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
@@ -601,14 +610,300 @@ function message(text, delay) {
   notice.textContent = text;
   dismiss = setTimeout(() => { notice.textContent = ''; }, delay);
 }
+// Keep the native anchor (including right-click and no-script downloads).
+// Fetch only a selected first-party package, never a caller-supplied URL.
+const packages = new Map(Object.entries(ONECLASH_FILES));
+const MiB = 1048576;
+const transfer = $('#transfer'), title = $('#file-label'), state = $('#file-status');
+const stats = $('#file-stats'), progress = $('#transfer progress'), save = $('#save-file');
+const resume = $('#continue-file'), cancel = $('#cancel-file');
+const capable = window.isSecureContext && window.crypto?.subtle && window.ReadableStream &&
+    window.AbortController && Promise.allSettled && URL.createObjectURL && (!navigator.deviceMemory || navigator.deviceMemory >= 4);
+const automatic = capable && platform === 'win' && /(?:Chrome|Edg)\//.test(ua) && !navigator.connection?.saveData;
+let current, expiry;
+class InvalidFile extends Error {}
+function stopTransfer() {
+  clearTimeout(expiry);
+  if (current) {
+    current.closed = true;
+    for (const request of current.requests.keys()) request.abort();
+    current.bytes = null;
+    current = null;
+  }
+  if (save.hasAttribute('href')) {
+    URL.revokeObjectURL(save.href);
+    save.removeAttribute('href');
+    save.removeAttribute('download');
+  }
+  save.hidden = resume.hidden = transfer.hidden = true;
+}
+cancel.addEventListener('click', stopTransfer);
+window.addEventListener('pagehide', stopTransfer);
+function validJob(job) { return current === job && !job.closed; }
+function updateProgress(job, force) {
+  if (!validJob(job)) return;
+  const now = performance.now(), elapsed = now - job.time;
+  if (!force && elapsed < 350) return;
+  if (elapsed >= 350) {
+    const rate = (job.done - job.last) * 1000 / elapsed / MiB;
+    job.speed = job.speed ? 0.55 * job.speed + 0.45 * rate : rate;
+    job.time = now;
+    job.last = job.done;
+  }
+  progress.max = job.size;
+  progress.value = job.done;
+  const pct = Math.min(99, Math.floor(100 * job.done / job.size));
+  state.textContent = '下载中 · ' + pct + '%';
+  stats.textContent = (job.done / MiB).toFixed(1) + ' / ' + (job.size / MiB).toFixed(1) +
+      ' MiB' + (job.speed ? '　' + job.speed.toFixed(2) + ' MiB/s' : '');
+}
+function validatePart(job, response, part) {
+  if ([408, 429, 500, 502, 503, 504].includes(response.status)) throw Error();
+  const h = response.headers;
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('Content-Range'));
+  const name = /^attachment; filename="(OneClash-(\d+\.\d+\.\d+)-[\w.-]+)"$/.exec(h.get('Content-Disposition'));
+  const tag = h.get('ETag');
+  if (response.status !== 206 || !range || !name || !/^"[0-9a-f]{64}"$/.test(tag) ||
+      name[1] !== packages.get(job.key).replace('{}', name[2]) ||
+      h.get('Content-Type') !== 'application/octet-stream' || h.has('Content-Encoding'))
+    throw new InvalidFile();
+  const size = Number(range[3]), end = Math.min(part.end, size);
+  if (!Number.isSafeInteger(size) || size < 1 || Number(range[1]) !== part.next ||
+      Number(range[2]) !== end - 1 || end <= part.next || Number(h.get('Content-Length')) !== end - part.next)
+    throw new InvalidFile();
+  if (!job.tag) {
+    if (size > 144 * MiB) throw new InvalidFile('size');
+    try { job.bytes = new Uint8Array(size); } catch { throw new InvalidFile('size'); }
+    job.name = name[1];
+    job.size = size;
+    job.tag = tag;
+    part.end = job.cursor = end;
+    title.textContent = job.name;
+    job.ready();
+  } else if (job.size !== size || job.name !== name[1] || job.tag !== tag) {
+    throw new InvalidFile();
+  }
+}
+async function receive(job, part, lane) {
+  const controller = new AbortController();
+  job.requests.set(controller, {part, start:performance.now(), offset:part.next});
+  let timer;
+  function deadline(ms) {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), ms);
+  }
+  // A first request may have to wait for the VPS to fetch and verify the file.
+  deadline(job.tag ? 15000 : 100000);
+  try {
+    const headers = {Range: 'bytes=' + part.next + '-' + (part.end - 1)};
+    if (job.tag) headers['If-Range'] = job.tag;
+    const response = await fetch(job.key, {headers, mode:'same-origin', redirect:'error',
+      credentials:lane, referrerPolicy:'no-referrer', cache:'no-store', signal:controller.signal});
+    if (!validJob(job) || part.moved) return;
+    validatePart(job, response, part);
+    const reader = response.body.getReader();
+    while (true) {
+      deadline(12000);
+      const {done, value} = await reader.read();
+      if (!validJob(job) || part.moved) return;
+      if (done) break;
+      if (part.next + value.length > part.end) throw new InvalidFile();
+      job.bytes.set(value, part.next);
+      part.next += value.length;
+      job.done += value.length;
+      updateProgress(job);
+    }
+    if (part.next !== part.end) throw Error();
+  } finally {
+    clearTimeout(timer);
+    job.requests.delete(controller);
+    controller.abort();
+  }
+}
+// If one connection becomes much slower, the other can finish its tail.
+// Freeze the original reader before handing off only the missing bytes.
+function takeTail(job, rate) {
+  if (!job.dual || job.moved || !rate) return;
+  for (const [request, {part, start, offset}] of job.requests) {
+    const age = (performance.now() - start) / 1000;
+    const left = (part.end - part.next) / MiB;
+    if (part.moved || age < 0.8 || left < 0.0625) continue;
+    const other = (part.next - offset) / MiB / age;
+    if (other * 1.8 >= rate || (other && left / other < left / rate + 0.8)) continue;
+    part.moved = job.moved = true;
+    request.abort();
+    return {next:part.next, end:part.end};
+  }
+}
+// Workers draw non-overlapping ranges from the same queue. Faster responses
+// earn larger ranges. A retry continues at the last byte actually received.
+async function worker(job, lane, rate) {
+  while (validJob(job)) {
+    let part = job.queue.shift();
+    if (!part && job.cursor >= job.size) {
+      part = takeTail(job, rate);
+      if (!part) return;
+    }
+    if (!part) {
+      const remaining = (job.size - job.cursor) / MiB;
+      // Let a faster peer take the last block instead of holding it up.
+      if (job.dual && job.requests.size && job.best > rate * 1.8 &&
+          remaining <= Math.min(12, job.best * 2)) return;
+      const cap = job.dual && job.requests.size && remaining > 3 ? Math.min(24, Math.ceil(remaining * 0.65)) : 24;
+      const block = Math.min(cap, Math.max(0.25, Math.round(rate * 15) / 4)) * MiB;
+      part = {next: job.cursor, end: Math.min(job.size, job.cursor + block)};
+      job.cursor = part.end;
+    }
+    const start = performance.now(), offset = part.next;
+    try {
+      await receive(job, part, lane);
+    } catch (err) {
+      if (part.moved) return;
+      if (!validJob(job)) {
+        if (part.next < part.end) job.queue.push(part);
+        return;
+      }
+      if (err instanceof InvalidFile) throw err;
+      if (part.next < part.end) {
+        job.queue.unshift(part);
+        if (++job.retries > 3) throw err;
+        state.textContent = '正在续传 · ' + job.retries + '/3';
+        await new Promise(resolve => setTimeout(resolve, job.retries * 450));
+        continue;
+      }
+    }
+    if (part.moved) return;
+    if (!validJob(job)) {
+      if (part.next < part.end) job.queue.push(part);
+      return;
+    }
+    rate = (part.next - offset) * 1000 / Math.max(1, performance.now() - start) / MiB;
+    job.best = Math.max(job.best, rate);
+  }
+}
+async function launch(job) {
+  const promises = [];
+  job.retries = job.speed = job.best = 0;
+  job.moved = false;
+  job.last = job.done;
+  job.time = performance.now();
+  job.closed = false;
+  state.textContent = job.tag ? '正在续传' : '正在准备安装包';
+  stats.textContent = '请保持此页打开，可切换到其他标签页。';
+  resume.hidden = true;
+  try {
+    // Wait for verified metadata, not an entire slow first block. A very
+    // fast first response or a data-saver preference keeps one connection.
+    job.dual = false;
+    const headers = new Promise(resolve => { job.ready = resolve; });
+    const primary = worker(job, 'same-origin', 1);
+    promises.push(primary);
+    if (!navigator.connection?.saveData) {
+      promises.push((async () => {
+        if (!job.tag) await Promise.race([headers, primary]);
+        if (!validJob(job) || !job.tag || job.size - job.done <= 2 * MiB) return;
+        const delay = 150 - (performance.now() - job.time);
+        if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+        if (!validJob(job) || job.done - job.last >= MiB || job.size - job.done <= 2 * MiB) return;
+        // Chromium can put the credential-free request on a second HTTP/2
+        // connection. Engines sharing one flow still get bounded retries.
+        job.dual = true;
+        await worker(job, 'omit', 0.27);
+      })());
+    }
+    await Promise.all(promises);
+    if (!validJob(job)) return;
+    if (job.done !== job.size) throw new InvalidFile();
+    updateProgress(job, true);
+    state.textContent = '正在校验 SHA-256';
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', job.bytes));
+    if (!validJob(job)) return;
+    const hex = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
+    if ('"' + hex + '"' !== job.tag) throw new InvalidFile();
+    save.href = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'}));
+    save.download = job.name;
+    job.bytes = null;
+    job.closed = true;
+    save.hidden = false;
+    cancel.textContent = '关闭';
+    state.textContent = '校验通过 · 100%';
+    stats.textContent = '未弹出保存提示时，可点「再次保存」。';
+    save.click();
+    expiry = setTimeout(stopTransfer, 120000);
+  } catch (error) {
+    if (!validJob(job)) return;
+    // Settle other requests before offering resume so no stale writes race it.
+    job.closed = true;
+    for (const request of job.requests.keys()) request.abort();
+    await Promise.allSettled(promises);
+    if (current !== job) return;
+    if (error instanceof InvalidFile || !job.tag || job.done === job.size) {
+      job.bytes = null;
+      cancel.textContent = '关闭';
+      state.textContent = error.message === 'size' ? '请使用普通下载' :
+          error instanceof InvalidFile ? '安装包信息变化或校验失败' : '未能获取安装包';
+      stats.textContent = '未保存文件。请重试或选择 GitHub 备用下载。';
+    } else {
+      resume.hidden = false;
+      state.textContent = '下载中断';
+      stats.textContent = '本页保留进度 5 分钟，网络恢复后可继续。';
+    }
+    expiry = setTimeout(stopTransfer, 300000);
+  }
+}
+resume.addEventListener('click', () => {
+  if (!current?.closed || !current.bytes || resume.hidden) return;
+  clearTimeout(expiry);
+  launch(current);
+});
+function begin(key) {
+  if (!packages.has(key)) return;
+  if (current && (!current.closed || current.bytes)) {
+    message('已有下载任务，请先完成或取消。', 3500);
+    reveal(transfer);
+    return;
+  }
+  stopTransfer();
+  current = {key, queue:[{next:0,end:MiB}], cursor:0, done:0, requests:new Map()};
+  title.textContent = 'OneClash';
+  progress.removeAttribute('value');
+  cancel.textContent = '取消';
+  transfer.hidden = false;
+  launch(current);
+  transfer.scrollIntoView({block:'nearest'});
+}
 for (const a of all('article a[download]')) {
+  const method = a.parentElement.querySelector('.method');
+  const enhanced = capable && method;
+  const primary = enhanced && automatic && a.closest('#win');
+  if (enhanced) {
+    method.hidden = false;
+    method.previousElementSibling.hidden = true;
+    method.textContent = primary ? '普通下载' : '分段下载';
+    method.addEventListener('click', () => {
+      const key = a.getAttribute('href');
+      if (!packages.has(key)) return;
+      if (!primary) return begin(key);
+      const direct = document.createElement('a');
+      direct.href = key;
+      direct.download = '';
+      direct.referrerPolicy = 'no-referrer';
+      direct.click();
+    });
+  }
   a.addEventListener('click', e => {
     if (!a.hasAttribute('href')) {
       e.preventDefault();
       a.closest('article').querySelector('.arch').focus();
       return;
     }
-    message('正在准备安装包。首次下载需要校验，请稍候。', 6500);
+    if (e.defaultPrevented) return;
+    if (primary && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.button) {
+      e.preventDefault();
+      begin(a.getAttribute('href'));
+    } else {
+      message('正在准备安装包。首次下载需要校验，请稍候。', 6500);
+    }
   });
 }
 for (const a of all('.open')) {
@@ -678,7 +973,8 @@ speed.addEventListener('click', async () => {
     speed.disabled = false;
   }
 });
-})();"""
+})();""".replace("ONECLASH_FILES", json.dumps(
+    {key: downloads.CLIENTS[key][1] for key in downloads.OFFICIAL.values()}, separators=(",", ":")))
 COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
 
 
@@ -737,6 +1033,18 @@ select,option{background:var(--card);color:var(--ink)}select{max-width:100%;min-
  color:white;background:var(--teal);box-shadow:0 7px 17px #009e931f;transition:filter .15s,transform .15s}
 .get:hover,.open:hover{filter:brightness(1.04);transform:translateY(-1px)}.get:active,.open:active{transform:translateY(1px)}
 .alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:13px;margin-top:10px}
+.method{font-size:14px;color:var(--accent);font-weight:600;min-height:36px}.method:hover{text-decoration:underline}
+.method:after{content:'';display:inline-block;height:13px;vertical-align:-1px;margin:0 10px 0 14px;border-right:1px solid var(--line)}
+#transfer{border:1px solid var(--line);border-radius:17px 15px 18px 16px;background:var(--card);padding:13px 18px;margin-bottom:16px;font-variant-numeric:tabular-nums;scroll-margin:14px}
+.transfer-line,.transfer-controls{display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap}
+.transfer-line{justify-content:space-between;font-size:13px;color:var(--sub)}
+#file-label{color:var(--ink);font-size:14px;overflow-wrap:anywhere}#file-status,.transfer-controls{color:var(--accent);font-weight:600}
+#file-stats{flex:1 1 150px}#cancel-file{color:var(--sub)}.transfer-controls>*{min-height:32px;display:inline-flex;align-items:center}
+#transfer progress{display:block;appearance:none;width:100%;height:7px;margin:10px 0 4px;border:0;border-radius:8px;overflow:hidden;color:var(--accent);background:var(--wash);accent-color:var(--accent)}
+#transfer progress::-webkit-progress-bar{background:var(--wash)}
+#transfer progress::-webkit-progress-value{background:var(--teal);border-radius:8px}
+#transfer progress::-moz-progress-bar{background:var(--teal);border-radius:8px}
+@media(max-width:540px){#transfer{margin-bottom:13px;padding:12px 15px 8px}.transfer-controls{margin-left:auto;gap:18px}#file-stats{flex-basis:100%}}
 .official{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:14px;font-weight:600;min-height:36px;color:var(--accent)}
 .official .icon{width:15px;height:15px}.official:hover{text-decoration:underline}
 .guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:14px;line-height:1.7}
@@ -5193,7 +5501,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.6.5"
+VERSION = "v2.6.6"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.

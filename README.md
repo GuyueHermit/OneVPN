@@ -1,6 +1,6 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.6.5 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.5) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
+[**v2.6.6 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.6) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
@@ -66,7 +66,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 | macOS | **FlClash**、Clash、Clash Verge Rev、Clash Party、Clash Mi、Karing | 在苹果菜单 → 关于本机，查看是 Apple 芯片还是 Intel |
 | Linux | **FlClash**、Clash Verge Rev、Clash Party、Clash Mi、Karing | Ubuntu、Debian 选 DEB，Fedora 选 RPM。需要 AppImage 可选 FlClash |
 
-**下载 OneClash 一直很慢？** 在「下载客户端」下方点「GitHub 备用下载」。两个入口跟随同一项处理器选择。备用下载会从头开始，建议先在浏览器中暂停原下载。若只是中途断网，先用浏览器的「继续」即可。
+**下载 OneClash 一直很慢？** 在支持的 Windows Chrome 和 Edge 中，点「下载客户端」会显示进度和速度，线路慢时可同时下载两段。保持页面打开，下载完成并通过校验后再保存。断网时页面会尝试续传，也可以在 5 分钟内点「继续下载」。需要关掉页面时，请选「普通下载」。
+
+其他支持的浏览器和安卓设备可点「分段下载」。若想节省 VPS 流量，可直接选「GitHub 备用下载」。切换入口会重新下载，请先取消原任务。三个入口都使用当前选择的架构。
 
 点击「其他设备与客户端」查看完整列表，切换客户端后再选安装包。即使安卓默认显示通用 APK，也能直接选 FlClash。它提供 ARM64、ARMv7 和 x86_64 三种架构。Clash Mi、Karing 的 ARM 通用包只包含两种 ARM 架构。
 

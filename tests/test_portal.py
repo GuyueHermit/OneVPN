@@ -135,6 +135,21 @@ class Browser(unittest.TestCase):
         self.assertEqual(page.count("hako://install-config?rules=original&amp;url="), 2)
         self.assertIn("1.0.22+", page)
 
+    def test_segmented_downloads_only_for_known_oneclash_assets(self):
+        html = self.route()["handle"][0]["body"]
+        self.assertEqual(html.count('class="method" hidden'), 2)
+        self.assertEqual(html.count('id="transfer" hidden'), 1)
+        self.assertIn('<a id="save-file" hidden>', html)
+        expected = {key: spec[1] for key, spec in cache.CLIENTS.items()
+                    if spec[0] == "GuyueHermit/OneClash"}
+        self.assertEqual(set(expected), set(cache.OFFICIAL.values()))
+        mapping = portal.COPY_JS.split("new Map(Object.entries(", 1)[1].split("));", 1)[0]
+        self.assertEqual(json.loads(mapping), expected)
+        digest = hashlib.sha256(portal.COPY_JS.encode()).digest()
+        self.assertIn("sha256-" + base64.b64encode(digest).decode(), html)
+        self.assertNotIn(self.token, portal.COPY_JS)
+        self.assertNotIn("localStorage", portal.COPY_JS)
+
     def test_package_mapping_no_orphans(self):
         links = set()
         for platform, app, tag, a in self.records():

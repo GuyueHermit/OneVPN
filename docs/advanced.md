@@ -18,13 +18,13 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.6.5 正式发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.5) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.6.6 正式发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.6) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 4 个协议时，才选 `2` 或在安装 v2.6.5 后执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 4 个协议时，才选 `2` 或在安装 v2.6.6 后执行 `sudo onevpn install --mode recommended`。
 
 安装器分别核对代理和 HTTPS 进程的可执行文件、systemd 服务定义及进程实际加载的配置。一致时可保留该进程，无法确认时按正常流程重启。证书、端口或身份变更可能短暂中断连接。升级前可用 `sudo bash OneVPN.sh --plan` 核对 TCP 和 UDP 端口变化。本版保留 12 个常规协议，另提供 NaiveProxy。
 
@@ -49,7 +49,7 @@
 
 新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 版本已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议。自定义列表按本次选择生效。
 
-| 想完成的操作 | 已安装 v2.6.5 后执行 |
+| 想完成的操作 | 已安装 v2.6.6 后执行 |
 | --- | --- |
 | 预览添加 Naive 的端口和容量 | `sudo onevpn install --plan --naive` |
 | 保留现有协议并添加 Naive | `sudo onevpn install --naive` |
@@ -58,7 +58,7 @@
 | 仅轮换主账号和所有设备的 Naive 密码，保留链接 | `sudo onevpn rotate-node naive` |
 | 移除 Naive 监听、密码和两个节点，地址不变 | `sudo onevpn install --no-naive` |
 
-第一次从其他版本升级到 v2.6.5 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
+第一次从其他版本升级到 v2.6.6 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
 安装后运行 `sudo onevpn url`，只需管理一条以 `clash.yaml` 结尾的链接。启用 Naive 时，推荐模式的 5 个节点均直接写入这份主配置，不再生成单独的 Naive 订阅文件或旧内核专用的 Clash 配置。Beta 已导入的 Naive 地址作为原内容的别名，刷新后与主配置完全一致。停用 Naive 后只保留主地址。
 
@@ -233,6 +233,12 @@ YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用
 
 OneClash 的主下载走当前 VPS。长时间下载中断后，浏览器携带相同 ETag 发出续传请求时，可直接读取仍匹配且已校验的缓存。若安装包已更换，服务会返回完整文件，避免混用新旧版本。浏览器的续传支持取决于具体实现。
 
+OneClash 的网页分段下载只使用当前站点。Windows Chrome 和 Edge 在支持流式请求、Web Crypto 且未开启省流量模式时默认使用该方式。浏览器报告的设备内存低于 4 GB 时只显示普通下载和备用入口。其他支持的浏览器可以手动选择分段下载。右键另存、关闭脚本和普通下载均使用浏览器的原生下载功能。
+
+首个分段最多 1 MiB。收到文件信息后，页面按下载进度选择一到两个并发请求，后续请求用 `If-Range` 固定版本。慢连接的尾段可以交给快连接续传。不同浏览器可能共用同一条 HTTP/2 连接，实际速度受线路与时段影响。分段接收上限为 144 MiB，文件名、分段边界、总大小、ETag 和整包 SHA-256 都必须一致。遇到换版或校验失败时不会保存，请重新开始。
+
+完整文件保存在页面内存中，校验后会请求浏览器保存。没有弹出提示时，可在 2 分钟内点「再次保存」。临时网络错误会自动重试最多 3 次，仍然中断时页面最多保留进度 5 分钟。刷新、关闭页面或取消任务会释放进度。下载链接和进度不写入本地存储。长期后台下载请选「普通下载」。
+
 「GitHub 备用下载」可切换到官方发布渠道，选用相同架构并重新开始。备用入口只接受六种固定的 OneClash 包名，验证发布版本和附件元数据后跳转。无法确定版本时打开官方发布页。浏览器从 GitHub 获取文件，不会向 GitHub 传递订阅路径或令牌。服务器不代为校验备用入口下载的文件，可在发布页对照 SHA-256 清单。
 
 只有点击主下载时，VPS 才向对应的 [OneClash](https://github.com/GuyueHermit/OneClash/releases)、[FlClash](https://github.com/concord-net/FlClash/releases)、[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases)、[Clash Meta](https://github.com/MetaCubeX/ClashMetaForAndroid/releases)、[Clash Mi](https://github.com/KaringX/clashmi/releases)、[Clash Party](https://github.com/mihomo-party-org/clash-party/releases) 或 [Karing](https://github.com/KaringX/karing/releases) 官方 GitHub 发布页取包。会核对文件名、SHA-256、长度和格式，DMG 还会检查 UDIF 尾部标识，PKG 检查 XAR 文件头。单个安装包上限为 200 MiB，Clash Party 桌面版为 256 MiB。没有独立验证厂商签名，请核对系统安装提示。下载服务保留原始文件和对应源码版本链接，每个构建复用五分钟内的成功检查，OneClash 的六种安装包还共用一份短期发布信息。更新失败时使用已校验的上一版，30 秒后可重试。没有有效缓存时请点「帮助中心」使用官方渠道。安装包会占用 VPS 磁盘和流量，卸载时自动清理缓存。
@@ -290,11 +296,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.5/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.6/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.5/OneVPN.sh -o OneVPN.sh
-echo 'cab812b3a9a5d18e5382b249b830b8d96c2b8d4608567aeb07e46ad7fd895960  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.6/OneVPN.sh -o OneVPN.sh
+echo '9dbee27c428ec7cbaefbd9cacf07d4b49eeab0c81290e72ce672f0942334ba9f  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -468,7 +474,7 @@ sudo onevpn check
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方命令重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.6/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。

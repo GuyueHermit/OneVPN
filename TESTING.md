@@ -1,5 +1,11 @@
 # OneVPN 测试说明
 
+## v2.6.6 · OneClash 网页下载与完整性校验
+
+- `python3 tests/portal_transfer.py chromium firefox webkit` 用回环地址提供合成文件。测试首段断流、连续失败后的继续下载、用户取消、架构切换、换版、字节范围、文件名、损坏内容、超大文件和低内存回退。下载结果按字节对比。不会向线上 VPS 或 GitHub 请求安装包。
+- `python3 tests/portal_browser.py chromium firefox webkit` 使用本地页面检查其他客户端、设备切换、导入与备用地址。两套浏览器测试都需要 Playwright 及对应浏览器。
+- 复测下载调度时可在本地 HTTP/2 测试端分别限制两条连接，交换快慢顺序并模拟一条连接停滞。对照普通下载耗时，核对最终 SHA-256。测速优先使用本地测试环境，避免在按流量计费的服务器上重复拉取大文件。
+
 ## v2.6.5 · 同步 OneClash 图标
 
 - OneVPN 页面左上角和 OneClash 推荐卡共用同一张透明 PNG，标签页直接使用桌面图标中的 64 像素版本。水彩插画保持不变。

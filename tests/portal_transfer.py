@@ -1,0 +1,226 @@
+"""Exercise the real portal and byte stream locally. Run with Playwright.
+
+    python3 tests/portal_transfer.py chromium firefox webkit
+
+The HTTP fixture only serves synthetic bytes on loopback. No subscription,
+GitHub request, installed client or external download is needed.
+"""
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re
+import sys
+import threading
+import time
+
+from portal_browser import SYSTEMS, downloads, portal, profiles, sync_playwright
+
+PREFIX = "/s/browser-test/"
+MIB = 1024 * 1024
+DATA = (bytes(range(251)) * 26000)[:6 * MIB + 17]
+TAG = '"' + hashlib.sha256(DATA).hexdigest() + '"'
+HTML = profiles.import_route(dict(host="onevpn.test", ports=profiles.PORTS, naive=True,
+                                  naive_port=22343, nodes=profiles.RECOMMENDED),
+                             "browser-test")["handle"][0]
+
+
+class Fixture(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            pass  # cancelled download or browser closing an idle socket
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, headers=None, truncate=False, stall=False):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            if key.lower() not in ("cache-control", "content-length"):
+                self.send_header(key, value)
+        self.end_headers()
+        try:
+            if stall:
+                self.wfile.write(body[:65536])
+                self.wfile.flush()
+                time.sleep(4)
+                self.wfile.write(body[65536:])
+            elif truncate:
+                self.wfile.write(body[:65536])
+                self.wfile.flush()
+                time.sleep(.12)
+                self.close_connection = True
+            else:
+                self.wfile.write(body)
+        except OSError:
+            self.close_connection = True
+
+    def do_GET(self):
+        key = self.path[len(PREFIX):]
+        if self.path == "/favicon.ico":
+            return self.send(204, b"")
+        if self.path.startswith(PREFIX):
+            if key == "clash.yaml":
+                return self.send(200, HTML["body"].encode(), {k: v[0] for k, v in HTML["headers"].items()})
+            if key == "import.css":
+                return self.send(200, b"." + self.server.device.encode() + b"{order:-1}", {"Content-Type": "text/css"})
+            if key in ("base.css", "copy.js"):
+                script = key == "copy.js"
+                return self.send(200, (portal.COPY_JS if script else portal.IMPORT_CSS).encode(),
+                                 {"Content-Type": "text/javascript; charset=utf-8" if script else "text/css"})
+            if key in downloads.OFFICIAL.values():
+                return self.package(key)
+        self.server.errors.append("unexpected path " + self.path)
+        self.send(404, b"")
+
+    def package(self, key):
+        mode = self.server.mode
+        part = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        if not part or self.headers.get("Referer"):
+            self.server.errors.append("missing Range or leaked referrer")
+            return self.send(400, b"")
+        start, last = map(int, part.groups())
+        end = min(last + 1, len(DATA))
+        self.server.ranges.append((start, end, key))
+        if self.headers.get("If-Range") != (TAG if start else None):
+            self.server.errors.append("missing or stale If-Range")
+        if mode == "pause" and start:
+            return self.send(503, b"")
+        if mode in ("hold", "slow") and not start:
+            time.sleep(.55 if mode == "hold" else .38)
+        if mode == "stall" and start == MIB:
+            time.sleep(1)
+        if mode == "change" and start:
+            return self.send(200, b"replaced")
+        body = DATA[start:end]
+        name = downloads.CLIENTS[key][1].format("1.2.3")
+        size = len(DATA)
+        if mode == "bad-name":
+            name = "another-file.exe"
+        if mode == "oversize":
+            size = 145 * MIB
+        if mode == "corrupt" and end == size:
+            body = body[:-1] + bytes([body[-1] ^ 1])
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "Content-Range": f"bytes {start}-{end - 1}/{size}",
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "ETag": TAG,
+        }
+        if mode == "new-tag" and start:
+            headers["ETag"] = '"' + "0" * 64 + '"'
+        if mode == "bad-range":
+            headers["Content-Range"] = f"bytes {start + 1}-{end}/{size}"
+        self.send(206, body, headers, truncate=(mode == "pause" and not start),
+                  stall=(mode == "stall" and not start))
+
+
+def verify(browser, server, device="win", low_memory=False):
+    server.device = device
+    server.errors, server.ranges = [], []
+    system, width = SYSTEMS[device]
+    origin = "http://127.0.0.1:" + str(server.server_port)
+    ctx = browser.new_context(viewport={"width": width, "height": 880},
+                              user_agent=f"Mozilla/5.0 ({system}) Chrome/131.0 Safari/537.36",
+                              color_scheme="dark" if device == "android" else "light",
+                              accept_downloads=True)
+    try:
+        ctx.add_init_script("Object.defineProperty(navigator,'deviceMemory',{value:%s})" %
+                            (2 if low_memory else 8))
+        page = ctx.new_page()
+        page.set_default_timeout(10000)
+        page.on("pageerror", lambda e: server.errors.append(str(e)))
+        saved = []
+        page.on("download", lambda item: saved.append(item))
+        page.goto(origin + PREFIX + "clash.yaml")
+        article = page.locator(".panel:visible article:visible")
+        method = article.locator(".method")
+        key = article.locator(".get").get_attribute("href")
+        assert not server.ranges and not server.errors, server.errors
+        if low_memory:
+            assert method.is_hidden() and key in downloads.OFFICIAL.values()
+            return
+        assert method.is_visible(), page.evaluate("[isSecureContext, !!crypto.subtle, !!window.ReadableStream]")
+        primary = method.inner_text() == "普通下载"
+        assert primary == (device == "win")
+        start = article.locator(".get") if primary else method
+        status = page.locator("#file-status")
+        close = page.locator("#cancel-file")
+        url = page.url
+
+        def complete(button):
+            n = len(saved)
+            with page.expect_download() as event:
+                button.click()
+            item = event.value
+            assert item.suggested_filename == downloads.CLIENTS[key][1].format("1.2.3")
+            assert item.path().read_bytes() == DATA
+            item.delete()
+            assert "100%" in status.inner_text() and len(saved) == n + 1
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.url == url and not server.errors, server.errors
+
+        server.mode = "slow"
+        complete(start)
+        assert all(row[2] == key for row in server.ranges)
+        assert sum(b - a for a, b, _ in server.ranges) == len(DATA)
+        assert len(server.ranges) >= 2
+        close.click()
+        if device == "android":
+            article.locator(".arch").select_option("arm64")
+            key = article.locator(".get").get_attribute("href")
+            assert key.endswith("-arm64")
+            complete(start)
+            return
+        server.mode = "hold"
+        start.click()
+        close.click()
+        page.wait_for_timeout(650)
+        assert page.locator("#transfer").is_hidden() and len(saved) == 1
+        server.mode = "pause"
+        server.ranges.clear()
+        start.click()
+        page.locator("#continue-file").wait_for()
+        assert "中断" in status.inner_text() and len(saved) == 1
+        assert any(row[0] == 65536 for row in server.ranges), server.ranges
+        server.mode = "ok"
+        complete(page.locator("#continue-file"))
+        assert sum(start == 0 for start, _, _ in server.ranges) == 1
+        close.click()
+        # The first response stays open after 64 KiB. A second worker
+        # finishes its own ranges and takes only the unread tail.
+        server.mode = "stall"
+        server.ranges.clear()
+        complete(start)
+        assert (65536, MIB, key) in server.ranges, server.ranges
+        close.click()
+        for mode in ("bad-name", "bad-range", "change", "new-tag", "corrupt", "oversize"):
+            server.mode = mode
+            start.click()
+            status.filter(has_text="普通下载" if mode == "oversize" else "校验失败").wait_for()
+            assert page.locator("#save-file").get_attribute("href") is None and len(saved) == 3, mode
+            assert page.locator("#continue-file").is_hidden() and not server.errors, server.errors
+            close.click()
+    finally:
+        ctx.close()
+
+
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as http, sync_playwright() as pw:
+        threading.Thread(target=http.serve_forever, daemon=True).start()
+        try:
+            for engine in sys.argv[1:] or ["chromium"]:
+                browser = getattr(pw, engine).launch()
+                try:
+                    verify(browser, http)
+                    verify(browser, http, "android")
+                    verify(browser, http, low_memory=True)
+                    print("PASS", engine, "file, retry, resume, cancel, integrity, Android, low-memory fallback")
+                finally:
+                    browser.close()
+        finally:
+            http.shutdown()
