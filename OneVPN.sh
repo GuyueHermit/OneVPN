@@ -282,7 +282,7 @@ def template(naive, shadow, stats, policy, filter_label):
 <div class="transfer-line"><strong id="file-label"></strong><span id="file-status" role="status"></span></div>
 <progress aria-label="下载进度"></progress>
 <div class="transfer-line"><span id="file-stats"></span><div class="transfer-controls">
-<a id="save-file" hidden>再次保存</a><button id="continue-file" hidden>继续下载</button>
+<button id="save-file" type="button" hidden>再次保存</button><button id="continue-file" hidden>继续下载</button>
 <button id="cancel-file">取消</button></div></div></section>
 <div class="copy-group"><button id="copy" hidden aria-label="一键复制链接">{icon("copy")}复制订阅链接</button>
 <input id="manual" hidden readonly aria-label="订阅链接"></div>
@@ -628,15 +628,18 @@ function stopTransfer() {
     current.closed = true;
     for (const request of current.requests.keys()) request.abort();
     current.bytes = null;
+    if (current.blob) URL.revokeObjectURL(current.blob);
     current = null;
-  }
-  if (save.hasAttribute('href')) {
-    URL.revokeObjectURL(save.href);
-    save.removeAttribute('href');
-    save.removeAttribute('download');
   }
   save.hidden = resume.hidden = transfer.hidden = true;
 }
+save.addEventListener('click', () => {
+  if (!current?.blob || save.hidden) return;
+  const link = document.createElement('a');
+  link.href = current.blob;
+  link.download = current.name;
+  link.click();
+});
 cancel.addEventListener('click', stopTransfer);
 window.addEventListener('pagehide', stopTransfer);
 function validJob(job) { return current === job && !job.closed; }
@@ -820,8 +823,7 @@ async function launch(job) {
     if (!validJob(job)) return;
     const hex = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
     if ('"' + hex + '"' !== job.tag) throw new InvalidFile();
-    save.href = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'}));
-    save.download = job.name;
+    job.blob = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'}));
     job.bytes = null;
     job.closed = true;
     save.hidden = false;

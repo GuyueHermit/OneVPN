@@ -139,7 +139,7 @@ class Browser(unittest.TestCase):
         html = self.route()["handle"][0]["body"]
         self.assertEqual(html.count('class="method" hidden'), 2)
         self.assertEqual(html.count('id="transfer" hidden'), 1)
-        self.assertIn('<a id="save-file" hidden>', html)
+        self.assertIn('<button id="save-file" type="button" hidden>', html)
         expected = {key: spec[1] for key, spec in cache.CLIENTS.items()
                     if spec[0] == "GuyueHermit/OneClash"}
         self.assertEqual(set(expected), set(cache.OFFICIAL.values()))

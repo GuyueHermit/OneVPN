@@ -169,6 +169,10 @@ def verify(browser, server, device="win", low_memory=False):
         assert all(row[2] == key for row in server.ranges)
         assert sum(b - a for a, b, _ in server.ranges) == len(DATA)
         assert len(server.ranges) >= 2
+        consumed = len(server.ranges)
+        complete(page.locator("#save-file"))
+        assert len(server.ranges) == consumed
+        saved.clear()
         close.click()
         if device == "android":
             article.locator(".arch").select_option("arm64")
@@ -180,12 +184,12 @@ def verify(browser, server, device="win", low_memory=False):
         start.click()
         close.click()
         page.wait_for_timeout(650)
-        assert page.locator("#transfer").is_hidden() and len(saved) == 1
+        assert page.locator("#transfer").is_hidden() and not saved
         server.mode = "pause"
         server.ranges.clear()
         start.click()
         page.locator("#continue-file").wait_for()
-        assert "中断" in status.inner_text() and len(saved) == 1
+        assert "中断" in status.inner_text() and not saved
         assert any(row[0] == 65536 for row in server.ranges), server.ranges
         server.mode = "ok"
         complete(page.locator("#continue-file"))
@@ -202,7 +206,7 @@ def verify(browser, server, device="win", low_memory=False):
             server.mode = mode
             start.click()
             status.filter(has_text="普通下载" if mode == "oversize" else "校验失败").wait_for()
-            assert page.locator("#save-file").get_attribute("href") is None and len(saved) == 3, mode
+            assert page.locator("#save-file").is_hidden() and len(saved) == 2, mode
             assert page.locator("#continue-file").is_hidden() and not server.errors, server.errors
             close.click()
     finally:
