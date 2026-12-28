@@ -39,7 +39,7 @@ class SingleSubscription(unittest.TestCase):
                 self.assertIn("new URL('clash.yaml', location.href)", profiles.COPY_JS)
                 base = "https://onevpn.test:7443/s/device-token/"
                 expected = [scheme + "://install-config?url=" + base + "clash.yaml"
-                            for scheme in ("clash-verge", "flclash", "clashmeta", "clashmi", "karing")]
+                            for scheme in ("clash", "clash-verge", "flclash", "clashmeta", "clashmi", "karing")]
                 expected.append("oneclash://install-config?name=OneVPN&url=" + base + "clash.yaml")
                 expected.append("hako://install-config?rules=original&url=" + base + "clash.yaml")
                 if nodes != ("ovpn",):

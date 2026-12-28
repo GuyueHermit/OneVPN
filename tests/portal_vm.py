@@ -22,7 +22,7 @@ def data(key):
 def manifest():
     releases, bodies = {}, {}
     for key, (repo, fmt, _) in downloads.CLIENTS.items():
-        version = "1.2.3.4" if repo == downloads.KARING else "1.2.3"
+        version = "1.2.3.4" if repo in (downloads.KARING, downloads.MI) else "1.2.3"
         name = fmt.format(version)
         asset = data(key)
         api = f"https://api.github.com/repos/{repo}/releases/latest"
@@ -65,7 +65,7 @@ def test(cfg, tokens):
         assert head.getheader("X-OneVPN-Cache") == "verified"
         assert head.getheader("ETag") == '"' + hashlib.sha256(result).hexdigest() + '"'
         assert "no-store" in head.getheader("Cache-Control")
-        version = "1.2.3.4" if repo == downloads.KARING else "1.2.3"
+        version = "1.2.3.4" if repo in (downloads.KARING, downloads.MI) else "1.2.3"
         assert fmt.format(version) in head.getheader("Content-Disposition")
         assert repo + "/tree/v" + version in head.getheader("Link")
         check, body = get(key, token=tokens[-1], method="HEAD")

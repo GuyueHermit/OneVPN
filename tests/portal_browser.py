@@ -105,38 +105,81 @@ def test(browser, device, width, *, script=True):
         seen = set()
         panel = page.locator("#" + platform)
         _, arches, apps = portal.SYSTEMS[platform]
-        for i, arch in enumerate(arches or (None,)):
-            if arch:
-                panel.locator(".arch").select_option(arch[0])
-            for fmt in (portal.LINUX_TYPES if platform == "linux" else (None,)):
-                if fmt:
-                    panel.locator(".format").select_option(fmt[0])
-                for app, packages in apps.items():
-                    row = panel.locator(f'article[data-app="{app}"]')
-                    if packages and not packages[i]:
-                        assert row.is_hidden() and not row.locator(".get").get_attribute("href")
+        expected_apps = [portal.APPS[app][0] for app in apps]
+
+        def check_list():
+            # The collapsed chooser must list all apps even when the selected
+            # platform has no architecture hint and defaults to a universal APK.
+            assert page.locator("#alternates button").all_text_contents() == expected_apps
+            assert panel.locator(".apps option").all_text_contents() == expected_apps
+            assert not panel.locator(".apps option:disabled").count()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        check_list()
+        if platform == "android":
+            page.click(".device")
+            page.locator("#alternates button").filter(has_text="FlClash").click()
+            assert active.get_attribute("data-app") == "fl"
+            assert active.locator(".get").get_attribute("href") == "android"
+            assert active.locator(".arch").input_value() == "arm64"
+            assert active.locator(".package-hint").is_visible()
+            check_list()
+            panel.locator(".apps").select_option("mi")
+            assert active.locator(".arch option:checked").inner_text() == "ARM 通用"
+            panel.locator(".apps").select_option("oc")
+            assert active.locator(".arch").input_value() == "universal"
+            active.locator(".arch").select_option("amd64")
+            panel.locator(".apps").select_option("karing")
+            assert active.locator(".get").get_attribute("aria-disabled") == "true"
+            assert active.locator(".get").get_attribute("href") is None
+            assert "x86_64" in active.locator(".package-hint").inner_text()
+            panel.locator(".apps").select_option("fl")
+            assert active.locator(".get").get_attribute("href") == "android-fl-amd64"
+        if platform == "linux":
+            active.locator(".format").select_option("appimage")
+            panel.locator(".apps").select_option("verge")
+            assert active.locator(".format").input_value() == "deb"
+            panel.locator(".apps").select_option("fl")
+            assert active.locator(".format").input_value() == "appimage"
+            active.locator(".arch").select_option("arm64")
+            panel.locator(".apps").select_option("mi")
+            assert active.locator(".get").get_attribute("href") is None
+            assert "ARM64" in active.locator(".package-hint").inner_text()
+            check_list()
+        for app, packages in apps.items():
+            panel.locator(".apps").select_option(app)
+            assert active.get_attribute("data-app") == app and active.count() == 1
+            check_list()
+            if packages:
+                values = active.locator(".arch option:not(:disabled)").evaluate_all("items => items.map(o=>o.value)")
+                assert values == [arch[0] for arch, key in zip(arches, packages) if key]
+                for (arch, _), key in zip(arches, packages):
+                    if not key:
                         continue
-                    if not row.is_visible():
-                        panel.locator(".apps").select_option(app)
-                    assert row.is_visible() and active.count() == 1
-                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                    if packages:
-                        row.locator(".get").click()
-                        key = page.evaluate("window.chosen")
-                        assert key == (packages[i].replace("-deb", "-" + fmt[0]) if fmt else packages[i])
-                        seen.add(key)
-                    row.locator(".open").click()
-                    link = urlsplit(page.evaluate("window.chosen"))
-                    assert link.scheme == portal.APPS[app][1]
-                    if app == "sr":
-                        assert link.path == "/add/" + BASE + "shadowrocket.yaml"
-                    else:
-                        params = parse_qs(link.query)
-                        assert params["url"] == [BASE + "clash.yaml"]
-                        if app == "oc":
-                            assert link.netloc == "install-config" and params["name"] == ["OneVPN"]
-                        if app == "clash":
-                            assert params["rules"] == ["original"]
+                    panel.locator(".arch").select_option(arch)
+                    formats = portal.linux_formats(key) if platform == "linux" else [(None, "", key)]
+                    if platform == "linux":
+                        assert active.locator(".format option").all_text_contents() == [v[1] for v in formats]
+                    for fmt, _, name in formats:
+                        if fmt:
+                            active.locator(".format").select_option(fmt)
+                        active.locator(".get").click()
+                        assert page.evaluate("window.chosen") == name
+                        seen.add(name)
+                        check_list()
+            active.locator(".open").click()
+            link = urlsplit(page.evaluate("window.chosen"))
+            expected = "clash" if (platform, app) == ("linux", "verge") else portal.APPS[app][1]
+            assert link.scheme == expected
+            if app == "sr":
+                assert link.path == "/add/" + BASE + "shadowrocket.yaml"
+            else:
+                params = parse_qs(link.query)
+                assert params["url"] == [BASE + "clash.yaml"]
+                if app == "oc":
+                    assert link.netloc == "install-config" and params["name"] == ["OneVPN"]
+                if app == "clash":
+                    assert params["rules"] == ["original"]
         assert not errors
         return seen
     finally:

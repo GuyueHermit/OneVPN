@@ -20,6 +20,8 @@ FL = "concord-net/FlClash"
 VERGE = "clash-verge-rev/clash-verge-rev"
 CMFA = "MetaCubeX/ClashMetaForAndroid"
 KARING = "KaringX/karing"
+MI = "KaringX/clashmi"
+PARTY = "mihomo-party-org/clash-party"
 APK = b"PK\x03\x04"
 DMG = b"koly"  # UDIF signature at the start of the final 512-byte trailer.
 # Stable relative paths, not user-provided URLs. Retain the original defaults.
@@ -29,19 +31,32 @@ CLIENTS = {
     "android-oneclash-universal": (ONECLASH, "OneClash-{}-android-universal.apk", APK),
     "windows": (VERGE, "Clash.Verge_{}_x64-setup.exe", b"MZ"),
     "windows-arm64": (VERGE, "Clash.Verge_{}_arm64-setup.exe", b"MZ"),
-    "windows-karing": (KARING, "karing_{}_windows_x64.exe", b"MZ"),
-    "macos-karing": (KARING, "karing_{}_macos_universal.dmg", DMG),
     "android": (FL, "FlClash-{}-android-arm64.apk", APK),
     "android-fl-armv7": (FL, "FlClash-{}-android-armv7.apk", APK),
     "android-fl-amd64": (FL, "FlClash-{}-android-amd64.apk", APK),
     "android-meta-universal": (CMFA, "cmfa-{}-meta-universal-release.apk", APK),
 }
+# Both projects publish combined ARM packages. Neither includes x86.
+for key, repo, stem in (("mi", MI, "clashmi"), ("karing", KARING, "karing")):
+    CLIENTS["windows-" + key] = (repo, stem + "_{}_windows_x64.exe", b"MZ")
+    CLIENTS["macos-" + key] = (repo, stem + "_{}_macos_universal.dmg", DMG)
+    CLIENTS["android-" + key + "-arm"] = (repo, stem + "_{}_android_arm.apk", APK)
+    for arch, abi in (("arm64", "arm64-v8a"), ("armv7", "armeabi-v7a")):
+        CLIENTS["android-" + key + "-" + arch] = (repo, stem + "_{}_android_" + abi + ".apk", APK)
+    for ext, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb"), ("AppImage", b"\x7fELF")):
+        CLIENTS[f"linux-{key}-amd64-{ext.lower()}"] = (repo, stem + "_{}_linux_amd64." + ext, magic)
 for arch, abi in (("arm64", "arm64-v8a"), ("armv7", "armeabi-v7a"), ("amd64", "x86_64")):
     CLIENTS["android-oneclash-" + arch] = (ONECLASH, "OneClash-{}-android-" + abi + ".apk", APK)
     CLIENTS["android-meta-" + arch] = (CMFA, "cmfa-{}-meta-" + abi + "-release.apk", APK)
-    if arch != "amd64":
-        CLIENTS["android-karing-" + arch] = (KARING, "karing_{}_android_" + abi + ".apk", APK)
 for arch, cpu in (("amd64", "x64"), ("arm64", "aarch64")):
+    apple = "x64" if arch == "amd64" else "arm64"
+    rpm = "x86_64" if arch == "amd64" else "aarch64"
+    CLIENTS[f"windows-party-{arch}"] = (PARTY, "clash-party-windows-{}-" + apple + "-setup.exe", b"MZ")
+    CLIENTS[f"macos-party-{arch}"] = (PARTY, "clash-party-macos-{}-" + apple + ".pkg", b"xar!")
+    CLIENTS[f"linux-party-{arch}-deb"] = (PARTY, "clash-party-linux-{}-" + arch + ".deb", b"!<arch>\n")
+    CLIENTS[f"linux-party-{arch}-rpm"] = (PARTY, "clash-party-linux-{}-" + rpm + ".rpm", b"\xed\xab\xee\xdb")
+    CLIENTS[f"linux-verge-{arch}-deb"] = (VERGE, "Clash.Verge_{}_" + arch + ".deb", b"!<arch>\n")
+    CLIENTS[f"linux-verge-{arch}-rpm"] = (VERGE, "Clash.Verge-{}-1." + rpm + ".rpm", b"\xed\xab\xee\xdb")
     CLIENTS["windows-fl-" + arch] = (FL, "FlClash-{}-windows-" + arch + "-setup.exe", b"MZ")
     CLIENTS["macos-fl-" + arch] = (FL, "FlClash-{}-macos-" + arch + ".dmg", DMG)
     CLIENTS["macos-verge-" + arch] = (VERGE, "Clash.Verge_{}_" + cpu + ".dmg", DMG)
@@ -76,11 +91,13 @@ def fetch(url):
         Request(url, headers={"User-Agent": "OneVPN-client-cache"}), timeout=20)
 
 
-def validate(info):
+def validate(info, key=None):
+    # Only the official Clash Party desktop installers exceed 200 MiB.
+    limit = (256 << 20) if key and CLIENTS[key][0] == PARTY else MAX_SIZE
     version, digest, size = info
     if (not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){2,3}", version)
             or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
-            or type(size) is not int or not 4 <= size <= MAX_SIZE):
+            or type(size) is not int or not 4 <= size <= limit):
         raise ValueError("invalid package metadata")
     return tuple(map(int, version.split(".")))
 
@@ -93,7 +110,7 @@ def latest(key):
     if release["draft"] or release["prerelease"] or not tag.startswith("v"):
         raise ValueError("not a stable release")
     version = tag[1:]
-    if version.count(".") != (3 if repo == KARING else 2):
+    if version.count(".") != (3 if repo in (KARING, MI) else 2):
         raise ValueError("unexpected version format")
     name = template.format(version)
     asset, = [a for a in release["assets"] if a["name"] == name]
@@ -101,7 +118,7 @@ def latest(key):
     if not digest.startswith("sha256:") or asset["state"] != "uploaded":
         raise ValueError("missing SHA-256")
     info = (version, digest[7:], asset["size"])
-    validate(info)
+    validate(info, key)
     return info
 
 
@@ -144,7 +161,7 @@ def cached(path, key):
             if VERIFIED.get(key, (None,))[0] == stamp:
                 return VERIFIED[key][1]
             info = tuple(json.loads(f.read(HEADER)))
-            validate(info)
+            validate(info, key)
             check_stream(f, key, info)
             if signature(f) != stamp:
                 return None
@@ -197,7 +214,7 @@ def acquire(key, refresh=True):
             try:
                 path.with_suffix(".part").unlink(missing_ok=True)
                 info = latest(key)
-                if old and validate(info) < validate(old):
+                if old and validate(info, key) < validate(old, key):
                     raise ValueError("refusing downgrade")
                 if old != info:
                     replace(path, key, info)

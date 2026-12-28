@@ -56,8 +56,9 @@ class Browser(unittest.TestCase):
         return Page(self.route()["handle"][0]["body"]).records
 
     def test_download_and_import_choices(self):
-        expected = dict(win={"oc", "fl", "verge", "karing"}, android={"oc", "fl", "meta", "karing"},
-                        mac={"fl", "clash", "verge", "karing"}, ios={"clash", "sr", "mi", "karing"}, linux={"fl"})
+        desktop = {"fl", "verge", "party", "mi", "karing"}
+        expected = dict(win=desktop | {"oc"}, android={"oc", "fl", "meta", "mi", "karing"},
+                        mac=desktop | {"clash"}, ios={"clash", "sr", "mi", "karing"}, linux=desktop)
         actions, installers = {}, {}
         for platform, app, tag, a in self.records():
             if tag == "a" and app and a.get("class") in ("open", "get"):
@@ -69,7 +70,7 @@ class Browser(unittest.TestCase):
         base = "https://vpn.example.org:7443/s/" + self.token + "/"
         for (platform, app), a in actions.items():
             url = urlsplit(a["href"])
-            self.assertEqual(url.scheme, {"oc": "oneclash", "fl": "flclash", "meta": "clashmeta", "verge": "clash-verge",
+            self.assertEqual(url.scheme, {"oc": "oneclash", "fl": "flclash", "meta": "clashmeta", "verge": "clash" if platform == "linux" else "clash-verge", "party": "clash",
                                           "karing": "karing", "mi": "clashmi", "sr": "shadowrocket",
                                           "clash": "hako"}[app])
             if app == "sr":
@@ -121,12 +122,28 @@ class Browser(unittest.TestCase):
                         continue
                     repo, template, _ = cache.CLIENTS[key]
                     self.assertEqual(repo, portal.SOURCES[app])
-                    self.assertTrue(template.endswith(dict(win=".exe", android=".apk", mac=".dmg",
+                    self.assertTrue(template.endswith(dict(win=".exe", android=".apk", mac=".pkg" if app == "party" else ".dmg",
                                                            linux=".deb")[platform]))
                     arch = archs[i][0]
-                    if "universal" not in template:
+                    if key.endswith("-arm"):
+                        self.assertEqual(arch, "universal")
+                        self.assertEqual(portal.architecture_label(key, "通用 APK"), "ARM 通用")
+                        self.assertTrue(template.endswith("_android_arm.apk"))
+                    elif "universal" not in template:
                         self.assertRegex(template, dict(amd64="amd64|x64|x86_64", arm64="arm64|aarch64",
                                                         armv7="armv7|armeabi-v7a")[arch])
+
+    def test_linux_choices_are_published_for_the_selected_desktop(self):
+        for app, packages in portal.SYSTEMS["linux"][2].items():
+            for base in filter(None, packages):
+                formats = portal.linux_formats(base)
+                self.assertEqual([f[0] for f in formats],
+                                 ["deb", "rpm"] if app in ("verge", "party") else ["deb", "rpm", "appimage"])
+                for _, _, name in formats:
+                    self.assertEqual(cache.CLIENTS[name][0], portal.SOURCES[app])
+        self.assertEqual(cache.CLIENTS["linux-verge-arm64-rpm"][1], "Clash.Verge-{}-1.aarch64.rpm")
+        self.assertEqual(cache.CLIENTS["linux-amd64-deb"][0], cache.FL)
+        self.assertEqual(cache.CLIENTS["android"][0], cache.FL)
 
     def test_no_external_subresources_or_shared_token(self):
         response = self.route()["handle"][0]
@@ -202,7 +219,7 @@ class Browser(unittest.TestCase):
 class Packages(unittest.TestCase):
     def test_all_platform_assets(self):
         for key, (repo, template, magic) in cache.CLIENTS.items():
-            version = "1.2.3.456" if repo == cache.KARING else "1.2.3"
+            version = "1.2.3.456" if repo in (cache.KARING, cache.MI) else "1.2.3"
             with self.subTest(key=key):
                 payload = (b"data" + b"koly" + bytes(508) if magic == cache.DMG else magic + bytes(1032))
                 digest = hashlib.sha256(payload).hexdigest()
@@ -221,6 +238,14 @@ class Packages(unittest.TestCase):
                                                  + template.format(version))
                     self.assertEqual(cache.cached(path, key), info)
                     self.assertEqual(cache.RESERVED, 0)
+
+    def test_large_mac_package_limit_only_for_clash_party(self):
+        large = ("2.0.6", "a" * 64, 240 << 20)
+        self.assertEqual(cache.validate(large, "macos-party-arm64"), (2, 0, 6))
+        with self.assertRaises(ValueError):
+            cache.validate(large, "macos-fl-arm64")
+        with self.assertRaises(ValueError):
+            cache.validate((*large[:2], (256 << 20) + 1), "macos-party-amd64")
 
     def test_udif_trailer_and_short_reads(self):
         class Slow(io.BytesIO):

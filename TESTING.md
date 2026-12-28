@@ -1,5 +1,12 @@
 # OneVPN 测试说明
 
+## v2.6.2 · 客户端选择与安装包
+
+- 安卓浏览器未提供架构时仍显示全部五个客户端。在 OneClash、FlClash 和 Clash Mi 之间切换，检查通用 APK、分架构 APK 和 ARM 通用包。指定 x86_64 后选择只提供 ARM 的应用时，下载按钮必须等待用户重选。
+- Linux 默认推荐 FlClash，另有 Clash Verge Rev、Clash Party、Clash Mi 和 Karing。按客户端匹配安装包，测试从 AppImage 切换到只有 DEB、RPM 的应用，再切回原选项。
+- `python3 tests/portal_browser.py chromium firefox webkit` 在隔离站点逐项验证 55 个下载选项和所有导入链接，覆盖桌面、手机、平板和禁用脚本的页面。不会唤起外部应用。
+- `tests/test_portal.py` 校验包名、版本格式、文件格式和大小限制，检查各套订阅的资源隔离与内容安全策略。
+
 ## v2.6.1 · OneClash 导入与 Naive 优先
 
 - 主账号、独立设备和 BDP 配置中的「稳定优先」先尝试 Naive HTTPS，再尝试 Naive QUIC。未启用的协议和健康检查排除项会跳过。手动组、按延迟选线和小火箭专用配置保持各自顺序。
