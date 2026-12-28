@@ -1,5 +1,10 @@
 # OneVPN 测试说明
 
+## v2.6.5 · 同步 OneClash 图标
+
+- OneVPN 页面左上角和 OneClash 推荐卡共用同一张透明 PNG，标签页直接使用桌面图标中的 64 像素版本。水彩插画保持不变。
+- 回归测试校验两张图片的 SHA-256，在 Chromium、Firefox、WebKit 中检查图标可见性、尺寸和图片解码，覆盖桌面及移动布局。
+
 ## v2.6.4 · OneClash 下载与续传
 
 - Chromium、Firefox 和 WebKit 使用本地 HTTPS 测试页，覆盖 55 个主下载选项、六个 OneClash 备用入口、架构切换、订阅导入、复制和测速。

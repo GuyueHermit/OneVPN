@@ -67,6 +67,22 @@ def test(browser, device, width, *, script=True):
         page.route("**/*", serve)
         page.goto(BASE + "clash.yaml?ignore=1#anchor")
         assert not errors and not speed
+        assert page.locator('link[rel="icon"]').get_attribute("href") == portal.FAVICON
+        assert page.locator(".brand span").is_visible()
+        if script:
+            assert page.evaluate("""async () => {
+              const decode = async (src, size) => {
+                const img = new Image();
+                img.src = src;
+                await img.decode();
+                return img.naturalWidth === size && img.naturalHeight === size;
+              };
+              const bg = selector => getComputedStyle(document.querySelector(selector)).backgroundImage;
+              const brand = bg('.brand span');
+              return brand === bg('.mark.oc') && brand.startsWith('url("data:image/png;base64,')
+                && await decode(brand.slice(5, -2), 256)
+                && await decode(document.querySelector('link[rel="icon"]').href, 64);
+            }""")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if not script:
             assert page.locator(".panel:visible").count() == len(portal.SYSTEMS)

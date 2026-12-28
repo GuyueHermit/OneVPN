@@ -1,4 +1,5 @@
 """Offline checks for the browser route, subscriber isolation and release assets."""
+import base64
 import hashlib
 from html.parser import HTMLParser
 import io
@@ -54,6 +55,20 @@ class Browser(unittest.TestCase):
 
     def records(self):
         return Page(self.route()["handle"][0]["body"]).records
+
+    def test_site_and_launcher_share_current_artwork(self):
+        html = self.route()["handle"][0]["body"]
+        self.assertIn(f'<link rel="icon" type="image/png" sizes="64x64" href="{portal.FAVICON}">', html)
+        self.assertIn(".brand span,.mark.oc{background:var(--oneclash)", portal.IMPORT_CSS)
+        self.assertEqual(portal.IMPORT_CSS.count(portal.ONECLASH_PNG), 1)
+        self.assertNotIn(portal.ONECLASH_PNG, html)
+        self.assertTrue(portal.FAVICON.startswith("data:image/png;base64,"))
+        for icon, expected in (
+            (portal.ONECLASH_PNG, "1e9b673c8406963797dcfda55c2d44fd774375fefacd1f06d166eed060ff39bb"),
+            (portal.FAVICON.split(",", 1)[1], "3581e4943ef6be7d494ffbc70de057dad9c8c2b2c9772cdbae3f97897124702e"),
+        ):
+            data = base64.b64decode(icon, validate=True)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
 
     def test_oneclash_installer_and_launcher(self):
         text = self.route()["handle"][0]["body"]

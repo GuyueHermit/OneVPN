@@ -1,6 +1,6 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.6.4 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.4) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
+[**v2.6.5 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.5) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
