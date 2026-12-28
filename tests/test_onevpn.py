@@ -819,9 +819,22 @@ class Tests(unittest.TestCase):
         for name in ("clash.yaml", "compat.yaml"):
             cfg = yaml.safe_load(self.files[name])
             self.assertEqual(cfg["mode"], "rule")
-            self.assertEqual(cfg["rules"][-4:], [
-                "DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
-                "RULE-SET,onevpn-geoip-cn,DIRECT", "MATCH,OneVPN"])
+            web = cfg["rule-providers"][profiles.WEB]
+            self.assertEqual(web, {
+                "type": "http", "format": "mrs", "behavior": "domain", "interval": 86400,
+                "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
+                "path": "./ruleset/onevpn-proxy-web.mrs", "proxy": "OneVPN",
+            })
+            tail = ["DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
+                    "RULE-SET,onevpn-proxy-web,OneVPN",
+                    *(f"DOMAIN-SUFFIX,{host},OneVPN" for host in profiles.WEB_FALLBACK),
+                    "RULE-SET,onevpn-geoip-cn,DIRECT", "MATCH,OneVPN"]
+            self.assertEqual(cfg["rules"][-len(tail):], tail)
+            self.assertIn("DOMAIN-SUFFIX,fast.com,OneVPN", tail)
+            self.assertIn("DOMAIN-SUFFIX,youtube.com,OneVPN", tail)
+            self.assertIn("DOMAIN-SUFFIX,pinimg.com,OneVPN", tail)
+            self.assertEqual(len(set(profiles.WEB_FALLBACK)), len(profiles.WEB_FALLBACK))
+            self.assertNotIn("DOMAIN-SUFFIX,akamaized.net,OneVPN", tail)
             for kind, behavior in (("geosite", "domain"), ("geoip", "ipcidr")):
                 key = "onevpn-" + kind + "-cn"
                 rule = cfg["rule-providers"][key]
@@ -944,7 +957,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(json.dumps(cred, sort_keys=True), original)
         self.assertIn(url, log.getvalue())
         providers = yaml.safe_load(files["clash.yaml"])["rule-providers"]
-        self.assertEqual(set(providers), {"onevpn-geosite-cn", "onevpn-geoip-cn",
+        self.assertEqual(set(providers), {"onevpn-geosite-cn", "onevpn-geoip-cn", "onevpn-proxy-web",
                                           "onevpn-steam-download", "onevpn-steam", "onevpn-domestic", "onevpn-ads"})
 
     def test_first_install_public_ip_and_no_email(self):

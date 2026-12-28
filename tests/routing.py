@@ -1,5 +1,5 @@
 """Exercise routing, ad filtering and rule updates with Mihomo or Concord.
-For offline tests set MRS_DIR (or SR_GEO
+For offline tests set MRS_DIR containing geosite.mrs, gfw.mrs and geoip.mrs (or SR_GEO
 with --shadowrocket) and ADS_DIR containing category-ads.mrs or category-ads.yaml.
 --snapshot DIR requires pinned files. --upstream uses current public rule downloads.
 """
@@ -240,6 +240,8 @@ def main(root, stack):
         if spec["type"] == "inline":
             continue
         kind = "category-ads" if name == p.AD_RULESET else spec["url"].split("/")[-2]
+        if name == p.WEB:
+            kind = "gfw"
         path = "/" + kind + "." + spec["format"]
         if name == p.AD_RULESET:
             directory, filename = os.getenv("ADS_DIR"), path[1:]
@@ -325,6 +327,11 @@ def main(root, stack):
             probe(SERVICES[0], "proxy")
             probe("ad.doubleclick.net", "proxy")
             probe("ad.12306.cn", "DIRECT")
+            if not mobile:
+                for host in ("www.youtube.com", "fast.com", "i.ytimg.com", "www.pinterest.com",
+                             "i.pinimg.com", "s.pinimg.com", "i.pximg.net", "pbs.twimg.com"):
+                    probe(host, "proxy")
+                    assert (host, "proxy") not in state["queries"]
             print("Cold start with unreachable providers: Steam, .cn and proxy fallback OK.", flush=True)
             state["offline"] = False
             wait_for(loaded, "Rule cache was not initialized after recovery")
@@ -338,6 +345,11 @@ def main(root, stack):
             probe("1.1.1.1", "proxy")
             probe("[2606:4700:4700::1111]", "proxy")
             probe("www.google.com", "proxy")
+            if not mobile:
+                # A domain from the downloaded list and a suffix lookalike.
+                probe("www.githubassets.com", "proxy")
+                assert ("www.githubassets.com", "proxy") not in state["queries"]
+                probe("fast.com.example", "proxy")
             probe("unlisted.example", "cn-ip")
             for host in DOWNLOADS:
                 query_a(dns_port, host, IP)
@@ -358,6 +370,9 @@ def main(root, stack):
             expected = {("tunnel.example", "DIRECT"), ("www.baidu.com", "DIRECT"), ("test.example.cn", "DIRECT"),
                         ("www.google.com", "proxy"), ("unlisted.example", "proxy"),
                         ("other.akamaized.net", "proxy"), ("notsteamcontent.com", "proxy")}
+            if not mobile:
+                expected.remove(("www.google.com", "proxy"))
+                expected.add(("fast.com.example", "proxy"))
             expected.add(("servicewechat.com.example", "proxy"))
             expected.update((host, "DIRECT") for host in domestic)
             expected.update((host, "DIRECT") for host in DOWNLOADS)

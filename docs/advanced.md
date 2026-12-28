@@ -18,13 +18,13 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.6.6 正式发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.6) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.6.7 正式发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.7) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 4 个协议时，才选 `2` 或在安装 v2.6.6 后执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 4 个协议时，才选 `2` 或在安装 v2.6.7 后执行 `sudo onevpn install --mode recommended`。
 
 安装器分别核对代理和 HTTPS 进程的可执行文件、systemd 服务定义及进程实际加载的配置。一致时可保留该进程，无法确认时按正常流程重启。证书、端口或身份变更可能短暂中断连接。升级前可用 `sudo bash OneVPN.sh --plan` 核对 TCP 和 UDP 端口变化。本版保留 12 个常规协议，另提供 NaiveProxy。
 
@@ -49,7 +49,7 @@
 
 新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 版本已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议。自定义列表按本次选择生效。
 
-| 想完成的操作 | 已安装 v2.6.6 后执行 |
+| 想完成的操作 | 已安装 v2.6.7 后执行 |
 | --- | --- |
 | 预览添加 Naive 的端口和容量 | `sudo onevpn install --plan --naive` |
 | 保留现有协议并添加 Naive | `sudo onevpn install --naive` |
@@ -58,7 +58,7 @@
 | 仅轮换主账号和所有设备的 Naive 密码，保留链接 | `sudo onevpn rotate-node naive` |
 | 移除 Naive 监听、密码和两个节点，地址不变 | `sudo onevpn install --no-naive` |
 
-第一次从其他版本升级到 v2.6.6 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
+第一次从其他版本升级到 v2.6.7 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
 安装后运行 `sudo onevpn url`，只需管理一条以 `clash.yaml` 结尾的链接。启用 Naive 时，推荐模式的 5 个节点均直接写入这份主配置，不再生成单独的 Naive 订阅文件或旧内核专用的 Clash 配置。Beta 已导入的 Naive 地址作为原内容的别名，刷新后与主配置完全一致。停用 Naive 后只保留主地址。
 
@@ -78,6 +78,7 @@ Clash 客户端导入主链接后，选择「规则」模式即可启用下列�
 | Steam 登录、商店、社区、好友和其他已识别的服务域名 | 通过 OneVPN 使用境外加密 DNS | OneVPN 所选策略 |
 | 命中广告名单且未匹配前面例外的域名 | 沿用原 DNS 策略 | 拒绝连接 |
 | 其余 `.cn` 或 GeoSite 中国域名库命中 | 直连阿里云、腾讯 DNSPod 的加密 DNS | 直连 |
+| Mihomo 识别出的常用境外网站及其图片、视频域名 | 无需先查 IP 来决定分流，实际连接按需解析 | OneVPN 所选策略 |
 | 直接访问 IP | 无需 DNS | GeoIP 中国大陆 IPv4、IPv6 直连，其他公网 IP 走 OneVPN |
 | 其余域名 | 通过 OneVPN 使用 Cloudflare、Google 的加密 DNS | 解析结果命中中国大陆 IP 时直连，否则走 OneVPN |
 
@@ -99,7 +100,9 @@ sudo onevpn subscription --ads on                       # 恢复过滤
 
 客户端先处理局域网、常用国内服务和 Steam 例外，然后按 [MetaCubeX 广告域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 拒绝匹配的连接，最后处理通用国内外分流。过滤只对客户端接管的流量生效。它不解密 HTTPS，也无法区分同一域名下的正常内容和广告。
 
-Mihomo 通过 OneVPN 请求广告域名和中国大陆域名、IP 规则，分别缓存为 `onevpn-ads`、`onevpn-geosite-cn`、`onevpn-geoip-cn` 三份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/)，每 24 小时检查更新。首次下载失败时，已有的内置规则继续生效，尚未下载的名单暂不参与匹配。请检查节点连接并刷新规则集。更新失败会保留旧缓存。
+Mihomo 通过 OneVPN 请求广告域名、中国大陆域名、[常用境外域名](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 和中国大陆 IP 规则，分别缓存为 `onevpn-ads`、`onevpn-geosite-cn`、`onevpn-proxy-web`、`onevpn-geoip-cn` 四份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/)，每 24 小时检查更新。首次下载失败时，已有的内置规则继续生效，尚未下载的名单暂不参与匹配。请检查节点连接并刷新规则集。更新失败会保留旧缓存。
+
+规则模式先处理上表中的直连例外、广告过滤和国内域名，再匹配 `gfw.mrs` 和订阅内置的常用域名，最后检查中国大陆 IP。这样 YouTube、Fast.com、Pinterest 及部分图片和视频服务在没有远程缓存时也能按域名选路。[Mihomo 的目标 IP 规则](https://wiki.metacubex.one/config/rules/#no-resolve)可能触发 DNS 查询，未分类域名仍然通过这一层保留国内 IP 直连。全局模式跳过规则。HTTP/3 等 UDP 连接可能还需要在本机内核解析目标地址。
 
 分流仅覆盖交给 Mihomo 处理的流量和 [DNS 查询](https://wiki.metacubex.one/config/dns/)。客户端的 DNS 覆写、浏览器自带安全 DNS 或绕过系统代理的应用会影响结果。节点本身的域名先由国内 DNS 解析，确保代理可以启动。全局模式会跳过分流规则，在 `OneVPN` 中手动选择 `DIRECT` 也会让默认代理流量直连。
 
@@ -296,11 +299,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.6/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.7/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.6/OneVPN.sh -o OneVPN.sh
-echo '0388b0e5078db1e00dc613a9c56986f180544dee2dc5d17f450b8db91e26158c  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.7/OneVPN.sh -o OneVPN.sh
+echo 'c477fa1dfcacec77818260be69290d207b3e63663d8366cb8e63dea8642578c9  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -474,7 +477,7 @@ sudo onevpn check
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方命令重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.6/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.7/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。

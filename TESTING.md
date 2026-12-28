@@ -1,5 +1,11 @@
 # OneVPN 测试说明
 
+## v2.6.7 · 减少规则模式下新网页的 DNS 等待
+
+- `tests/routing.py` 让本机提供可控 DNS 与规则源。首次下载规则失败时，验证 YouTube、Fast.com、Pinterest 主站和图片域名等仍可走代理，且匹配过程没有向上游请求地址。
+- 载入 `tests/rules.sha256` 固定的 MRS 测试数据后，检查远程域名、相似后缀、未知域名的国内 IP 直连、局域网、Steam、广告过滤与例外。模拟 503 后验证缓存继续工作。
+- 在 Windows 本地分别运行 Mihomo v1.19.36 和 FlClash 0.9.7 的 Concord 内核，通过 Fake-IP 验证路由。另用不回包的临时 DNS 对照冷启动 HTTPS 请求。只对比路由等待，不把实验时延视为用户实际网速。全局模式和 UDP 地址解析另行验证。
+
 ## v2.6.6 · OneClash 网页下载与完整性校验
 
 - `python3 tests/portal_transfer.py chromium firefox webkit` 用回环地址提供合成文件。测试首段断流、连续失败后的继续下载、用户取消、架构切换、换版、字节范围、文件名、损坏内容、超大文件和低内存回退。下载结果按字节对比。不会向线上 VPS 或 GitHub 请求安装包。
@@ -146,7 +152,7 @@ for script in bootstrap.sh install.sh OneVPN.sh; do bash -n "$script" || exit 1;
 python3 -B -m unittest discover -s tests
 ```
 
-**分流测试分两组执行。** `--snapshot` 要求同一目录中六份文件与 [rules.sha256](tests/rules.sha256) 匹配，缺失或变化即停止。固定样本取自 [MetaCubeX 规则仓库](https://github.com/MetaCubeX/meta-rules-dat/tree/a8dc064e04882da27e3fd19c22c4f9498b235c66/geo) 的 `geosite/cn.mrs`、`geoip/cn.mrs`、`geosite/cn.yaml`、`geosite/category-ads.mrs` 和 `geosite/category-ads.yaml`，另含当时的 `country.mmdb`，以摘要为准。仓库不附带第三方规则原件，请保留匹配的快照。`--upstream` 忽略本地缓存环境变量，从上游重新获取规则。两组都验证了桌面和移动配置，实时下载遇到临时 HTTP 503 后重试成功。关闭广告过滤、设置域名例外及保留其他域名拦截的测试使用固定快照。
+**分流测试分两组执行。** `--snapshot` 要求同一目录中七份文件与 [rules.sha256](tests/rules.sha256) 匹配，缺失或变化即停止。固定样本取自 [MetaCubeX 规则仓库](https://github.com/MetaCubeX/meta-rules-dat/tree/a8dc064e04882da27e3fd19c22c4f9498b235c66/geo) 的 `geosite/cn.mrs`、`geosite/gfw.mrs`、`geoip/cn.mrs`、`geosite/cn.yaml`、`geosite/category-ads.mrs` 和 `geosite/category-ads.yaml`，另含当时的 `country.mmdb`，以摘要为准。仓库不附带第三方规则原件，请保留匹配的快照。`--upstream` 忽略本地缓存环境变量，从上游重新获取规则。两组都验证了桌面和移动配置，实时下载遇到临时 HTTP 503 后重试成功。关闭广告过滤、设置域名例外及保留其他域名拦截的测试使用固定快照。
 
 ```bash
 python3 tests/routing.py --snapshot /path/to/rules
@@ -547,7 +553,7 @@ python3 tests/selection.py --concord
 
 桌面内核可选 `python3 tests/routing.py --process` 或 `python3 tests/routing.py --concord --process`。测试将临时配置里的 `steam.exe` 替换为系统 curl 的进程名，比较 Python 和 curl 访问同一目标的出口。需要内核支持本机进程识别。
 
-分流测试先下载 GeoSite 和 GeoIP 的中国规则快照。离线测试时，可设置 `MRS_DIR` 指向包含 `geosite.mrs` 和 `geoip.mrs` 的目录。后续仅使用回环端口、临时证书和本地测试节点。测试保留 DNS 的出口选择，使用本地 DoH 服务器记录查询。GeoIP 命中后交给本地测试节点，以免向真实目标 IP 发起连接。规则更新间隔从正式配置的 86400 秒缩短到 2 秒，模拟首次下载和已有缓存时的 HTTP 503。单元测试另外验证正式配置的 24 小时间隔。
+分流测试先下载 GeoSite 和 GeoIP 的中国规则快照。离线测试时，可设置 `MRS_DIR` 指向包含 `geosite.mrs`、`gfw.mrs` 和 `geoip.mrs` 的目录。后续仅使用回环端口、临时证书和本地测试节点。测试保留 DNS 的出口选择，使用本地 DoH 服务器记录查询。GeoIP 命中后交给本地测试节点，以免向真实目标 IP 发起连接。规则更新间隔从正式配置的 86400 秒缩短到 2 秒，模拟首次下载和已有缓存时的 HTTP 503。单元测试另外验证正式配置的 24 小时间隔。
 
 互通测试在临时目录生成专用凭据，先检查未修改的生产配置，再启动临时服务。Mihomo 使用测试证书或指纹来验证本地服务。测试路由仅将指定 TEST-NET 目的地址与端口映射到本地 HTTPS 和 UDP 回显服务。客户端的每个本地监听端口分别绑定一个节点，未匹配的连接拒绝转发。WireGuard 端点可能在所有接口短暂监听随机 UDP 端口。测试不会更改系统代理或系统证书库。
 

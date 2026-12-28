@@ -1287,6 +1287,16 @@ LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
 GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
+WEB = "onevpn-proxy-web"
+# The first visit must work even before the remote domain list is cached.
+# Never include shared CDN suffixes such as akamaized.net here.
+WEB_FALLBACK = (
+    "fast.com", "netflix.com", "netflix.net", "nflxvideo.net", "nflximg.net", "nflxso.net",
+    "youtube.com", "youtu.be", "youtube-nocookie.com", "youtube.googleapis.com",
+    "youtubei.googleapis.com", "googlevideo.com", "ytimg.com", "ggpht.com",
+    "google.com", "gstatic.com", "github.com", "githubusercontent.com",
+    "pinterest.com", "pinimg.com", "pixiv.net", "pximg.net", "x.com", "twimg.com",
+)
 DOMESTIC = "onevpn-domestic"
 AD_RULESET = "onevpn-ads"
 # The legacy .conf importer needs a Surge DOMAIN-SET, not a Mihomo YAML or MRS file.
@@ -1669,8 +1679,12 @@ def priority_rules(inline=False, *, legacy=False, policy=None):
 
 
 def split_rules(policy=None):
-    # Let the IP set resolve unclassified domains with the default overseas DoH.
+    # An IP rule can block a fresh Fake-IP connection on a second DNS lookup.
+    # Pass known proxy domains to the selected node first. Keep IP lookup for
+    # uncategorized domains so mainland addresses still have a direct path.
     return [*priority_rules(inline=True, policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
+            f"RULE-SET,{WEB},OneVPN",
+            *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
 
 
@@ -1735,6 +1749,9 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
                            "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
     providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
     providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
+    providers[WEB] = {"type": "http", "format": "mrs", "behavior": "domain",
+                      "url": f"{GEO_BASE}/geosite/gfw.mrs", "path": f"./ruleset/{WEB}.mrs",
+                      "interval": 86400, "proxy": "OneVPN"}
     if (policy or {}).get("ads", True):
         providers[AD_RULESET] = ads_provider("mrs")
     cfg.update({"rule-providers": providers, "rules": split_rules(policy)})
@@ -5503,7 +5520,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.6.6"
+VERSION = "v2.6.7"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
