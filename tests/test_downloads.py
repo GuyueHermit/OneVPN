@@ -62,6 +62,17 @@ class Cache(unittest.TestCase):
             f.seek(d.HEADER)
             return info[0], status, f.read()
 
+    def test_legacy_windows_cache_is_not_presented_as_setup(self):
+        for key in ("windows-oneclash-amd64", "windows-oneclash-arm64"):
+            path = self.root / (key + ".pkg")
+            info = ("1.2.4", hashlib.sha256(self.data).hexdigest(), len(self.data))
+            path.write_bytes(json.dumps(info).encode().ljust(d.HEADER) + self.data)
+            self.assertIsNone(d.cached(path, key))
+            self.mode = "offline"
+            with self.assertRaises(OSError):
+                d.acquire(key)
+            self.assertTrue(path.exists())
+
     def test_range_reuses_only_unchanged_cache(self):
         self.get()
         with patch.object(d, "check_stream", wraps=d.check_stream) as check:

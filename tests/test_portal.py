@@ -55,6 +55,21 @@ class Browser(unittest.TestCase):
     def records(self):
         return Page(self.route()["handle"][0]["body"]).records
 
+    def test_oneclash_installer_and_launcher(self):
+        text = self.route()["handle"][0]["body"]
+        self.assertIn("离线安装包 · 含运行库", text)
+        self.assertIn("安装并打开 OneClash", text)
+        self.assertNotIn("Windows 独立版", text)
+        self.assertIn("--oneclash:url(\"data:image/png;base64,", portal.IMPORT_CSS)
+        self.assertIn(".mark.oc{background:var(--oneclash)", portal.IMPORT_CSS)
+        for cpu, arch in (("amd64", "x64"), ("arm64", "arm64")):
+            key = "windows-oneclash-" + cpu
+            self.assertEqual(cache.CLIENTS[key][1].format("1.2.5"), f"OneClash-1.2.5-win-{arch}-setup.exe")
+            self.assertEqual(cache.validate(("1.2.5", "0" * 64, 100), key), (1, 2, 5))
+            with self.assertRaisesRegex(ValueError, "obsolete"):
+                cache.validate(("1.2.4", "0" * 64, 100), key)
+        self.assertEqual(cache.validate(("1.2.4", "0" * 64, 100), "android-oneclash-universal"), (1, 2, 4))
+
     def test_download_and_import_choices(self):
         desktop = {"fl", "verge", "party", "mi", "karing"}
         expected = dict(win=desktop | {"oc"}, android={"oc", "fl", "meta", "mi", "karing"},
@@ -219,7 +234,7 @@ class Browser(unittest.TestCase):
 class Packages(unittest.TestCase):
     def test_all_platform_assets(self):
         for key, (repo, template, magic) in cache.CLIENTS.items():
-            version = "1.2.3.456" if repo in (cache.KARING, cache.MI) else "1.2.3"
+            version = "1.2.3.456" if repo in (cache.KARING, cache.MI) else "1.2.5"
             with self.subTest(key=key):
                 payload = (b"data" + b"koly" + bytes(508) if magic == cache.DMG else magic + bytes(1032))
                 digest = hashlib.sha256(payload).hexdigest()

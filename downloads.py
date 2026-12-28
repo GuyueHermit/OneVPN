@@ -26,8 +26,8 @@ APK = b"PK\x03\x04"
 DMG = b"koly"  # UDIF signature at the start of the final 512-byte trailer.
 # Stable relative paths, not user-provided URLs. Retain the original defaults.
 CLIENTS = {
-    "windows-oneclash-amd64": (ONECLASH, "OneClash-{}-win-x64-standalone.exe", b"MZ"),
-    "windows-oneclash-arm64": (ONECLASH, "OneClash-{}-win-arm64-standalone.exe", b"MZ"),
+    "windows-oneclash-amd64": (ONECLASH, "OneClash-{}-win-x64-setup.exe", b"MZ"),
+    "windows-oneclash-arm64": (ONECLASH, "OneClash-{}-win-arm64-setup.exe", b"MZ"),
     "android-oneclash-universal": (ONECLASH, "OneClash-{}-android-universal.apk", APK),
     "windows": (VERGE, "Clash.Verge_{}_x64-setup.exe", b"MZ"),
     "windows-arm64": (VERGE, "Clash.Verge_{}_arm64-setup.exe", b"MZ"),
@@ -99,7 +99,12 @@ def validate(info, key=None):
             or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
             or type(size) is not int or not 4 <= size <= limit):
         raise ValueError("invalid package metadata")
-    return tuple(map(int, version.split(".")))
+    parts = tuple(map(int, version.split(".")))
+    # The pre-1.2.5 cache used the same route for a portable application.
+    # Never present that file as an offline installer during an upstream outage.
+    if key in ("windows-oneclash-amd64", "windows-oneclash-arm64") and parts < (1, 2, 5):
+        raise ValueError("obsolete OneClash distribution")
+    return parts
 
 
 def latest(key):
