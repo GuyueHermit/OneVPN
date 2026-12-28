@@ -1,4 +1,4 @@
-"""Beta 2 defaults, stable upgrades, shared listeners and version-specific exports."""
+"""Naive defaults, stable upgrades, shared listeners and the single primary export."""
 import contextlib
 import copy
 import io
@@ -19,7 +19,7 @@ import services as svc
 from test_onevpn import example_keys
 
 
-class Beta(unittest.TestCase):
+class Naive(unittest.TestCase):
     def setUp(self):
         mocks = contextlib.ExitStack()
         self.addCleanup(mocks.close)
@@ -48,11 +48,11 @@ class Beta(unittest.TestCase):
     def test_interactive_fresh_install_and_upgrade(self):
         args = app.parser().parse_args(["install"])
         default = self.setup()
-        self.assertEqual(p.protocols(default), ["reality", "hy2", "trojan", "anytls", "tuic", "naive"])
+        self.assertEqual(p.protocols(default), ["reality", "trojan", "hy2", "naive"])
         self.assertEqual(default, self.setup("--mode", "recommended"))
         # Only the actual ACME install saves the optional email address.
         self.assertEqual(default, dict(self.setup("--plan"), email=""))
-        self.assertEqual(app.mode_summary(p.protocols(default)), "推荐模式（6 个协议，7 个节点）")
+        self.assertEqual(app.mode_summary(p.protocols(default)), "推荐模式（4 个协议，5 个节点）")
         regular = self.setup("--no-naive")
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""):
             for previous, expected in ((None, default), (default, default), (regular, regular)):
@@ -134,7 +134,7 @@ class Beta(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.setup("--port", "naive=22120")
 
-    def test_old_clients_receive_identical_regular_profiles(self):
+    def test_main_includes_naive_without_a_parallel_generic_feed(self):
         for opts in ((), ("--health-check", "all", "--ads", "off", "--probe", "cloudflare"),
                      ("--health-check", "off", "--hy2-client", "fixed"),
                      ("--allow-domain", "example.org", "--egress", "ipv4")):
@@ -144,35 +144,71 @@ class Beta(unittest.TestCase):
                 cred = self.identity(cfg, "phone")
                 _, _, old = p.documents(regular, cred, "crt", "key")
                 _, _, docs = p.documents(cfg, cred, "crt", "key")
-                beta = yaml.safe_load(docs.pop("mihomo-naive.yaml"))
-                self.assertEqual(old, docs)
+                self.assertEqual(set(old) - set(docs), {"compat.yaml"})
+                self.assertFalse(set(docs) - set(old))
+                for key in ("clash.yaml", "proxies.yaml", "mihomo-bdp.yaml"):
+                    main, before = yaml.safe_load(docs.pop(key)), yaml.safe_load(old[key])
+                    self.assertEqual(main["proxies"][:-2], before["proxies"])
+                    self.assertEqual(len(main["proxies"]), 5)
+                    for prop in set(main) - {"proxies", "proxy-groups"}:
+                        self.assertEqual(main[prop], before[prop])
+                    for group in main.get("proxy-groups", [])[1:]:
+                        self.assertEqual(group["url"], p.check_url(cfg))
+                        self.assertNotIn("DIRECT", group["proxies"])
+                self.assertEqual(docs, {k: v for k, v in old.items() if k.startswith("shadowrocket.")})
                 self.assertNotIn(cred["pw"]["naive"], "".join(docs.values()))
-                main = yaml.safe_load(docs["clash.yaml"])
-                self.assertEqual(beta["proxies"][:-2], main["proxies"])
-                self.assertEqual(len(main["proxies"]), 5)
-                for key in set(main) - {"proxies", "proxy-groups"}:
-                    self.assertEqual(beta[key], main[key])
-                for group in beta["proxy-groups"][1:]:
-                    self.assertEqual(group["url"], p.check_url(cfg))
-                    self.assertNotIn("DIRECT", group["proxies"])
 
     def test_candidates_follow_each_export_and_policy(self):
-        default = ["VLESS REALITY Vision", "Naive HTTPS", "Hysteria 2", "Trojan TLS",
-                   "AnyTLS", "TUIC v5", "Naive QUIC"]
+        default = ["VLESS REALITY Vision", "Naive HTTPS", "Trojan TLS", "Hysteria 2", "Naive QUIC"]
         for policy, names in (("default", default), ("all", default), ("naive", ["Naive HTTPS", "Naive QUIC"]),
                               ("naive,reality", default[:2] + default[-1:]), ("off", [])):
             with self.subTest(policy=policy):
                 cfg = self.setup("--health-check", policy)
                 files = p.render(cfg, self.identity(cfg), "crt", "key")
-                groups = yaml.safe_load(files["mihomo-naive.yaml"])["proxy-groups"]
+                groups = yaml.safe_load(files["clash.yaml"])["proxy-groups"]
                 self.assertEqual(len(groups), 3 if names else 1)
                 if names:
                     self.assertEqual(groups[1]["proxies"], names)
                     self.assertCountEqual(groups[2]["proxies"], names)
-                for name in ("clash.yaml", "compat.yaml", "mihomo-bdp.yaml", "shadowrocket.yaml"):
-                    older = yaml.safe_load(files[name])
-                    self.assertNotIn("Naive ", files[name])
-                    self.assertEqual(len(older["proxy-groups"]), 1 if policy in ("naive", "off") else 3)
+                self.assertEqual(yaml.safe_load(files["mihomo-bdp.yaml"])["proxy-groups"], groups)
+                mobile = yaml.safe_load(files["shadowrocket.yaml"])
+                self.assertNotIn("Naive ", files["shadowrocket.yaml"])
+                self.assertEqual(len(mobile["proxy-groups"]), 1 if policy in ("naive", "off") else 3)
+
+    def test_recommended_failover_and_previous_install(self):
+        previous = self.setup("--only", "reality,hy2,trojan,anytls,tuic", "--hy2-client", "fixed")
+        cfg = self.setup("--naive", old=previous)
+        self.assertEqual(cfg["nodes"], previous["nodes"])
+        self.assertEqual(cfg["hy2_client"], "fixed")
+        docs = p.render(cfg, self.identity(cfg), "crt", "key")
+        main = yaml.safe_load(docs["clash.yaml"])
+        manual, stable, speed = main["proxy-groups"]
+        names = ["VLESS REALITY Vision", "Naive HTTPS", "Trojan TLS", "Hysteria 2", "Naive QUIC"]
+        self.assertEqual(stable["proxies"], names)
+        self.assertCountEqual(speed["proxies"], names)
+        self.assertEqual((stable["interval"], speed["interval"]), (30, 60))
+        self.assertEqual(manual["proxies"][0], stable["name"])
+        for name in ("TUIC v5", "AnyTLS"):
+            self.assertIn(name, manual["proxies"])
+        for group in (stable, speed):
+            self.assertTrue(group["lazy"])
+            self.assertEqual(group["expected-status"], 204)
+            self.assertEqual((group["timeout"], group["max-failed-times"]), (4000, 2))
+            self.assertNotIn("DIRECT", group["proxies"])
+        app.show_checks(cfg)
+        self.assertIn(" → ".join(names), self.log.getvalue())
+
+    def test_every_opted_in_transport_has_one_priority(self):
+        keys = {*p.NODES, *p.NAIVE_NAMES}
+        self.assertCountEqual(p.STABLE_ORDER, keys)
+        self.assertEqual(p.stable_keys(reversed(p.STABLE_ORDER)), list(p.STABLE_ORDER))
+        self.assertEqual(p.stable_keys(["naive"]), list(p.NAIVE_NAMES))
+        self.assertEqual(p.stable_keys(["naive-quic"]), ["naive-quic"])
+        self.assertEqual(p.stable_keys([]), [])
+        cfg = self.setup("--mode", "full", "--health-check", "all")
+        groups = yaml.safe_load(p.render(cfg, self.identity(cfg), "crt", "key")["clash.yaml"])["proxy-groups"]
+        self.assertEqual(len(groups[1]["proxies"]), 13)
+        self.assertCountEqual(groups[1]["proxies"], groups[2]["proxies"])
 
     def test_single_listener_two_clients_and_per_device_isolation(self):
         cfg = self.setup("--port", "naive=21700")
@@ -193,7 +229,8 @@ class Beta(unittest.TestCase):
         for label, item in [("onevpn", cred), *[("device-" + k, v) for k, v in cred["devices"].items()]]:
             self.assertEqual(item["pw"]["naive"], users[label])
             own = export[item["token"]]
-            pair = yaml.safe_load(own["mihomo-naive.yaml"])["proxies"][-2:]
+            pair = yaml.safe_load(own["clash.yaml"])["proxies"][-2:]
+            self.assertEqual([n["quic"] for n in pair], [False, True])
             self.assertEqual([n["protocol"] for n in pair], ["https", "quic"])
             for node in pair:
                 self.assertEqual(node["type"], "naive")
@@ -231,8 +268,9 @@ class Beta(unittest.TestCase):
             page = p.import_route(cfg, token)["handle"][0]
             self.assertIn("1.19.36+", page["body"])
             self.assertIn("no-referrer", page["headers"]["Referrer-Policy"])
-            self.assertIn("clash://install-config?url=" + base + "mihomo-naive.yaml", unquote(page["body"]))
-            self.assertIn("clash://install-config?url=" + base + "clash.yaml", unquote(page["body"]))
+            self.assertNotIn("mihomo-naive.yaml", page["body"])
+            for scheme in ("clash-verge", "flclash", "clashmeta", "karing", "clashmi"):
+                self.assertIn(scheme + "://install-config?url=" + base + "clash.yaml", unquote(page["body"]))
             self.assertNotIn(identity["pw"]["naive"], page["body"])
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 if identity is cred:
@@ -240,7 +278,7 @@ class Beta(unittest.TestCase):
                 else:
                     app.device(app.parser().parse_args(["device", "url", "phone"]), cfg, cred)
             lines = [line for line in out.getvalue().splitlines() if line.startswith("https://")]
-            self.assertEqual(lines, [base + "mihomo-naive.yaml", base + "clash.yaml"])
+            self.assertEqual(lines, [base + "clash.yaml"])
         app.show_ports(cfg)
         self.assertIn("Naive HTTPS", self.log.getvalue())
         self.assertIn("Naive QUIC", self.log.getvalue())
@@ -264,7 +302,7 @@ class Beta(unittest.TestCase):
         with patch.object(p, "CREDENTIAL_LIMIT", sizes["web.json"]), self.assertRaisesRegex(ValueError, "web.json"):
             p.render(cfg, cred, pem["certificate"], pem["key"])
 
-    def test_missing_or_stale_experimental_file_fails_check(self):
+    def test_missing_or_stale_naive_nodes_fail_check(self):
         (self.temp / "clash.yaml").write_text("proxies: []")
         with self.assertRaisesRegex(RuntimeError, "NaiveProxy"):
             svc.health(self.setup(), "t", directory=self.temp, seconds=0)

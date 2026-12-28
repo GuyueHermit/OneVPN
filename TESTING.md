@@ -1,5 +1,40 @@
 # OneVPN 测试说明
 
+## v2.6.0 正式版 · 单一主订阅、NaiveProxy 和五平台导入页
+
+新装推荐模式包含 4 个协议、5 个节点。升级默认保留原有协议，已启用的非推荐节点仍可手选。下表使用临时凭据，网络故障只在本机回环或一次性 QEMU 虚拟机中模拟。
+
+| 测试 | 结果 |
+| --- | --- |
+| 订阅 | 主账号和独立设备各显示一条链接。开启 Naive 时，主 YAML 包含 HTTPS 与 QUIC，Beta 的旧导入路径返回同一内容。Mihomo 1.19.35 拒绝含 Naive 的配置，1.19.36 可用。小火箭格式排除 Naive 和 OpenVPN |
+| 传输 | FlClash 0.9.7 的 Concord 核心和 Mihomo 1.19.36 分别验证 IP、域名及两种 Naive 传输。另将两种传输拆到只允许 TCP 或 UDP 的监听，防止两条配置实际都走 HTTPS。完整模式的 14 个节点均通过两种内核的回环检查 |
+| 自动切换 | 在同一端口分别启动 HTTPS 与 QUIC，按需停掉各个监听。两个客户端内核均能在 UDP 不通时使用 TCP，依次经过 REALITY、Naive HTTPS、Trojan TLS、Hysteria 2、Naive QUIC，然后切回恢复的 REALITY。由各自的 HTTP 测试服务标记实际到达的路径 |
+| 浏览器 | Chrome、WebKit、Firefox 验证 Windows、Android、iPhone、iPad、macOS 和 Linux 识别，覆盖明暗配色、窄屏、键盘、剪贴板失败、测速、关闭脚本及 7 个导入协议。仅拦截并核对导入 URL，未在手机或 Mac 真机中启动应用 |
+| 安装包 | 核对 25 个 GitHub 构建的名称、SHA-256、长度和文件特征。另用模拟上游、真实 Caddy 和 systemd 下载服务验证路径、缓存、断点续传、拒绝预取和无效令牌。仅点击下载时才从上游取包 |
+| 升级与回退 | Ubuntu 26.04 模拟从 v2.5.6 添加 Naive、重复安装、回退和续期检查。核对旧凭据、HY2 固定主端口与跳跃范围、出口、依赖、原节点和分流规则。Debian 12 从 Beta 2 升级保留设备身份和端口 |
+| 设备与故障 | Ubuntu 26.04 新装后主账号和独立设备合计 10 个节点均通过代理请求。检查 UFW 和 nftables 回滚、策略修改不重启核心及连接保持。Ubuntu 22.04 检查 12 类安装故障、进程中断、身份轮换及重复安装 |
+| 容量 | Debian 12 的精简、推荐、完整模式各装载主账号和 32 台独立设备。样本 `web.json` 分别为 418,682、460,777、690,507 字节。验证的是配置装载和各设备订阅，并发容量另计 |
+
+**检测间隔选择。** 在持续发起请求的回环实验中，两种内核从 Hysteria 2 失效到首次收到 Naive QUIC 响应，45 秒、30 秒、20 秒三个设置各有一次观测，约为 38、23、12 秒。故障发生相对探测周期的时点会影响结果。正式版的「稳定优先」采用 30 秒，5 个候选每分钟约 10 次定时探测，低于 20 秒方案的 15 次。两组都设置 `lazy: true`，启动和失败时客户端可能另行探测。以上结果不保证公网切换时间，也不代表现有会话能无缝迁移。
+
+### 复现正式版检查
+
+单元测试只需 Python 3、PyYAML 及系统命令。回环测试需另指定 `SB`、`CADDY`、`MIHOMO`、`CONCORD`，分别指向 sing-box、Caddy、Mihomo 和 FlClash 的核心可执行文件，可用 `OPENSSL` 指定 OpenSSL。测试使用独立目录、临时 CA 和回环端口，不改系统信任库、系统代理或日常客户端配置。
+
+```bash
+python3 -B -m unittest discover -s tests
+python3 -B tests/smoke.py --ip --recommended --naive --split-naive
+python3 -B tests/smoke.py --ip --recommended --naive --split-naive --concord
+python3 -B tests/failover.py
+python3 -B tests/failover.py --concord
+# 可选，需要 Playwright 及对应浏览器，已安装 Chrome 的系统也可以用 chrome
+python3 -B tests/portal_browser.py chromium webkit firefox
+```
+
+**仅限一次性 QEMU 测试机。** `tests/portal_vm.py --disposable-qemu` 需要已安装的测试域名 `onevpn.test`、实验室 CA、至少一台独立设备和空下载缓存。脚本会在 `/run` 临时替换下载服务的上游访问，退出时还原并清理本次测试缓存。其余虚拟机测试也会改动机内服务、监听或凭据，请阅读各脚本的准备条件。不要在实际服务器上运行。
+
+以下各节保留历史版本的测试结果。旧版的协议数、订阅路径和客户端要求仅适用于相应版本。
+
 ## v2.6.0 Beta 2 · NaiveProxy 默认推荐与跨版本升级
 
 基于 [v2.5.6](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6)，沿用 sing-box 1.14.10、Caddy 2.11.9 和 lego 5.10.3。新增的 Naive 订阅在客户端使用 Mihomo v1.19.36。Linux 安装、回退和中断测试均在隔离的 x86_64 QEMU 虚拟机执行。Debian 12、Ubuntu 22.04 和 Ubuntu 26.04 各通过 268 项单元测试。Windows 通过 266 项，跳过 2 项 POSIX 专用测试。

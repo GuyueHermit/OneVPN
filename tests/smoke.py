@@ -153,9 +153,7 @@ def main(root):
         run(SB, "check", "-c", "server.json")
         run(C, "validate", "--config", "web.json")
         run(M, "-d", str(root), "-t", "-f", "mihomo-bdp.yaml")
-        if settings.get("naive"):
-            run(M, "-d", str(root), "-t", "-f", "mihomo-naive.yaml")
-        profiles = ["clash.yaml", "compat.yaml"]
+        profiles = ["clash.yaml"] + (["compat.yaml"] if "compat.yaml" in files else [])
         if "--shadowrocket" in sys.argv:
             if os.getenv("SR_GEO"):
                 shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
@@ -167,6 +165,13 @@ def main(root):
                     result = subprocess.check_output([os.environ["CONCORD"], "-t", "-c", file, *extra],
                                                      cwd=root, timeout=15, stderr=out)
                     warnings = json.loads(result)["warnings"]
+                    if settings.get("naive") and file == "clash.yaml":
+                        # Concord uses the explicit quic flag. Its only allowed
+                        # diagnostic is the redundant Mihomo transport selector.
+                        warnings = [w for w in warnings if not (
+                            w.get("level") == "info" and w.get("code") == "proxy_option"
+                            and w.get("key") == "protocol" and w.get("subject", {}).get("name") in p.NAIVE_NAMES.values()
+                            and w.get("message", "").endswith("is ignored: unknown key"))]
                     if file == "shadowrocket.yaml":
                         # Shadowrocket uses aliases alongside the native Mihomo fields.
                         # Only this dedicated iOS file may report these redundant keys.
@@ -197,6 +202,13 @@ def main(root):
         for entry in server["inbounds"] + server["endpoints"]:
             if "listen" in entry:
                 entry["listen"] = IP
+        if "--split-naive" in sys.argv:
+            # Exercise each transport in isolation: both names dialling HTTPS
+            # would otherwise pass against a single dual-transport listener.
+            naive = next(v for v in server["inbounds"] if v["type"] == "naive")
+            naive["network"] = "tcp"
+            quic_port = pick(used, "tcp udp")
+            server["inbounds"].append(dict(naive, tag="quic-only", listen_port=quic_port, network="udp"))
         server["log"]["level"] = "info"
         web = json.loads(files["web.json"])
         web["apps"]["http"]["servers"]["subscription"]["listen"] = [IP + ":" + str(ports["web"])]
@@ -257,9 +269,13 @@ def main(root):
         assert 'role="switch"' not in desktop and '广告过滤' in desktop
         assert '-ads.yaml' not in desktop and '小火箭配置地址' not in desktop
         for name in ("clash.yaml", "shadowrocket.yaml", "compat.yaml", "mihomo-bdp.yaml"):
-            assert files[name].count("RULE-SET,onevpn-ads,REJECT") == 1
+            if name in files:
+                assert files[name].count("RULE-SET,onevpn-ads,REJECT") == 1
         from urllib.parse import quote
-        assert "clash://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in desktop
+        assert "clash-verge://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in desktop
+        mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/26 Safari/605"
+        assert get(primary, 200, mac, "text/html") == desktop
+        assert get(primary, 200, mac) == files["clash.yaml"]
         assert get(primary, 200, windows) == files["clash.yaml"]
         assert get(primary, 200, "Clash-Verge", "text/html") == files["clash.yaml"]
         css = get(primary.replace("clash.yaml", "import.css"), 200, windows)
@@ -270,7 +286,7 @@ def main(root):
         assert "nextHopProtocol" in get(primary.replace("clash.yaml", "copy.js"), 200, linux)
         for kind in ("speed", "linux-amd64-deb", "linux-arm64-rpm", "linux-arm64-appimage"):
             get("/s/wrong/" + kind, 404)
-        for kind in ("windows", "android"):
+        for kind in ("windows", "android", "macos-fl-arm64", "android-meta-arm64", "windows-fl-amd64"):
             assert f'download href="{kind}"' in desktop
             get("/s/wrong/" + kind, 404)
         android = "Mozilla/5.0 (Linux; Android 15) Chrome/131 Mobile Safari/537.36"
@@ -278,7 +294,7 @@ def main(root):
         assert get(primary, 200, android) == files["clash.yaml"]
         for scheme in ("flclash", "clashmeta"):
             assert scheme + "://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in mobile
-        for ua, selected in ((android, ".android"), (safari, ".ios")):
+        for ua, selected in ((android, ".android"), (safari, ".ios"), (mac, ".mac")):
             assert selected + "{order:-1;" in get(primary.replace("clash.yaml", "import.css"), 200, ua)
         get("/s/wrong/import.css", 404)
         assert get(primary, 200, safari) == files["clash.yaml"]
@@ -287,37 +303,49 @@ def main(root):
         get("/s/wrong/clash.yaml", 404, "Shadowrocket/2.2")
         for name in ["clash.yaml", "compat.yaml", "proxies.yaml", "shadowrocket.conf", "shadowrocket.txt",
                      "shadowrocket.yaml", "mihomo-bdp.yaml"]:
-            data = get("/s/" + credentials["token"] + "/" + name, 200)
-            assert data == files[name]
+            data = get("/s/" + credentials["token"] + "/" + name, 200 if name in files else 404)
+            if name in files:
+                assert data == files[name]
         mobile = "--shadowrocket" in sys.argv
         extra = primary.replace("clash.yaml", "mihomo-naive.yaml")
         get("/s/wrong/mihomo-naive.yaml", 404)
         if settings.get("naive"):
             assert "Mihomo 1.19.36+" in desktop
-            assert "clash://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{extra}", safe="") in desktop
-            assert get(extra, 200, windows, "text/html") == files["mihomo-naive.yaml"]
+            assert "mihomo-naive.yaml" not in desktop
+            assert get(extra, 200, "Mihomo") == files["clash.yaml"]
+            assert "compat.yaml" not in files and "mihomo-naive.yaml" not in files
         else:
             get(extra, 404)
             assert "mihomo-naive.yaml" not in desktop
         if "--bdp" in sys.argv:
             primary = primary.replace("clash.yaml", "mihomo-bdp.yaml")
-        elif settings.get("naive") and not mobile:
-            primary = extra
         clients = yaml.safe_load(get(primary, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
         print("HTTPS subscription and 404 checks passed.", flush=True)
 
         start(SB, "run", "-c", "local.json")
         wait_ready(ports["reality"], processes)
+        if "--split-naive" in sys.argv:
+            # The opposite transports must be free, otherwise the QUIC test
+            # could accidentally pass using a second HTTPS connection.
+            with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+                tcp.bind((IP, quic_port))
+                udp.bind((IP, settings["naive_port"]))
         listeners = []
         entries = {}
         names = [name for name in settings["nodes"] if not (mobile and name == "ovpn")]
-        if primary == extra:
+        if settings.get("naive") and not mobile:
             names.extend(p.NAIVE_NAMES)
         assert len(names) == len(clients)
         for name, client in zip(names, clients):
             if name in p.NAIVE_NAMES:
                 assert client["name"] == p.NAIVE_NAMES[name] and client["type"] == "naive"
-                client["ca"] = Path("root.pem").read_text()
+                assert client["quic"] is (name == "naive-quic")
+                if "--split-naive" in sys.argv and name == "naive-quic":
+                    client["port"] = quic_port
+                if "--concord" in sys.argv:
+                    client["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
+                else:
+                    client["ca"] = Path("root.pem").read_text()
             else:
                 assert client["name"].endswith(p.NODES[name][2])
             entries[name] = pick(used)

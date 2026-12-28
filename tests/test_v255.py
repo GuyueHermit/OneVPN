@@ -44,7 +44,8 @@ class Local(unittest.TestCase):
         self.set(d, "TX", self.tx)
         self.set(d, "JOURNAL", self.pending)
         self.set(d, "atomic", lambda path, body, *a: path.write_text(body, encoding="utf-8"))
-        self.cfg = config("--no-naive")
+        # Upgrade fixture from v2.5.6, independent of the current defaults.
+        self.cfg = config("--only", "reality,hy2,trojan,anytls,tuic")
         with patch.object(p, "keypair", side_effect=example_keys):
             self.cred = p.credentials(self.cfg["host"], None, nodes=self.cfg["nodes"])
             self.cred["devices"] = {"phone": p.new_device(3)}
@@ -219,11 +220,19 @@ class Subscription(Local):
         issue.assert_not_called()
 
     def test_available_slots_drop_near_limit(self):
-        with patch.object(p, "CREDENTIAL_LIMIT", 116000):
+        # Price slots relative to the live templates rather than a hard-coded
+        # byte count. The portal size changes independently of device identity.
+        web = "web.json"
+        current = p.estimate(self.cfg, self.cred, self.pem)[0][web]
+        overhead = p.CREDENTIAL_LIMIT - p.budget(web)
+        with patch.object(p, "CREDENTIAL_LIMIT", current + overhead + 1):
+            self.assertEqual(p.estimate(self.cfg, self.cred, self.pem)[1], 0)
+        with patch.object(p, "CREDENTIAL_LIMIT", current + overhead + 48000):
             sizes, room = p.estimate(self.cfg, self.cred, self.pem)
-            self.assertLess(sizes["web.json"], p.budget("web.json"))
+            self.assertLess(sizes[web], p.budget(web))
             self.assertGreater(room, 0)
             self.assertLess(room, 10)
+            self.assertEqual(sizes[web], current)
 
 
 class Renewal(Local):

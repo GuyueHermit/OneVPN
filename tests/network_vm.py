@@ -63,7 +63,7 @@ def check_policy(conn, original):
     pid = lambda service: run("systemctl", "show", "-p", "MainPID", "--value", service).strip()
     core, sock = pid(svc.CORE), conn.sock
     before = (svc.LIVE / "server.json").read_bytes()
-    filenames = ["clash.yaml"] + (["mihomo-naive.yaml"] if cfg.get("naive_port") else [])
+    filenames = ["clash.yaml"] + (["mihomo-bdp.yaml"] if "hy2" in cfg["nodes"] else [])
     docs = {(t, name): fetch(t, name) for t in (cred["token"], peer("phone")) for name in filenames}
     hop = (svc.LIVE / "hop.json").read_bytes()
     redirect = run("nft", "-nn", "list", "table", "inet", app.exposure.NFT)
@@ -139,7 +139,7 @@ def transfer(policy=False):
         stack.callback(httpd.shutdown)
         fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(Path("/root/lab.crt").read_text())).hexdigest()
         nodes, listeners = [], []
-        filename = "mihomo-naive.yaml" if cfg.get("naive_port") else "clash.yaml"
+        filename = "clash.yaml"
         for label, token in (("primary", cred["token"]), ("phone", peer("phone"))):
             for node in yaml.safe_load(fetch(token, filename))["proxies"]:
                 if node["type"] == "naive":

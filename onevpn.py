@@ -32,8 +32,8 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.6.0-beta.2"
-MODULES = ("profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
+VERSION = "v2.6.0"
+MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
@@ -53,15 +53,15 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
-                        help="新装推荐 6 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
+                        help="新装推荐 4 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
     naive = deploy.add_mutually_exclusive_group()
-    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（Mihomo 1.19.36+）")
-    naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用订阅、监听和密码")
+    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（FlClash 0.9.7+、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+）")
+    naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用监听和密码，链接不变")
     subscription = cmds.add_parser("subscription", help="查看或修改订阅策略，不重启代理核心")
     subscription.add_argument("--plan", action="store_true", help="预览订阅策略和容量，不写入")
     for target in (deploy, subscription):
         target.add_argument("--health-check", metavar="default|off|all|列表",
-                            help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 hy2,tuic 等")
+                            help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 reality,hy2 等")
         target.add_argument("--probe", choices=p.CHECK_URLS, help="自动组检测网址，默认 google")
         target.add_argument("--hy2-client", choices=("auto", "fixed"),
                             help="Clash 的 HY2 端口。auto 跟随服务端跳跃设置，fixed 只用主端口。保留服务端规则")
@@ -146,7 +146,7 @@ def ask_address():
 def mode_summary(nodes):
     group = set(nodes)
     label = ("精简" if group == set(p.LITE) else
-             "推荐" if group in (set(p.RECOMMENDED), set(p.BETA_RECOMMENDED)) else
+             "推荐" if group in (set(p.RECOMMENDED), set(p.DEFAULT_PROTOCOLS)) else
              "完整" if group in (set(p.NODES), set(p.PROTOCOLS)) else "自定义")
     if "naive" in group:
         return f"{label}模式（{len(group)} 个协议，{len(group) + 1} 个节点）"
@@ -180,13 +180,13 @@ def select_nodes(args, old):
         choices = {"1": "lite", "2": "recommended", "3": "custom"}
         print("\n选择安装模式")
         print("  1  精简 " + "、".join(p.NODES[name][2] for name in p.LITE))
-        print("  2  推荐" + ("" if old else "（默认）") + " " + "、".join(p.PROTOCOLS[n] for n in p.BETA_RECOMMENDED))
+        print("  2  推荐" + ("" if old else "（默认）") + " " + "、".join(p.PROTOCOLS[n] for n in p.DEFAULT_PROTOCOLS))
         print(f"  3  自定义 从全部 {len(p.PROTOCOLS)} 个协议中选择")
         if old:
             current = p.protocols(old)
             print("  4  保留当前协议（默认）  " + mode_summary(current) + "  " + "、".join(current))
             choices["4"] = None
-        print("NaiveProxy 提供 HTTPS 和 QUIC，仅新版订阅包含，需 Mihomo 1.19.36+。")
+        print("NaiveProxy 提供 HTTPS 和 QUIC。请使用 FlClash 0.9.7+、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+，旧内核可能拒绝整份订阅。")
         while True:
             hint = "保留当前协议" if old else "使用推荐模式"
             answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
@@ -203,7 +203,7 @@ def select_nodes(args, old):
     if mode == "lite":
         return list(p.LITE)
     if mode == "recommended" or not old:
-        return list(p.BETA_RECOMMENDED)
+        return list(p.DEFAULT_PROTOCOLS)
     # A stale flag without a listener must not open a new port on upgrade.
     return p.protocols(old) if old.get("naive_port") else list(old["nodes"])
 
@@ -393,7 +393,7 @@ def set_policy(args, cfg):
         else:
             keys = [k.strip() for k in policy.split(",")]
             if len(set(keys)) != len(keys) or not all(k in p.protocols(cfg) and k in p.PROTOCOLS for k in keys):
-                raise ValueError("--health-check 请使用 default、off、all 或不重复的已启用协议，例如 hy2,tuic。")
+                raise ValueError("--health-check 请使用 default、off、all 或不重复的已启用协议，例如 reality,hy2。")
             if "https" in keys and len(p.protocols(cfg)) > 1:
                 raise ValueError("HTTPS CONNECT 仅支持 TCP，混合订阅不能将它加入自动检查组。")
             cfg["health_check"] = ",".join(keys)
@@ -436,7 +436,7 @@ def check_params(args, old):
         raise ValueError("NaiveProxy 不能重复选择，也不能同时指定 naive 和 --no-naive。")
     cfg["nodes"] = [n for n in selected if n != "naive"]
     if not cfg["nodes"]:
-        raise ValueError("为保留通用订阅，请至少选择一个常规协议，例如 --only reality,naive。")
+        raise ValueError("请至少搭配一个基础协议，例如 --only reality,naive。")
     if args.naive or ("naive" in selected and not args.no_naive):
         cfg["naive"] = True
     set_policy(args, cfg)
@@ -499,8 +499,8 @@ def show_checks(cfg):
     keys = p.checked_nodes(p.protocols(cfg), cfg.get("health_check", "default"))
     if keys:
         print("订阅自动检查  " + "、".join(p.PROTOCOLS[k] for k in keys))
-        if "naive" in keys:
-            print("Naive HTTPS 和 QUIC 只在 mihomo-naive.yaml 中参与自动检查。")
+        labels = {**p.PROTOCOLS, **p.NAIVE_NAMES}
+        print("稳定优先顺序  " + " → ".join(labels[k] for k in p.stable_keys(keys)))
         print("自动组检测  " + p.check_url(cfg))
     else:
         print("订阅仅手动选择节点，不生成自动检查组。")
@@ -530,16 +530,14 @@ def show_ports(cfg):
 def subscription_links(cfg, token):
     base = p.subscription_base(cfg, token)
     if cfg.get("naive_port"):
-        print("推荐订阅（含 Naive HTTPS 和 QUIC，需 Mihomo 1.19.36+）")
-        print(base + "mihomo-naive.yaml")
-        print("通用订阅和浏览器导入（旧版 Clash、小火箭等，不含 Naive）")
+        print("含 Naive HTTPS 和 QUIC。推荐 FlClash 0.9.7+、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+。")
     print(base + "clash.yaml")
 
 
 def urls(cfg, cred):
     print("\n主链接（含广告过滤） · 请勿分享" if cfg.get("ads", True) else "\n主链接（广告过滤已关闭） · 请勿分享")
     subscription_links(cfg, cred["token"])
-    print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到 Clash。")
+    print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到客户端。")
     if (LIVE / "shadowrocket.yaml").is_file():
         print("小火箭请用 Safari 打开同一链接，点「一键导入」并选用配置。")
     print("再次查看请运行 sudo onevpn url")
@@ -975,9 +973,9 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
     if cfg.get("naive"):
-        print("启用 NaiveProxy（HTTPS 和 QUIC）。Mihomo 1.19.36+ 请使用 mihomo-naive.yaml，原链接仍可用。")
+        print("原链接将包含 Naive HTTPS 和 QUIC。FlClash 0.9.7+、苹果端 Clash 1.0.22+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
     elif previous and previous.get("naive_port"):
-        print("将停用 NaiveProxy，移除独立订阅、监听和专用密码。通用订阅和独立设备链接沿用。")
+        print("将停用 NaiveProxy，移除专用监听和密码。主链接和独立设备链接保持不变。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
             and p.is_ip(previous["host"]) and (LIVE / "server.json").is_file()):
         old = json.loads((LIVE / "server.json").read_text(encoding="utf-8"))

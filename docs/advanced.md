@@ -7,7 +7,7 @@
 | 我要做什么 | 从哪里开始 |
 | --- | --- |
 | 选择节点、端口和防火墙规则 | [安装模式](#安装模式) · [协议和端口](#协议和端口) · [入站规则与端口跳跃](#需要开放的端口) |
-| 使用或停用 NaiveProxy、切回正式版 | [NaiveProxy](#naiveproxy) |
+| 使用或停用 NaiveProxy、回退版本 | [NaiveProxy](#naiveproxy) |
 | 选择哪些节点参与测速、哪些网站直连 | [自动测速设置](#自动测速设置) · [自动优选与续期](#自动优选与续期) · [国内外分流](#国内外分流与规则更新) |
 | 导入订阅或单独管理一台设备 | [客户端和订阅](#客户端和订阅) · [独立设备订阅](#独立设备订阅) |
 | 核对安装包、使用自己的证书或指定参数 | [安装包与高级用法](#可选的高级用法) · [证书常见问题](#证书常见问题) |
@@ -18,13 +18,13 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-此分支的入口脚本优先从 [v2.6.0-beta.2 预发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.0-beta.2) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.6.0 正式发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.0) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 6 个协议时，才选 `2` 或在安装 Beta 2 后执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 4 个协议时，才选 `2` 或在安装 v2.6.0 后执行 `sudo onevpn install --mode recommended`。
 
 安装器分别核对代理和 HTTPS 进程的可执行文件、systemd 服务定义及进程实际加载的配置。一致时可保留该进程，无法确认时按正常流程重启。证书、端口或身份变更可能短暂中断连接。升级前可用 `sudo bash OneVPN.sh --plan` 核对 TCP 和 UDP 端口变化。本版保留 12 个常规协议，另提供 NaiveProxy。
 
@@ -35,11 +35,11 @@
 | 输入 | 模式 | 启用的节点 |
 | --- | --- | --- |
 | `1` | 精简（2 个） | VLESS REALITY Vision、Hysteria 2 |
-| `2` | 推荐（新装默认，6 个协议） | VLESS REALITY Vision、Hysteria 2、Trojan TLS、AnyTLS、TUIC v5、NaiveProxy（HTTPS 和 QUIC） |
+| `2` | 推荐（新装默认，4 个协议） | VLESS REALITY Vision、Trojan TLS、Hysteria 2、NaiveProxy（HTTPS 和 QUIC） |
 | `3` | 自定义 | 按提示输入编号，用空格或逗号隔开。例如 `1,2` 只启用 Hysteria 2 和 VLESS REALITY Vision |
 | `4` | 保留当前协议（升级默认） | 沿用上次选择的节点，包括旧版精简模式的协议组合 |
 
-精简模式提供一个 TCP 节点和一个 UDP 节点。Snell v6 和 Shadowsocks 2022 仍可在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 13 个协议、14 个节点，使用 `--mode full` 或 `--only all`。加上 `--no-naive` 则只启用原来的 12 个协议。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
+精简模式提供一个 TCP 节点和一个 UDP 节点。AnyTLS、TUIC v5、Snell v6 和 Shadowsocks 2022 都可以在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 13 个协议、14 个节点，使用 `--mode full` 或 `--only all`。加上 `--no-naive` 则只启用原来的 12 个协议。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
 
 **直接切换到精简模式**，执行 `sudo onevpn install --mode lite`，然后刷新设备上的订阅。
 
@@ -47,22 +47,24 @@
 
 ## NaiveProxy
 
-新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 1 已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议，供通用链接使用。自定义列表按本次选择生效。
+新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 版本已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议。自定义列表按本次选择生效。
 
-| 想完成的操作 | 已安装 Beta 2 后执行 |
+| 想完成的操作 | 已安装 v2.6.0 后执行 |
 | --- | --- |
 | 预览添加 Naive 的端口和容量 | `sudo onevpn install --plan --naive` |
 | 保留现有协议并添加 Naive | `sudo onevpn install --naive` |
 | 指定同时可用的 TCP 和 UDP 端口 | `sudo onevpn install --naive --port naive=20443` |
 | 只选 REALITY 和 Naive | `sudo onevpn install --only reality,naive` |
 | 仅轮换主账号和所有设备的 Naive 密码，保留链接 | `sudo onevpn rotate-node naive` |
-| 移除 Naive 监听、密码和专用订阅 | `sudo onevpn install --no-naive` |
+| 移除 Naive 监听、密码和两个节点，地址不变 | `sudo onevpn install --no-naive` |
 
-第一次从其他版本切换到 Beta 2 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
+第一次从其他版本升级到 v2.6.0 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
-运行 `sudo onevpn url` 获取链接。支持 Naive 的 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 或更新内核使用 `mihomo-naive.yaml`。Mihomo 1.19.35 无法加载含 Naive 的订阅。请检查客户端实际内核，不确定时用 `clash.yaml`。两个链接沿用相同的分流、DNS、广告过滤、检测目标和 HY2 端口策略。仅前者包含两个 Naive 节点。私有 CA 场景请另行确认客户端对证书链的信任，保留证书校验。
+安装后运行 `sudo onevpn url`，只需管理一条以 `clash.yaml` 结尾的链接。启用 Naive 时，推荐模式的 5 个节点均直接写入这份主配置，不再生成单独的 Naive 订阅文件或旧内核专用的 Clash 配置。Beta 已导入的 Naive 地址作为原内容的别名，刷新后与主配置完全一致。停用 Naive 后只保留主地址。
 
-**退回正式版。** 先让设备改用各自的 `clash.yaml`。若手动指定过只检测 `naive`，可先运行 `sudo onevpn subscription --health-check default`。下载 [v2.5.6 安装包](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.0-beta.2/OneVPN.sh) 保存为 `stable.sh`，按[正式版校验清单](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.6/SHA256SUMS) 核对 `OneVPN.sh` 的摘要。用 `sudo bash stable.sh --plan` 预览，再用 `sudo bash stable.sh` 保留原常规协议并停用 Naive。核对不再使用的云端放行规则。停用会删除 Naive 专用密码。重新启用后请刷新订阅。
+[FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 使用的 [Concord](https://github.com/concord-net/concord/blob/main/docs/compatibility.md) 读取 `quic`，而 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 读取 `protocol`。同一节点同时声明两者，避免因客户端自定义 User-Agent 而用错传输。Concord 可能提示忽略 `protocol`，实际使用的传输由 `quic` 决定。若提示未知节点类型或整份订阅导入失败，请先更新内核。私有 CA 场景需另行确认客户端对证书链的信任，保留证书校验。
+
+**回退到 v2.5.6。** 若仍在使用 Beta 的旧地址，先把设备切换到各自的主链接。若手动指定过只检测 `naive`，可先运行 `sudo onevpn subscription --health-check default`。下载 [v2.5.6 安装包](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.6/OneVPN.sh) 保存为 `stable.sh`，按[正式版校验清单](https://github.com/GuyueHermit/OneVPN/releases/download/v2.5.6/SHA256SUMS) 核对 `OneVPN.sh` 的摘要。用 `sudo bash stable.sh --plan` 预览，再用 `sudo bash stable.sh` 保留原常规协议并停用 Naive。核对不再使用的云端放行规则。停用会删除 Naive 专用密码。重新启用后请刷新订阅。
 
 ## 国内外分流与规则更新
 
@@ -128,7 +130,7 @@ Mihomo 通过 OneVPN 请求广告域名和中国大陆域名、IP 规则，分�
 
 | 模式 | 常驻 TCP 数（含订阅） | 常驻 UDP 数（不含跳跃） |
 | --- | ---: | ---: |
-| 推荐 | 5 | 3 |
+| 推荐 | 4 | 2 |
 | 精简 | 2 | 1 |
 | 完整 | 10 | 6 |
 
@@ -154,7 +156,7 @@ sudo onevpn install --hy2-hop 23000-23007
 sudo onevpn check
 ```
 
-**Clash 订阅默认跟随服务端设置（`auto`）。** 启用跳跃时，Mihomo 在主端口和额外端口中每 30 秒选择一次，详见 [Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。如果没有跳跃范围，就只使用主端口。小火箭和兼容订阅始终使用主端口。
+**Clash 订阅默认跟随服务端设置（`auto`）。** 启用跳跃时，Mihomo 在主端口和额外端口中每 30 秒选择一次，详见 [Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。如果没有跳跃范围，就只使用主端口。小火箭配置始终使用主端口。未启用 Naive 时，供旧设备使用的精简兼容文件也保持主端口。
 
 **短请求成功，长连接却周期性中断时**，先检查云安全组和本机防火墙。可以只改订阅来对比两种方式，保持代理进程、主端口、原跳跃范围和认证信息不变。用下面的命令预览并切换，刷新订阅后手选 Hysteria 2，用同一网络和应用连续使用至少一分钟。
 
@@ -173,7 +175,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ## 自动优选与续期
 
-- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式的新版订阅依次尝试 REALITY、Naive HTTPS、HY2、Trojan、AnyTLS、TUIC、Naive QUIC。通用订阅跳过两个 Naive 节点，保留原顺序。首选恢复后可能切回。
+- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **REALITY → Naive HTTPS → Trojan TLS → Hysteria 2 → Naive QUIC**。前三个走 TCP，避开部分网络对 UDP 的限制，最后两个可在 TCP 路径故障时接替。Naive HTTPS 与 QUIC 的端口号相同、传输不同。小火箭专用配置跳过两个 Naive 节点。首选恢复后，新连接可以切回。
 - **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 根据延迟选线，容差 15 毫秒。测速结果不代表下载带宽。
 - **故障切换。** 自动组不含 DIRECT。所选节点故障后，新连接可以改走其他可用节点，现有连接可能需要重连。同一台服务器的所有协议共用上游网络，整机宕机或本地断网时仍可能中断。
 - **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
@@ -184,15 +186,15 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 | 安装参数 | 自动组使用的节点 |
 | --- | --- |
-| `--health-check default` | 只使用订阅中已启用的推荐协议。精简模式有 2 个候选，推荐和完整模式下通用订阅有 5 个，Naive 订阅有 7 个 |
-| `--health-check reality,naive` | 新版订阅测试 REALITY 和两个 Naive 节点，通用订阅只测 REALITY。单独指定 `naive` 时通用订阅仅手选 |
+| `--health-check default` | 只使用订阅中已启用的推荐协议。精简模式有 2 个候选，推荐和完整模式的主订阅各有 5 个 |
+| `--health-check reality,naive` | 主订阅测试 REALITY 和两个 Naive 节点。小火箭配置只测 REALITY，单独指定 `naive` 时小火箭仅手选 |
 | `--health-check off` | 不生成自动测速组，只能手选 |
-| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的 Clash 主订阅有 11 个候选 |
+| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的 Clash 主订阅有 13 个候选 |
 | `--health-check hy2,tuic` | 只使用指定的已启用节点。可替换为[协议表](#协议和端口)中的其他节点标识，用英文逗号分隔 |
 
 主订阅、独立设备订阅和客户端专用配置各自筛选候选节点。HTTPS CONNECT 只有在它是该配置的唯一节点时才可参加自动测速。如果没有符合条件的节点，就只生成手选组。例如只安装了 Snell v6 和 Shadowsocks 2022 时，默认只可手选。
 
-升级会沿用之前明确指定的测速设置，旧版没有这项设置时使用 `default`。从旧版推荐模式升级，原来的 7 个节点仍然可用，默认只有 5 个参加自动测速。
+升级会沿用之前明确指定的测速设置，旧版没有这项设置时使用 `default`。升级会保留原有协议。v2.5.6 的推荐组合升级后，在 `default` 下有 3 个候选，启用 Naive 后有 5 个。原来的 AnyTLS 和 TUIC v5 仍可手选。如需让它们也参与检测，可指定 `--health-check reality,naive,trojan,anytls,hy2,tuic`。
 
 已安装的服务器可先预览，再应用。下面的例子保留现有节点，只让 HY2 和 TUIC 参与自动测速，前提是两个节点均已启用。
 
@@ -205,43 +207,41 @@ sudo onevpn subscription --health-check hy2,tuic
 
 如果全部节点同时超时，可运行 `sudo onevpn diagnose --connectivity`。它执行本机检查并从 VPS 分别请求 Google 和 Cloudflare 的 204 检测网址一次，不做大文件下载。默认检测网址为 `https://www.gstatic.com/generate_204`。如果只有这个网址失败，可运行 `sudo onevpn subscription --probe cloudflare` 改用 `https://cp.cloudflare.com/generate_204`，恢复时使用 `--probe google`。刷新订阅后客户端只用所选的一个目标。VPS 直出结果无法判断手机、电脑到 VPS 的链路是否通畅。
 
-YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用期间检测间隔为 60 秒，超时 4 秒。Mihomo 加载配置时仍可能先检测一次。选择 `off` 只会关闭 OneVPN 配置里的自动测速组，客户端自己的测速、订阅更新和规则下载仍可能产生流量。
+YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用期间「稳定优先」的检测间隔为 30 秒，「自动优选」为 60 秒。每次检测超时 4 秒，要求 HTTP 204，`max-failed-times` 设为 2。实际切换时间还取决于客户端、连接状态和探测目标的可用性。Mihomo 加载配置时仍可能先检测一次。选择 `off` 只会关闭 OneVPN 配置里的自动测速组，客户端自己的测速、订阅更新和规则下载仍可能产生流量。
 
 ## 客户端和订阅
 
-安装完成后，运行 `sudo onevpn url` 再次查看链接，独立设备用 `sudo onevpn device url 设备名`。启用 Naive 时第一条链接以 `mihomo-naive.yaml` 结尾，提供包含 Naive 的完整配置。下面的浏览器、客户端和小火箭功能使用以 `clash.yaml` 结尾的通用主链接。
-
-- Windows、安卓、Linux 浏览器或 iPhone Safari 打开链接时，看到下载和导入页面。
-- Clash Verge Rev、FlClash 和 Clash Meta 使用同一份配置。已用 Mihomo 和 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 自带的 Concord 内核验证。
-- 服务器通过客户端标识（User-Agent）识别 Shadowrocket，提供适配小火箭的完整配置。网页上的小火箭按钮直接请求专用配置，用户无需另找地址。
-
-从旧版或测试版升级后，已添加的订阅地址可以继续刷新。请在各台设备上更新配置，确认选中了刚更新的 OneVPN。若只添加过节点，按下方说明重新导入完整配置。
+运行 `sudo onevpn url` 查看主链接，独立设备使用 `sudo onevpn device url 设备名`。同一条地址在浏览器中显示下载与导入页，在客户端中返回订阅。浏览器需要同时发送支持 HTML 的 Accept 头和相应的浏览器标识。Shadowrocket 会收到适配小火箭的配置，网页按钮直接选择该格式。
 
 ### 浏览器导入
 
-用浏览器打开主订阅链接，选择 Windows x64 的 Clash Verge Rev 或 Android ARM64 的 FlClash 下载按钮。iOS 使用 App Store。安装后回到本页点导入。仅在请求下载时由 VPS 访问 GitHub，用户无需直接连接 GitHub。每个平台复用五分钟内的成功检查，失败后等待 30 秒再重试。若无法更新会提供已校验的缓存版本，请看文件名确认版本。
+页面根据系统自动选中标签，支持手动切换。先安装，再返回浏览器点「一键导入」并允许打开应用。若多个应用接管了同一协议，请在系统弹窗中确认应用。也可点页面顶部的「复制订阅链接」，粘贴到客户端。剪贴板权限被拒绝时可以手动复制。无 JavaScript 时仍提供安装包和导入链接，切换架构可以展开「其他安装包」。
 
-Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / RHEL）或 AppImage，下载前请核对 x64 或 ARM64。如果系统没有注册导入协议，复制主链接手动添加订阅。Linux 选择器和测速需要 JavaScript。
+| 系统 | 客户端与安装包 |
+| --- | --- |
+| Windows | FlClash、Clash Verge Rev 均有 x64、ARM64，Karing 为 x64 |
+| Android | FlClash 和 Clash Meta 提供 ARM64、ARMv7、x86_64，Karing 有 ARM64、ARMv7。Clash Meta 另有通用 APK |
+| macOS | [Clash](https://apps.apple.com/app/id6794257189) 通过 Mac App Store 安装。FlClash、Clash Verge Rev 提供 Apple 芯片和 Intel 两版 DMG，Karing 提供通用 DMG。浏览器可能把 Apple 芯片报告为 Intel，请在「关于本机」核对 |
+| iOS、iPadOS | 首选 [Clash 1.0.22+](https://apps.apple.com/app/id6794257189)，也可用 [Shadowrocket](https://apps.apple.com/us/app/id932747118)、[Clash Mi](https://apps.apple.com/us/app/id6744321968) 或 [Karing](https://apps.apple.com/us/app/id6472431552)。所需系统版本、价格和地区以商店为准 |
+| Linux | FlClash 的 DEB、RPM、AppImage 均有 x64 和 ARM64 两种构建 |
 
-**下载连接。** 网页、订阅、测速及安装包下载使用 HTTP/2，兼容 HTTP/1.1。Caddy 不再启用 HTTP/3，无需单独为网页放行 UDP。升级会清理归属明确且不再使用的网页 UFW 规则。请勿关闭代理节点或跳跃范围仍在使用的 UDP 端口。旧参数 `--no-http3` 仍可使用。
+**苹果端 Clash** 的 [NaiveProxy 说明](https://clash.md/zh/guide/config/outbound/naive)列出了所需的版本。iPhone、iPad 和 Mac 至少需要 1.0.22，各平台上架进度可能不同。Mac 商店若只有较早版本，可先选 FlClash。页面按[官方导入文档](https://clash.md/zh/guide/install-links)使用 `hako://install-config?rules=original&url=…`，打开 Clash 并保留 OneVPN 的节点、规则和 DNS。若之前已用同一地址导入过，请手动确认「原始配置」，重复导入不会更改已有规则选择。
 
-页脚显示浏览器报告的本次页面连接协议。展开「其他设备与客户端」点击「下载测速」，可单独查看测速请求的协议和含首包等待的平均速度。每次从 VPS 下载 2 MiB，不经过 GitHub，不测速代理节点。安装包请求可能使用另一条连接。
+导入采用应用注册的 URL Scheme。参考 [FlClash](https://github.com/concord-net/FlClash/blob/v0.9.7/README.md)、[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.6.0/src-tauri/tauri.conf.json)、[Clash Meta](https://github.com/MetaCubeX/ClashMetaForAndroid/blob/v2.11.39/README.md)、[Clash Mi](https://github.com/KaringX/clashmi/blob/v1.0.35.3002/lib/screens/scheme_handler.dart) 和 [Karing](https://karing.app/cooperation/scheme)。Karing 的节点识别与分流以应用自身为准。不同客户端的功能随内核和系统版本变化，能唤起应用并不保证它能解析所有节点。
 
-安装包来自 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases) 和 [FlClash](https://github.com/concord-net/FlClash/releases)，原样提供，源码及 GPLv3 许可见对应版本。服务核对 GitHub 发布的 SHA-256、文件长度和格式标识，未独立验证厂商签名。请核对系统安装提示。缓存占用 VPS 磁盘和流量，替换时需留出新版空间，卸载时自动清理。订阅链接同时授权下载，请勿公开。
+只有点击下载时，VPS 才向对应的 [FlClash](https://github.com/concord-net/FlClash/releases)、[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases)、[Clash Meta](https://github.com/MetaCubeX/ClashMetaForAndroid/releases) 或 [Karing](https://github.com/KaringX/karing/releases) 官方 GitHub 发布页取包。会核对文件名、SHA-256、长度和格式，DMG 还会检查 UDIF 尾部标识。没有独立验证厂商签名，请核对系统安装提示。下载服务保留原始文件和对应源码版本链接，每个构建复用五分钟内的成功检查。更新失败时使用已校验的上一版，30 秒后可重试。没有有效缓存时请展开「下载帮助」使用官方渠道。安装包会占用 VPS 磁盘和流量，卸载时自动清理缓存。
 
-在 Windows 浏览器中打开主链接，在 Clash Verge Rev 卡片点击「一键导入」并允许打开应用。浏览器使用 [Clash Verge Rev 的 URL Scheme](https://www.clashverge.dev/guide/url_schemes.html)。如果系统没有注册该协议或其他应用接管了它，请直接复制地址栏链接，在 Clash Verge 的「订阅」中手动导入。
+网页仅引用本站资源。主链接、安装包和测速使用 HTTPS（HTTP/2 或 HTTP/1.1），不占用网页 UDP 端口。Caddy 会在转发下载请求前去除订阅路径和查询串，下载服务只接受预先列出的文件。点击「连接测速」才会从本台 VPS 下载 2 MiB，结果包含首包等待，不经过 GitHub，也不反映各代理节点的速度。
 
-在安卓浏览器中打开主链接，在 FlClash 卡片点「一键导入」，或展开「其他设备与客户端」选择「导入 Clash Meta」。多个应用注册相同协议时，请在系统弹窗中选择目标应用。浏览器拦截唤起时可手动粘贴原链接。
-
-在 iPhone Safari 打开主链接，在 Shadowrocket 卡片点「一键导入」，确认下载并选用配置。无法唤起时，复制主链接，打开小火箭的「配置 → ＋」，粘贴并选用。代理类型沿用小火箭自身设置。页面底部的「一键复制链接」复制原主订阅链接。剪贴板权限被拒绝时可手动复制。仅使用带摘要校验的本站复制脚本，不加载第三方资源。订阅链接请保密。
+在小火箭中确认下载并选用配置。无法唤起时，复制主链接，打开「配置 → ＋」粘贴并选用。代理类型沿用小火箭自身设置。
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
-小火箭完整配置在精简、推荐、完整模式下分别导出 **2、5、11 个节点**。完整模式在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
+小火箭完整配置在精简、推荐、完整模式下分别导出 **2、3、11 个节点**。完整模式在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
 
-小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，再过滤广告域名。随后，`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。自动组遵循[自动测速设置](#自动测速设置)。完整模式下默认有 5 个候选，选择 `all` 时有 10 个。广告域名和 [GeoSite 中国域名](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml) 都使用 YAML 格式，配置的更新间隔为 24 小时，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，再过滤广告域名。随后，`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。自动组遵循[自动测速设置](#自动测速设置)。完整模式下默认有 3 个候选，选择 `all` 时有 10 个。广告域名和 [GeoSite 中国域名](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml) 都使用 YAML 格式，配置的更新间隔为 24 小时，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
 
-链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议。Mihomo v1.19.35 请用通用链接，含 Naive 的订阅需支持此协议的 v1.19.36 或更新内核。若提示未知类型，请优先核对订阅和内核版本。
+链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议。Mihomo v1.19.35 会拒绝含 Naive 的配置，建议使用 FlClash 0.9.7 或支持 Naive 的 Mihomo v1.19.36 及以上版本。若提示未知类型，请优先核对订阅和内核版本。
 
 ## 协议和端口
 
@@ -261,7 +261,7 @@ Linux 用户可以选择 FlClash 的 DEB（Ubuntu / Debian）、RPM（Fedora / R
 | HTTPS CONNECT | `https` | TCP 随机 | 加密 HTTP 代理，仅转发 TCP |
 | WireGuard | `wg` | UDP 随机 | 用户态隧道，含预共享密钥 |
 | OpenVPN | `ovpn` | UDP 随机 | 独立 CA、双向证书、tls-crypt |
-| NaiveProxy | `naive` | TCP/UDP 同号随机 | HTTPS、QUIC，使用 `mihomo-naive.yaml` |
+| NaiveProxy | `naive` | TCP/UDP 同号随机 | HTTPS、QUIC，随主订阅导入 |
 | 订阅服务 | `web` | 优先 TCP 443 | HTTPS 订阅、客户端安装包下载与测速 |
 
 这是面向 Mihomo 的个人节点组合。VLESS 提供两种传输配置。WireGuard 和 OpenVPN 使用用户态协议栈，适合一般 TCP/UDP 上网，未配置站点互联、内网访问或完整的三层路由。项目不安装 IPsec/IKEv2、L2TP、PPTP 等服务，可为自己的设备单独发放订阅。
@@ -276,7 +276,7 @@ sudo onevpn device list
 sudo onevpn device url phone
 ```
 
-- 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、HY2、Trojan、AnyTLS、TUIC 和 NaiveProxy。可选的 VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。添加设备时需至少保留一个支持独立身份的常规协议。
+- 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、Trojan、HY2 和 NaiveProxy。可选的 AnyTLS、TUIC、VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。添加设备时需至少保留一个支持独立身份的常规协议。
 - 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受[单服务凭据容量](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)限制。`sudo onevpn device list` 显示设备数、订阅与服务配置大小、可用余量。两项服务分别按最终写入的 UTF-8 字节数校验，计入凭据名称并各预留 8 KiB。超出预算时保留当前运行配置。
 - `device list` 还会估算剩余台数。切换模式前可运行 `sudo onevpn install --plan --mode full` 预览。估算使用当前证书或示例长度，针对新增协议使用固定长度的模拟字段，不生成密钥。实际结果会随证书、端口、设备名和例外列表变化。多设备可复用相同分流和 DNS 配置，链接与节点认证信息仍按设备隔离。
 - `sudo onevpn device rotate phone` 更新指定设备的链接和密钥，`sudo onevpn device remove phone` 撤销该设备。之前用过主链接的设备仍可能持有主凭据。
@@ -284,11 +284,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.0-beta.2/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.0-beta.2/OneVPN.sh -o OneVPN.sh
-echo '9c48f74506f052eeee5a9ae5b4313cbcd060dc99f3a8b9695cf04d96ff4665b7  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.6.0/OneVPN.sh -o OneVPN.sh
+echo '605a0a7db83c9201454c7045f8310c88bbb8ffbf4f374aadb8160d6057f2bb14  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -462,7 +462,7 @@ sudo onevpn check
 **遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方命令重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。

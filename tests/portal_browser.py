@@ -1,0 +1,144 @@
+"""Optional headless smoke test: python3 tests/portal_browser.py chromium webkit firefox.
+
+Uses Playwright with an in-memory HTTPS origin. All app launches, downloads,
+speed tests and clipboard operations are intercepted locally.
+"""
+from pathlib import Path
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import downloads
+import portal
+import profiles
+
+BASE = "https://onevpn.test/s/browser-test/"
+SYSTEMS = {
+    "win": ("Windows NT 10.0; Win64; x64", 1280),
+    "ios": ("iPhone; CPU iPhone OS 18_0 like Mac OS X", 390),
+    "ipad": ("Macintosh; Intel Mac OS X 10_15) Mobile/15E148 (Safari", 768),
+    "mac": ("Macintosh; Intel Mac OS X 10_15", 950),
+    "android": ("Linux; Android 16; Pixel 9", 360),
+    "linux": ("X11; Linux x86_64", 640),
+}
+
+
+def test(browser, device, width, *, script=True):
+    cfg = dict(host="onevpn.test", ports=profiles.PORTS, naive=True, naive_port=22343,
+               nodes=profiles.RECOMMENDED)
+    html = profiles.import_route(cfg, "browser-test")["handle"][0]
+    platform = "ios" if device == "ipad" else device
+    assets = {"clash.yaml": ("text/html", html["body"]), "base.css": ("text/css", portal.IMPORT_CSS),
+              "copy.js": ("text/javascript", portal.COPY_JS), "import.css": ("text/css", "." + platform + "{order:-1;}")}
+    errors, speed = [], []
+
+    def serve(route):
+        url = route.request.url
+        key = urlsplit(url).path.split("/")[-1]
+        if url.startswith(BASE) and key == "speed":
+            speed.append(url)
+            return route.fulfill(body=bytes((2 << 20) if len(speed) == 1 else 2048))
+        if not url.startswith(BASE) or key not in assets:
+            errors.append(url)
+            return route.abort()
+        mime, content = assets[key]
+        headers = {k: v[0] for k, v in html["headers"].items()} if key == "clash.yaml" else {}
+        return route.fulfill(body=content, headers=headers, content_type=mime + "; charset=utf-8")
+
+    ctx = browser.new_context(viewport={"width": width, "height": 850}, java_script_enabled=script,
+                              user_agent="Mozilla/5.0 (" + SYSTEMS[device][0] + ")",
+                              color_scheme="dark" if device == "mac" else "light", accept_downloads=False)
+    try:
+        ctx.add_init_script("""
+          Object.defineProperty(navigator, 'clipboard', {value: {writeText: async value => {
+            if (window.deny) throw Error();
+            window.copied = value;
+          }}});
+          document.addEventListener('click', event => {
+            const a = event.target.closest('article a');
+            if (a) { event.preventDefault(); window.chosen = a.getAttribute('href'); }
+          }, true);
+        """)
+        page = ctx.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.route("**/*", serve)
+        page.goto(BASE + "clash.yaml?ignore=1#anchor")
+        assert not errors and not speed
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if not script:
+            assert page.locator(".panel:visible").count() == len(portal.SYSTEMS)
+            assert page.locator("#copy").is_hidden()
+            return
+        assert page.locator(".panel:visible").get_attribute("id") == platform
+        if device == "win":
+            page.click("#copy")
+            assert page.evaluate("window.copied") == BASE + "clash.yaml"
+            page.evaluate("window.deny=true")
+            page.click("#copy")
+            field = page.locator("#manual")
+            assert field.input_value() == BASE + "clash.yaml"
+            assert field.evaluate("e=>e.selectionStart === 0 && e.selectionEnd === e.value.length")
+            page.keyboard.press("Escape")
+            assert not field.input_value() and field.is_hidden()
+            page.focus("#tab-win")
+            for key, target in (("ArrowLeft", "linux"), ("ArrowRight", "win"), ("End", "linux"), ("Home", "win")):
+                page.keyboard.press(key)
+                assert page.locator("nav a:focus").get_attribute("id") == "tab-" + target
+                assert page.locator(".panel:visible").get_attribute("id") == target
+            for message in ("Mbps", "未完成"):
+                page.click("#speed")
+                page.locator("output").filter(has_text=message).wait_for()
+            assert len(speed) == 2 and all("ignore" not in url for url in speed)
+        seen = set()
+        panel = page.locator("#" + platform)
+        _, arches, apps = portal.SYSTEMS[platform]
+        for i, arch in enumerate(arches or (None,)):
+            if arch:
+                panel.locator(".arch").select_option(arch[0])
+            for fmt in (portal.LINUX_TYPES if platform == "linux" else (None,)):
+                if fmt:
+                    panel.locator(".format").select_option(fmt[0])
+                for app, packages in apps.items():
+                    row = panel.locator(f'article[data-app="{app}"]')
+                    if packages and not packages[i]:
+                        assert row.is_hidden() and not row.locator(".get").get_attribute("href")
+                        continue
+                    assert row.is_visible()
+                    if packages:
+                        row.locator(".get").click()
+                        key = page.evaluate("window.chosen")
+                        assert key == (packages[i].replace("-deb", "-" + fmt[0]) if fmt else packages[i])
+                        seen.add(key)
+                    row.locator(".open").click()
+                    link = urlsplit(page.evaluate("window.chosen"))
+                    assert link.scheme == portal.APPS[app][1]
+                    if app == "sr":
+                        assert link.path == "/add/" + BASE + "shadowrocket.yaml"
+                    else:
+                        params = parse_qs(link.query)
+                        assert params["url"] == [BASE + "clash.yaml"]
+                        if app == "clash":
+                            assert params["rules"] == ["original"]
+        assert not errors
+        return seen
+    finally:
+        ctx.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        for engine in sys.argv[1:] or ["chromium"]:
+            browser = (pw.chromium.launch(channel="chrome") if engine == "chrome"
+                       else getattr(pw, engine).launch())
+            try:
+                keys = set()
+                for device, (_, width) in SYSTEMS.items():
+                    keys.update(test(browser, device, width))
+                assert keys == set(downloads.CLIENTS)
+                test(browser, "mac", 800, script=False)
+                print("PASS", engine, len(keys), "packages, all platforms, copy, import and speed")
+            finally:
+                browser.close()

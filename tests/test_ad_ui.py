@@ -39,11 +39,12 @@ class SingleSubscription(unittest.TestCase):
                 self.assertIn("new URL('clash.yaml', location.href)", profiles.COPY_JS)
                 base = "https://onevpn.test:7443/s/device-token/"
                 expected = [scheme + "://install-config?url=" + base + "clash.yaml"
-                            for scheme in ("clash", "flclash", "clashmeta")]
+                            for scheme in ("clash-verge", "flclash", "clashmeta", "clashmi", "karing")]
+                expected.append("hako://install-config?rules=original&url=" + base + "clash.yaml")
                 if nodes != ("ovpn",):
                     # The app button handles the iOS format without exposing a second manual link.
                     expected.append("shadowrocket://config/add/" + base + "shadowrocket.yaml")
-                self.assertCountEqual([href for href in dom.links if href.endswith(".yaml")], expected)
+                self.assertEqual({href for href in dom.links if href.endswith(".yaml")}, set(expected))
 
 
 if __name__ == "__main__":

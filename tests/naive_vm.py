@@ -138,7 +138,7 @@ def sessions(root, clients):
 def rotate(cfg, cred):
     """Check authorization changes against the currently installed lab release."""
     assert cfg.get("naive_port") and "spare" not in cred.get("devices", {})
-    filename = "mihomo-naive.yaml"
+    filename = "clash.yaml"
 
     def command(*args):
         subprocess.run(["onevpn", *args], check=True, capture_output=True, timeout=120)
@@ -151,10 +151,13 @@ def rotate(cfg, cred):
         clients = [node for node in doc["proxies"] if node["type"] == "naive"]
         assert len(clients) == 2
         assert all(c["username"] == user and c["password"] == item["pw"]["naive"] for c in clients)
-        return fetch(cfg, item["token"], "clash.yaml")
+        # Rotating the Naive credential must change only those two passwords.
+        for node in clients:
+            node.pop("password")
+        return doc
 
     def retired(item):
-        for path in (filename, "clash.yaml"):
+        for path in (filename, "mihomo-naive.yaml"):
             fetch(cfg, item["token"], path, 404)
 
     def no_longer_served(item):
@@ -224,19 +227,20 @@ def main():
         for label, identity in [("main", cred), *cred.get("devices", {}).items()]:
             assert len(clients) <= 64
             token = identity["token"]
-            regular = fetch(cfg, token, "clash.yaml")
-            assert all(n["type"] != "naive" for n in yaml.safe_load(regular)["proxies"])
-            for exe in ("mihomo35", "mihomo"):
-                parse(root, exe, regular)
+            main = fetch(cfg, token, "clash.yaml")
+            nodes = yaml.safe_load(main)["proxies"]
+            parse(root, "mihomo", main)
             if not cfg.get("naive_port"):
+                assert all(n["type"] != "naive" for n in nodes)
+                parse(root, "mihomo35", main)
                 fetch(cfg, token, "mihomo-naive.yaml", 404)
                 continue
-            beta = fetch(cfg, token, "mihomo-naive.yaml")
-            parse(root, "mihomo35", beta, ok=False)
-            parse(root, "mihomo", beta)
-            nodes = yaml.safe_load(beta)["proxies"]
+            assert fetch(cfg, token, "mihomo-naive.yaml") == main
+            fetch(cfg, token, "compat.yaml", 404)
+            parse(root, "mihomo35", main, ok=False)
             pair = [n for n in nodes if n["type"] == "naive"]
             assert [n["protocol"] for n in pair] == ["https", "quic"]
+            assert [n["quic"] for n in pair] == [False, True]
             assert pair[0]["password"] == pair[1]["password"] == identity["pw"]["naive"]
             assert pair[0]["password"] not in secrets
             secrets.add(pair[0]["password"])

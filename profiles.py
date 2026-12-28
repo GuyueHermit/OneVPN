@@ -1,7 +1,7 @@
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
 import hashlib
-import html
+import portal
 import ipaddress
 import json
 import re
@@ -30,12 +30,16 @@ NODES = {
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("reality", "hy2")
-RECOMMENDED = (*LITE, "trojan", "anytls", "tuic")
+RECOMMENDED = ("reality", "trojan", "hy2")
 # Keep the stable protocol table and state readable by v2.5.6 on downgrade.
-# One extra listener exposes two distinct clients in the opt-in Mihomo export.
+# One listener exposes two transports in the same subscription.
 PROTOCOLS = {**{k: v[2] for k, v in NODES.items()}, "naive": "NaiveProxy"}
-BETA_RECOMMENDED = (*RECOMMENDED, "naive")
+DEFAULT_PROTOCOLS = (*RECOMMENDED, "naive")
 NAIVE_NAMES = {"naive-https": "Naive HTTPS", "naive-quic": "Naive QUIC"}
+# Put the three TCP paths before both UDP paths in the default fallback group.
+# The remaining protocols can be opted in with --health-check.
+STABLE_ORDER = ("reality", "naive-https", "trojan", "anytls", "hy2", "naive-quic",
+                "tuic", "snell", "ss", "vless", "vmess", "wg", "ovpn", "https")
 CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
               "cloudflare": "https://cp.cloudflare.com/generate_204"}
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
@@ -377,9 +381,12 @@ def server_and_clients(settings, cred, cert, key):
         # Omitting network lets sing-box accept HTTPS and QUIC on the same number.
         incoming.append({"type": "naive", "tag": "naive", "listen": "::", "listen_port": port,
                          "users": [auth], "tls": tls.copy()})
+        # Mihomo reads protocol, Concord reads quic. FlClash allows custom
+        # User-Agents, so choosing the transport by User-Agent is unreliable.
         for name, label in NAIVE_NAMES.items():
             proxies[name] = {"name": label, "type": "naive", "server": host, "port": port,
-                             "protocol": name.split("-")[1], "udp": True, "udp-over-tcp": True,
+                             "protocol": name.split("-")[1], "quic": name == "naive-quic",
+                             "udp": True, "udp-over-tcp": True,
                              "udp-over-tcp-version": 2, **auth}
 
     # Resolve first, so that a DNS name pointing at a private address is also filtered.
@@ -481,7 +488,7 @@ def checked_nodes(keys, policy="default"):
     """Intersect with this export. Never promote an excluded node as a fallback."""
     if policy == "off":
         return []
-    allowed = BETA_RECOMMENDED if policy == "default" else (
+    allowed = DEFAULT_PROTOCOLS if policy == "default" else (
         keys if policy == "all" else policy.split(","))
     if "naive" in allowed:
         allowed = (*allowed, *NAIVE_NAMES)
@@ -489,11 +496,17 @@ def checked_nodes(keys, policy="default"):
     return [k for k in keys if k in allowed and (k != "https" or len(keys) == 1)]
 
 
+def stable_keys(checked):
+    """The CLI lists protocols, exports list individual transports."""
+    keys = set(checked)
+    if "naive" in keys:
+        keys.update(NAIVE_NAMES)
+    return [name for name in STABLE_ORDER if name in keys]
+
+
 def check_label(settings):
     policy = settings.get("health_check", "default")
     checked = checked_nodes(protocols(settings), policy)
-    if checked == ["naive"]:
-        return "仅新版订阅自动优选"
     return "稳定优先" if checked else "手动选择"
 
 
@@ -509,16 +522,15 @@ def base_profile(nodes, *, inline, family="dual", health_check="default", prefix
     checked = checked_nodes(available, health_check)
     groups = [{"name": "OneVPN", "type": "select", "proxies": [*names, "DIRECT"]}]
     if checked:
-        priority = ("reality", "naive-https", *RECOMMENDED[1:], "naive-quic", "snell", "ss")
-        rank = {k: i for i, k in enumerate(priority)}
-        ordered = sorted(checked, key=lambda k: rank.get(k, len(rank)))
+        ordered = stable_keys(checked)
         stable, fast = prefix + "稳定优先", prefix + "自动优选"
         groups[0]["proxies"][:0] = [stable, fast]
         common = {"url": check_url(policy), "expected-status": 204,
-                  "interval": 60, "timeout": 4000, "lazy": True, "max-failed-times": 2}
+                  "timeout": 4000, "lazy": True, "max-failed-times": 2}
         groups.extend([
-            {**common, "name": stable, "type": "fallback", "proxies": [available[k] for k in ordered]},
-            {**common, "name": fast, "type": "url-test", "tolerance": 15,
+            {**common, "name": stable, "type": "fallback", "interval": 30,
+             "proxies": [available[k] for k in ordered]},
+            {**common, "name": fast, "type": "url-test", "interval": 60, "tolerance": 15,
              "proxies": [available[k] for k in checked]}])
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
             "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline, family=family),
@@ -645,27 +657,25 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
 
 
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
-    # Older Mihomo versions reject the entire document on an unknown type.
-    naive = [v for v in proxies.values() if v["type"] == "naive"]
-    proxies = {k: v for k, v in proxies.items() if v["type"] != "naive"}
+    # A single primary document includes every selected transport. Keep
+    # optional network tuning and device-specific formats out of this list.
     nodes = list(proxies.values())
     if hop and (policy or {}).get("hy2_client") != "fixed":
-        # Fixed-port compatibility and iOS exports must not inherit this option.
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
     docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy)),
             "proxies.yaml": yaml_text({"proxies": nodes})}
-    if naive:
-        docs["mihomo-naive.yaml"] = yaml_text(profile(nodes + naive, family, health_check, policy=policy))
     if "hy2" in proxies:
-        # Keep initial windows and all generic / compatibility profiles unchanged.
         optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
                     if n["type"] == "hysteria2" else n for n in nodes]
         docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family, health_check, policy=policy))
+    # No parallel Naive-free Clash feed. Preserve the old subset only on
+    # deployments which do not use Naive, including existing custom installs.
     small = [v for k, v in proxies.items() if k in COMPAT]
-    if small:
+    if small and not NAIVE_NAMES.keys() & proxies.keys():
         docs["compat.yaml"] = yaml_text(profile(small, family, health_check, policy=policy))
-    docs.update(shadowrocket_docs(proxies, family, health_check, policy=policy))
+    docs.update(shadowrocket_docs({k: v for k, v in proxies.items() if k not in NAIVE_NAMES},
+                                  family, health_check, policy=policy))
     return docs
 
 
@@ -704,259 +714,14 @@ def subscription_base(settings, token):
     return f"https://{settings['host']}{suffix}/s/{token}/"
 
 
-COPY_JS = """const button = document.querySelector('aside button');
-const input = document.querySelector('aside input');
-const more = document.querySelector('details');
-function protocol(value) {
-  if (/^h3(-|$)/.test(value)) return 'HTTP/3 · QUIC';
-  if (value === 'h2') return 'HTTP/2 · TCP';
-  if (value === 'http/1.1') return 'HTTP/1.1 · TCP';
-  return '协议未报告';
-}
-const timing = (type) => performance.getEntriesByType?.(type) || [];
-const footer = document.querySelector('footer');
-const badge = document.createElement('strong');
-badge.textContent = '页面连接  ' + protocol(timing('navigation')[0]?.nextHopProtocol);
-footer.prepend(badge);
-
-const linux = document.createElement('article');
-linux.className = 'linux';
-linux.innerHTML = '<h2><span>FlClash<small>Linux · 请核对系统与架构</small></span></h2>' +
-  '<label>安装包<select aria-label="安装包"><option value="deb">DEB · Ubuntu / Debian</option>' +
-  '<option value="rpm">RPM · Fedora / RHEL</option><option value="appimage">AppImage</option></select></label>' +
-  '<label>处理器<select aria-label="处理器"><option value="amd64">x64</option><option value="arm64">ARM64</option></select></label>' +
-  '<a download>↓ 下载客户端</a>';
-linux.append(document.querySelector('.android a:last-child').cloneNode(true));
-document.querySelector('.android').after(linux);
-const [format, arch] = linux.querySelectorAll('select');
-function choosePackage() {
-  linux.querySelector('[download]').href = 'linux-' + arch.value + '-' + format.value;
-}
-const platform = navigator.platform + ' ' + navigator.userAgent;
-if (/aarch64|arm64/i.test(platform)) arch.value = 'arm64';
-if (/fedora|red hat|centos|suse/i.test(platform)) format.value = 'rpm';
-if (/arch linux|manjaro/i.test(platform)) format.value = 'appimage';
-linux.addEventListener('change', choosePackage);
-choosePackage();
-
-const cards = Array.from(document.querySelectorAll('article'));
-const main = cards.find(card => getComputedStyle(card).order === '-1') || cards[0];
-const status = document.createElement('p');
-status.setAttribute('role', 'status');
-main.append(status);
-for (const card of cards) {
-  if (card !== main) more.append(card);
-}
-const extra = document.querySelector('nav');
-more.append(extra);
-for (const link of document.querySelectorAll('a[download]')) {
-  const win = link.getAttribute('href') === 'windows';
-  const repo = win ? 'clash-verge-rev/clash-verge-rev' : 'concord-net/FlClash';
-  const source = document.createElement('a');
-  source.href = 'https://github.com/' + repo + '/releases';
-  source.textContent = (win ? 'Clash Verge' : 'FlClash') + ' 源码 · GPLv3 ↗';
-  source.rel = 'noreferrer';
-  if (!link.closest('.linux')) extra.append(source);
-  link.addEventListener('click', () => {
-    link.closest('article').append(status);
-    status.textContent = '正在准备安装包，首次下载请稍候。上游不可用时使用已校验的缓存版本。';
-    setTimeout(() => status.textContent = '', 45000);
-  });
-}
-const speed = document.createElement('button');
-speed.textContent = '下载测速 · 2 MiB';
-const output = document.createElement('output');
-output.setAttribute('aria-live', 'polite');
-more.append(speed, output);
-speed.onclick = async () => {
-  speed.disabled = true;
-  output.textContent = '正在从当前服务器下载…';
-  const url = new URL('speed', location.href);
-  url.searchParams.set('sample', Date.now());
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
-  try {
-    const start = performance.now();
-    const response = await fetch(url, {cache: 'no-store', signal: controller.signal, redirect: 'error'});
-    if (!response.ok) throw Error();
-    const bytes = (await response.arrayBuffer()).byteLength;
-    const elapsed = performance.now() - start;
-    if (bytes !== 2097152 || elapsed <= 0) throw Error();
-    const entry = performance.getEntriesByName(url.href).pop();
-    output.textContent = (bytes * 8 / elapsed / 1000).toFixed(2) + ' Mbps · ' +
-      protocol(entry?.nextHopProtocol) + '（含首包等待）';
-  } catch {
-    output.textContent = '未完成测速，请稍后再试。';
-  } finally {
-    clearTimeout(timer);
-    speed.disabled = false;
-  }
-};
-more.hidden = false;
-button.hidden = false;
-button.onclick = async () => {
-  const url = new URL('clash.yaml', location.href).href;
-  try {
-    await navigator.clipboard.writeText(url);
-    input.hidden = true;
-    button.textContent = '已复制 ✓';
-    setTimeout(() => button.textContent = '一键复制链接', 2200);
-  } catch {
-    input.hidden = false;
-    input.value = url;
-    input.focus();
-    input.select();
-    input.setSelectionRange(0, url.length);
-    button.textContent = '请手动复制';
-  }
-};"""
-COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
-
-IMPORT_CSS = """
-*{box-sizing:border-box}
-body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;
- background:radial-gradient(ellipse at 25% 5%,#dcf1ec,transparent 65%),#eef3f7;
- color:#162f3c;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;padding:20px 14px}
-main{width:min(100%,452px);min-width:0;background:white;overflow:hidden;border-radius:26px;
- box-shadow:0 20px 64px #17395019,0 2px 6px #17395008}
-header{position:relative;isolation:isolate;overflow:hidden;padding:26px 7% 28px;
- background:linear-gradient(120deg,#0e2535,#124956);color:white}
-header:before,header:after{content:"";position:absolute;z-index:-1;border-radius:100%}
-header:before{top:-42px;right:-107px;width:245px;height:245px;
- background:repeating-radial-gradient(circle,#76f1d44d 0 1px,transparent 1.6px 16px)}
-header:after{right:72px;top:42px;width:11px;height:11px;background:#7af9d5;
- box-shadow:0 0 0 6px #74eacc22,0 0 20px #69ffe7}
-b{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.6px}
-b:before{content:"";width:13px;height:13px;transform:rotate(45deg);border:5px solid #75ebc5;border-radius:8px 8px 3px}
-h1{font-size:28px;line-height:1.3;margin:25px 0 7px}
-header span{color:#c4e2e6;font-size:14px}
-header small{margin-left:auto;position:relative;font-size:12px;font-weight:500;letter-spacing:0;
- color:#c4fff2;background:#10474d;border:1px solid #31716e;border-radius:16px;padding:3px 10px}
-section{display:flex;flex-direction:column;padding:0 7%}
-article{display:grid;grid-template-columns:1fr 1fr;gap:18px 12px;padding:26px 0;border-bottom:1px solid #e6ecef}
-h2{display:flex;gap:12px;align-items:center;margin:0;grid-column:1/-1;font-size:21px;line-height:1.35}
-h2 small{display:block;color:#58707c;font-weight:450;font-size:13px;margin-top:3px}
-h2:before{content:"";background:#155d76;border-radius:14px;flex:none;width:48px;height:48px}
-.win h2:before{background:linear-gradient(#e8f4ff 0 0) center/2px 100% no-repeat,
- linear-gradient(#e8f4ff 0 0) center/100% 2px no-repeat,#2374be;border:12px solid #e8f4ff;box-sizing:border-box}
-.android h2:before{background:radial-gradient(circle at 40% 54%,white 1.4px,transparent 1.6px),
- radial-gradient(circle at 60% 54%,white 1.4px,transparent 1.6px),
- linear-gradient(transparent 60%,#dff6ed 60%),radial-gradient(circle at 50% 60%,#078160 12px,#dff6ed 12.5px)}
-.ios h2:before{background:radial-gradient(circle at 50% 73%,#5958ac 1px,transparent 1.5px),#efedff;
- border:2px solid #5958ac;border-radius:5px;width:15px;height:24px;box-shadow:0 0 0 9px #efedff;margin:0 14px}
-a{color:#086857;text-underline-offset:3px}
-article a,button{display:flex;align-items:center;justify-content:center;border-radius:12px;
- font:inherit;font-weight:600;min-height:48px;text-decoration:none;cursor:pointer;transition:background .15s}
-article a{background:#e5f5f0;color:#086653}
-article a:hover{background:#d5ede5}
-article a+a{background:#08745f;color:white}
-article a+a:hover{background:#055d4c}
-article p{grid-column:1/-1;font-size:13px;margin:0;color:#4c6977}
-p:empty{display:none}
-summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;min-height:56px;color:#405966}
-summary::-webkit-details-marker{display:none}
-summary:after{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px;transform:rotate(45deg);margin-right:5px}
-details[open] summary:after{transform:rotate(225deg)}
-details article{padding:16px 0;gap:12px}
-details h2{font-size:17px}
-nav{display:flex;gap:8px 18px;flex-wrap:wrap;padding:18px 0;font-size:13px}
-aside{border-top:1px solid #e6ecef;display:flex;align-items:center;justify-content:space-between;
- gap:6px;flex-wrap:wrap;color:#58707c;font-size:14px;padding:9px 0}
-button{background:none;border:0;color:#086653;padding:0}
-button[hidden]{display:none}
-aside input{width:100%;font-size:16px;border:1px solid #9bbab6;border-radius:8px;padding:8px}
-footer strong{display:block;color:#196753;margin-bottom:4px;font-weight:600}
-.linux label{color:#53697b;font-size:13px;min-width:0}
-select{display:block;box-sizing:border-box;width:100%;min-height:40px;margin-top:4px;
- background:white;border:1px solid #cedde1;border-radius:9px;color:#173a46;font-size:14px}
-.linux h2:before{content:"$_";display:grid;place-items:center;font:700 19px monospace;color:#d4ffee;background:#173848}
-details>button{border-top:1px solid #e6ecef;border-radius:0;width:100%;justify-content:start;font-size:14px}
-output{display:block;color:#20584d;font-size:14px;margin-bottom:12px}
-output:empty{display:none}
-footer{text-align:center;color:#5b707d;background:#f6f9fb;padding:15px;font-size:13px}
-:focus-visible{outline:3px solid #298ac4;outline-offset:3px}
-@media(max-width:365px){header span,aside{font-size:13px}h1{font-size:25px}article{gap:14px 8px}}
-"""
+COPY_JS = portal.COPY_JS
+COPY_HASH = portal.COPY_HASH
+IMPORT_CSS = portal.IMPORT_CSS
+import_styles = portal.import_styles
 
 
-def import_styles(tokens):
-    # Individual private paths share a single response body.
-    def asset(name, body, mime, platform=""):
-        match = {"method": ["GET", "HEAD"], "path": [f"/s/{t}/{name}" for t in tokens]}
-        if platform:
-            match["header_regexp"] = {"User-Agent": {"pattern": "(?i)" + platform}}
-        return {"match": [match], "handle": [{"handler": "static_response", "status_code": 200,
-                "body": body, "headers": {"Content-Type": [mime + "; charset=utf-8"],
-                "Cache-Control": ["private, no-store"], "Vary": ["User-Agent"],
-                "X-Content-Type-Options": ["nosniff"]}}], "terminal": True}
-
-    yield asset("copy.js", COPY_JS, "text/javascript")
-    yield asset("base.css", IMPORT_CSS, "text/css")
-    for platform, selector in (("android", ".android"), ("iphone|ipad|ipod|macintosh.*mobile/", ".ios"),
-                               ("linux|x11", ".linux"), ("", ".win")):
-        styles = selector + "{order:-1;}"
-        yield asset("import.css", styles, "text/css", platform)
-    # Match the full private path before stripping the credential and forwarding locally.
-    for key in ("windows", "android", "linux-*", "speed"):
-        # The Unix backend accepts only fixed filenames, never paths or URLs.
-        filename = "{http.request.uri.path.file}" if key == "linux-*" else key
-        yield {"match": [{"method": ["GET", "HEAD"], "path": [f"/s/{t}/{key}" for t in tokens]}],
-               "handle": [{"handler": "rewrite", "uri": "/" + filename + "?"},
-                          {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
-                           "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
-               "terminal": True}
-
-
-def import_route(settings, token):
-    base = subscription_base(settings, token)
-    url = html.escape(base + "shadowrocket.yaml", quote=True)
-    clash = quote(base + "clash.yaml", safe="")
-    count = sum(n != "ovpn" for n in settings["nodes"])
-    beta = ""
-    if settings.get("naive_port"):
-        extra = quote(base + "mihomo-naive.yaml", safe="")
-        # The first nav moves into the optional client list. Leave this second
-        # one visible without changing the browser assets on stable upgrades.
-        beta = f"""<nav aria-label="NaiveProxy"><strong>NaiveProxy · 仅限 Mihomo 1.19.36+</strong>
-<a href="clash://install-config?url={extra}">导入含 Naive 的订阅</a>
-<a href="mihomo-naive.yaml">查看 YAML</a></nav>"""
-    ios = ""
-    if count:
-        ios = f"""<article class="ios"><h2><span>Shadowrocket<small>iPhone · iPad</small></span></h2>
-<a href="https://apps.apple.com/app/id932747118" rel="noreferrer">App Store ↗</a>
-<a href="shadowrocket://config/add/{url}">一键导入</a></article>"""
-    page = f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>OneVPN · 下载与导入</title>
-<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="import.css"></head>
-<body><main><header><b>OneVPN<small>{'广告过滤' if settings.get('ads', True) else '过滤已关'}</small></b>
-<h1>连接你的设备</h1><span>{len(protocols(settings))} 个协议 · 中国大陆直连 · {check_label(settings)}</span></header>
-<section><article class="win"><h2><span>Clash Verge Rev<small>Windows · x64</small></span></h2>
-<a download href="windows">↓ 下载客户端</a>
-<a href="clash://install-config?url={clash}">一键导入</a></article>
-{ios}
-<article class="android"><h2><span>FlClash<small>Android · ARM64</small></span></h2>
-<a download href="android">↓ 下载 APK</a>
-<a href="flclash://install-config?url={clash}">一键导入</a></article>
-<details hidden><summary>其他设备与客户端</summary></details>
-<nav><a href="clashmeta://install-config?url={clash}">导入 Clash Meta</a></nav>{beta}
-<aside>没有列出你的客户端？<button hidden aria-live="polite">一键复制链接</button>
-<input hidden readonly aria-label="订阅链接"><noscript>请复制地址栏链接</noscript></aside></section>
-<script src="copy.js" integrity="{COPY_HASH}" defer></script>
-<footer>此链接包含个人凭据，请勿分享</footer></main></body></html>"""
-    page = page.replace(">\n<", "><")
-    return {
-        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml", f"/s/{token}/clash-ads.yaml"],
-                   "header_regexp": {"User-Agent": {"pattern": "(?i)(iphone|ipad|ipod|macintosh.*mobile/|^mozilla/.*(windows nt|android|linux|x11))"},
-                                     "Accept": {"pattern": "(?i)text/html"}}}],
-        "handle": [{"handler": "static_response", "status_code": 200, "body": page, "headers": {
-            "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
-            "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
-            "Content-Security-Policy": [f"default-src 'none'; script-src '{COPY_HASH}'; style-src 'self'; connect-src 'self'; base-uri 'none'; "
-                                        "form-action 'none'; frame-ancestors 'none'"],
-            "X-Content-Type-Options": ["nosniff"], "X-Robots-Tag": ["noindex, nofollow"]}}],
-        "terminal": True}
+def import_route(settings, token, common=None):
+    return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common)
 
 
 def subscription_bodies(docs, common=None):
@@ -966,9 +731,8 @@ def subscription_bodies(docs, common=None):
     response from request-local variables, never from a header or query parameter.
     """
     parts = {}
-    # Split the optional suffix so the regular proxy list can be shared
-    # with the Naive export, still strictly within this token.
-    split = r"(?m)(?=^(?:[a-z][a-z-]*:|- name: Naive HTTPS$))"
+    # Proxy lists can be shared by the main and provider files of this token only.
+    split = r"(?m)(?=^[a-z][a-z-]*:)"
     for name, body in docs.items():
         if "{" in body or "}" in body:
             raise ValueError("订阅包含 Caddy 占位符。")
@@ -994,14 +758,16 @@ def subscription_bodies(docs, common=None):
 
 def web_config(settings, token, cert, key, docs, common=None):
     variables, bodies = subscription_bodies(docs, common)
-    page = import_route(settings, token)
+    page = import_route(settings, token, common)
     routes = [page]
-    # Existing beta clients can refresh the same content without duplicate documents.
+    # Earlier import paths are aliases only. All Clash clients receive the same full list.
     main_paths = page["match"][0]["path"]
     for filename, body in bodies.items():
         paths = [f"/s/{token}/{filename}"]
         if filename == "clash.yaml":
-            paths = main_paths
+            paths = main_paths.copy()
+            if settings.get("naive_port"):
+                paths.append(f"/s/{token}/mihomo-naive.yaml")  # Existing Beta imports.
         elif filename == "shadowrocket.yaml":
             paths.append(f"/s/{token}/shadowrocket-ads.yaml")
         match = [{"method": ["GET", "HEAD"], "path": paths}]
@@ -1108,7 +874,7 @@ def documents(settings, cred, cert, key):
                           "X-Content-Type-Options": ["nosniff"]}}}]})
     if common:
         routes[0]["handle"].append({"handler": "vars", **{key: part for part, key in common.items()}})
-    routes[-1:-1] = import_styles(tokens)
+    routes[-1:-1] = import_styles(tokens)  # No credential in the shared script or stylesheet.
     return config, web, docs
 
 

@@ -15,14 +15,34 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+FL = "concord-net/FlClash"
+VERGE = "clash-verge-rev/clash-verge-rev"
+CMFA = "MetaCubeX/ClashMetaForAndroid"
+KARING = "KaringX/karing"
+APK = b"PK\x03\x04"
+DMG = b"koly"  # UDIF signature at the start of the final 512-byte trailer.
+# Stable relative paths, not user-provided URLs. Retain the original defaults.
 CLIENTS = {
-    "windows": ("clash-verge-rev/clash-verge-rev", "Clash.Verge_{}_x64-setup.exe", b"MZ"),
-    "android": ("concord-net/FlClash", "FlClash-{}-android-arm64.apk", b"PK\x03\x04"),
+    "windows": (VERGE, "Clash.Verge_{}_x64-setup.exe", b"MZ"),
+    "windows-arm64": (VERGE, "Clash.Verge_{}_arm64-setup.exe", b"MZ"),
+    "windows-karing": (KARING, "karing_{}_windows_x64.exe", b"MZ"),
+    "macos-karing": (KARING, "karing_{}_macos_universal.dmg", DMG),
+    "android": (FL, "FlClash-{}-android-arm64.apk", APK),
+    "android-fl-armv7": (FL, "FlClash-{}-android-armv7.apk", APK),
+    "android-fl-amd64": (FL, "FlClash-{}-android-amd64.apk", APK),
+    "android-meta-universal": (CMFA, "cmfa-{}-meta-universal-release.apk", APK),
 }
-for arch in ("amd64", "arm64"):
+for arch, abi in (("arm64", "arm64-v8a"), ("armv7", "armeabi-v7a"), ("amd64", "x86_64")):
+    CLIENTS["android-meta-" + arch] = (CMFA, "cmfa-{}-meta-" + abi + "-release.apk", APK)
+    if arch != "amd64":
+        CLIENTS["android-karing-" + arch] = (KARING, "karing_{}_android_" + abi + ".apk", APK)
+for arch, cpu in (("amd64", "x64"), ("arm64", "aarch64")):
+    CLIENTS["windows-fl-" + arch] = (FL, "FlClash-{}-windows-" + arch + "-setup.exe", b"MZ")
+    CLIENTS["macos-fl-" + arch] = (FL, "FlClash-{}-macos-" + arch + ".dmg", DMG)
+    CLIENTS["macos-verge-" + arch] = (VERGE, "Clash.Verge_{}_" + cpu + ".dmg", DMG)
     for ext, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb"), ("AppImage", b"\x7fELF")):
         CLIENTS[f"linux-{arch}-{ext.lower()}"] = (
-            "concord-net/FlClash", "FlClash-{}-linux-" + arch + "." + ext, magic)
+            FL, "FlClash-{}-linux-" + arch + "." + ext, magic)
 ROOT = Path("/var/cache/onevpn-download")
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
@@ -32,6 +52,8 @@ TTL = 300
 LOCKS = {k: threading.Lock() for k in CLIENTS}
 CHECKS = {}
 VERIFIED = {}
+SPACE_LOCK = threading.Lock()
+RESERVED = 0
 
 
 class Redirects(HTTPRedirectHandler):
@@ -51,7 +73,7 @@ def fetch(url):
 
 def validate(info):
     version, digest, size = info
-    if (not isinstance(version, str) or not re.fullmatch(r"\d{1,8}\.\d{1,8}\.\d{1,8}", version)
+    if (not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){2,3}", version)
             or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
             or type(size) is not int or not 4 <= size <= MAX_SIZE):
         raise ValueError("invalid package metadata")
@@ -66,6 +88,8 @@ def latest(key):
     if release["draft"] or release["prerelease"] or not tag.startswith("v"):
         raise ValueError("not a stable release")
     version = tag[1:]
+    if version.count(".") != (3 if repo == KARING else 2):
+        raise ValueError("unexpected version format")
     name = template.format(version)
     asset, = [a for a in release["assets"] if a["name"] == name]
     digest = asset["digest"]
@@ -80,18 +104,25 @@ def check_stream(source, key, info, dest=None):
     remaining = info[2]
     deadline = time.monotonic() + 180
     h = hashlib.sha256()
-    first = True
+    magic = CLIENTS[key][2]
+    prefix = trailer = b""
     while remaining:
         chunk = source.read(min(BLOCK, remaining))
         if not chunk or time.monotonic() > deadline:
             raise ValueError("incomplete transfer")
-        if first and not chunk.startswith(CLIENTS[key][2]):
-            raise ValueError("unexpected package format")
-        first = False
+        if magic == DMG:
+            trailer = (trailer + chunk[-512:])[-512:]
+        elif len(prefix) < len(magic):
+            prefix = (prefix + chunk[:len(magic)])[:len(magic)]
+            if not magic.startswith(prefix):
+                raise ValueError("unexpected package format")
         h.update(chunk)
         if dest:
             dest.write(chunk)
         remaining -= len(chunk)
+    if (magic == DMG and (len(trailer) != 512 or not trailer.startswith(DMG))) or (
+            magic != DMG and prefix != magic):
+        raise ValueError("unexpected package format")
     if source.read(1) or h.hexdigest() != info[1]:
         raise ValueError("package digest mismatch")
 
@@ -122,10 +153,16 @@ def replace(path, key, info):
     repo, template, _ = CLIENTS[key]
     name = template.format(info[0])
     url = f"https://github.com/{repo}/releases/download/v{info[0]}/{name}"
-    if shutil.disk_usage(ROOT).free < info[2] + RESERVE:
-        raise OSError("low disk space")
     # Metadata and bytes share a single atomic commit. Existing readers keep their old fd.
     tmp = path.with_suffix(".part")
+    # Concurrent downloads of different architectures must not each claim
+    # the same remaining free space. Count the active writes conservatively.
+    global RESERVED
+    charge = info[2] + HEADER
+    with SPACE_LOCK:
+        if shutil.disk_usage(ROOT).free < RESERVED + charge + RESERVE:
+            raise OSError("low disk space")
+        RESERVED += charge
     try:
         with tmp.open("xb") as out:
             out.write(json.dumps(info).encode().ljust(HEADER))
@@ -141,6 +178,8 @@ def replace(path, key, info):
             finally:
                 os.close(fd)
     finally:
+        with SPACE_LOCK:
+            RESERVED -= charge
         tmp.unlink(missing_ok=True)
 
 
@@ -214,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Retry-After", "30")
             self.end_headers()
             if self.command == "GET":
-                self.wfile.write("暂时无法获取已校验的安装包，请稍后重试。".encode())
+                self.wfile.write("暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。".encode())
             return
         with file:
             repo, template, _ = CLIENTS[key]

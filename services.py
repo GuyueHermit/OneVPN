@@ -432,8 +432,10 @@ def verify_web(settings, token, documents, *, leaf=None):
     if "shadowrocket.yaml" in documents:
         checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
     checks.append(("clash.yaml", None, "OneVPN"))
-    if "mihomo-naive.yaml" in documents:
-        checks.append(("mihomo-naive.yaml", None, "OneVPN"))
+    if settings.get("naive_port"):
+        checks.extend([("mihomo-naive.yaml", documents["clash.yaml"], "Mihomo"),
+                       ("clash.yaml", documents["clash.yaml"], "FlClash/0.9.7"),
+                       ("mihomo-naive.yaml", None, "OneVPN")])
     for filename, expected, agent in checks:
         path = f"/s/{token if expected is not None else 'invalid'}/{filename}"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
@@ -452,6 +454,30 @@ def verify_web(settings, token, documents, *, leaf=None):
                     raise RuntimeError("HTTPS 订阅校验未通过 " + filename)
 
 
+def verify_naive(settings, docs):
+    # Detect a stale Beta layout and incorrect transport flags before trusting
+    # an HTTPS response that happens to match an equally stale on-disk file.
+    enabled = bool(settings.get("naive_port"))
+    if "mihomo-naive.yaml" in docs or (enabled and "compat.yaml" in docs):
+        raise RuntimeError("NaiveProxy 仍有旧版独立订阅文件。")
+    if not enabled and "type: naive" not in docs["clash.yaml"]:
+        return
+    import yaml
+    try:
+        nodes = yaml.safe_load(docs["clash.yaml"])["proxies"]
+        pair = [n for n in nodes if n["type"] == "naive"]
+        if enabled and len(pair) == 2 and all(
+            node["protocol"] == protocol and node["quic"] is (protocol == "quic")
+            and node["port"] == settings["naive_port"] and node["server"] == settings["host"]
+            and node["username"] and node["password"] and not node.get("skip-cert-verify")
+            for node, protocol in zip(pair, ("https", "quic"))
+        ):
+            return
+    except (KeyError, TypeError, AttributeError, yaml.YAMLError):
+        pass  # Never include parser output containing private configuration.
+    raise RuntimeError("NaiveProxy 监听与主订阅的 HTTPS / QUIC 节点不一致。")
+
+
 def health(settings, token, directory=LIVE, seconds=15, retired=()):
     deadline = time.monotonic() + seconds
     docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
@@ -460,8 +486,7 @@ def health(settings, token, directory=LIVE, seconds=15, retired=()):
             docs[name] = (directory / name).read_text(encoding="utf-8")
     if "clash.yaml" not in docs:
         raise RuntimeError("缺少完整订阅。")
-    if bool(settings.get("naive_port")) != ("mihomo-naive.yaml" in docs):
-        raise RuntimeError("NaiveProxy 监听与订阅文件不一致。")
+    verify_naive(settings, docs)
     leaf = None
     if (directory / "web.json").is_file():
         web = json.loads((directory / "web.json").read_text(encoding="utf-8"))

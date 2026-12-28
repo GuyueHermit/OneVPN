@@ -26,9 +26,9 @@ class Mobile(unittest.TestCase):
                 docs = p.render(cfg, cred, "crt", "key")
             page = p.import_route(cfg, cred["token"])["handle"][0]["body"]
             base = p.subscription_base(cfg, cred["token"])
-            sub = re.search(r'clash://install-config\?url=([^"]+)', page)[1]
+            sub = re.search(r'clash-verge://install-config\?url=([^"]+)', page)[1]
             self.assertEqual(unquote(sub), base + "clash.yaml")
-            for scheme in ("flclash", "clashmeta"):
+            for scheme in ("flclash", "clashmeta", "clashmi", "karing"):
                 self.assertIn(scheme + "://install-config?url=" + sub + '"', page)
             self.assertIn("shadowrocket://config/add/" + base + "shadowrocket.yaml", page)
             self.assertNotIn("compatibility-mode", docs["shadowrocket.conf"])

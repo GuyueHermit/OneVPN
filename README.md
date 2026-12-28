@@ -1,8 +1,10 @@
-# OneVPN · v2.6.0 Beta 2
+# OneVPN · 一键搭建个人代理
 
-**[这是 v2.6.0-beta.2 预发布版](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.0-beta.2)**，基于 [v2.5.6 正式版](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6)。新装推荐模式增加 NaiveProxy。如果不打算试用，请用[正式版安装说明](https://github.com/GuyueHermit/OneVPN/blob/main/README.md)。
+[**v2.6.0 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.0) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
 
-OneVPN 帮你把自己的云服务器（VPS）配置成个人代理。安装后把私密订阅链接粘贴到客户端，或用浏览器打开通用链接，下载客户端并一键导入。配置自带广告过滤，无需另装插件。
+在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
+
+**本版推荐模式已加入 NaiveProxy。** iPhone 与 iPad 推荐 [Clash 1.0.22](https://apps.apple.com/app/id6794257189) 或更新版本。其他系统推荐 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 或更新版本。使用 Mihomo 的客户端请先确认内核达到 [1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。旧内核可能拒绝整份配置，升级服务器前请先更新客户端。
 
 **已经拿到链接？** 直接跳到[第三步，下载客户端或导入订阅](#第三步-在电脑或手机上导入订阅)。
 
@@ -14,7 +16,7 @@ OneVPN 帮你把自己的云服务器（VPS）配置成个人代理。安装后�
 2. 点击「远程连接」或「控制台」，用管理员账号登录。复制下面一整行，粘贴到**服务器的终端**里，按回车。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
 ```
 
 如果提示输入密码，请输入服务器账号的密码。输入时屏幕可能不显示字符，输完按回车即可。
@@ -25,22 +27,15 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/in
 
 | 屏幕上的提示 | 它有什么用 | 第一次怎么选 |
 | --- | --- | --- |
-| 选择安装模式 | 决定有几条连接方式可供切换，客户端里叫「节点」 | **直接回车**用推荐的 6 个协议、7 个节点。输入 `1` 只装 2 个，输入 `3` 自己挑 |
+| 选择安装模式 | 决定有几条连接方式可供切换，客户端里叫「节点」 | **直接回车**用推荐的 4 个协议、5 个节点。输入 `1` 只装 2 个，输入 `3` 自己挑 |
 | 检测到公网 IP，或请输入服务器公网 IPv4 或域名 | 告诉电脑和手机去哪里连接 | 和服务器详情页一致就**直接回车**。不同或没检测到，就填刚才记下的公网 IPv4 |
 | 同意条款并开始安装？ | 申请保护订阅链接的 HTTPS 证书，之后自动续期 | 阅读 [Let’s Encrypt 条款](https://letsencrypt.org/repository/)，同意后输入 `y` 并回车 |
 | 选择代理访问网站时使用的出口 | 决定服务器用 IPv4 还是 IPv6 访问网站 | **直接回车**保留默认设置。即使只检测到一种网络，问是否禁用另一种时也可以回车 |
 | 检测到 UFW，允许放行缺少的端口？ | 允许设备通过服务器自带的防火墙连接 | 核对列出的端口，同意后输入 `y` 并回车 |
 
-精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 Trojan TLS、AnyTLS、TUIC v5 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
+精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 Trojan TLS 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 AnyTLS、TUIC v5、Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
 
-按推荐模式安装，看到「**已启用 7 个节点，本机检查通过**」后，根据客户端选择一条链接。请复制从 `https://` 开始的**完整一行**，包括可能出现的端口号。
-
-| 使用场景 | 复制的链接结尾 | 推荐模式的节点数 |
-| --- | --- | --- |
-| 支持 Naive 的 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 及更新内核 | `/mihomo-naive.yaml` | 7 个，包括 Naive HTTPS 和 QUIC |
-| 旧版 Clash、小火箭、浏览器下载和导入，或不确定内核版本 | `/clash.yaml` | 原来的 5 个 |
-
-请核对客户端实际使用的内核版本。Mihomo 1.19.35 会拒绝包含 Naive 的整份订阅，遇到这种情况请换用通用链接。
+看到「**已启用 5 个节点，本机检查通过**」后，复制从 `https://` 开始到 `/clash.yaml` 结束的完整一行，包括可能出现的端口号。每台设备只需管理一条链接。推荐模式直接包含 Naive HTTPS 和 Naive QUIC 两个节点。
 
 > **这条链接相当于密码。** 拿到它的人可以使用你的服务器。请勿分享链接或包含它的截图。如果不小心泄露了，请按[更换链接和密码的说明](docs/advanced.md#运维与安全)处理。
 
@@ -52,27 +47,44 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/in
 
 ### 方法一 用浏览器下载客户端并一键导入
 
-把 `/clash.yaml` 通用链接粘贴到浏览器**地址栏**，打开「连接你的设备」页面。没有看到自己的设备时，展开「其他设备与客户端」。客户端卡片及「一键复制链接」使用通用订阅。确认内核支持 Naive 后，可以点「导入含 Naive 的订阅」。
+在目标设备上把链接粘贴到浏览器**地址栏**。页面会选中当前系统，也可以点顶部标签切换。选好处理器，再下载对应的安装包。
 
-| 设备 | 在网页上怎么做 |
-| --- | --- |
-| Windows 电脑（x64） | 找到 **Clash Verge Rev**，点「下载客户端」并安装 |
-| 安卓手机或平板（ARM64） | 找到 **FlClash**，点「下载 APK」并安装 |
-| iPhone 或 iPad | 用 **Safari** 打开链接，点 **Shadowrocket（小火箭）** 的「App Store」前往商店安装 |
-| Linux 电脑 | 找到 **FlClash**，选系统和处理器对应的安装包。Ubuntu 和 Debian 选 DEB |
+<details>
+<summary>预览电脑和手机的订阅页</summary>
+
+<img src="docs/portal-win.png" width="70%" alt="Windows 订阅页面，首选 FlClash，可选 x64 或 ARM64">
+<img src="docs/portal-ios.png" width="25%" alt="iPhone 订阅页面，首选 Clash 1.0.22 或更新版本">
+
+</details>
+
+| 设备 | 可选客户端 | 如何选择 |
+| --- | --- | --- |
+| Windows | FlClash、Clash Verge Rev、Karing | Intel 或 AMD 通常选 x64，骁龙等选 ARM64 |
+| Android | FlClash、Clash Meta、Karing | 新手机通常选 ARM64。不确定时可选 Clash Meta 的通用 APK |
+| iPhone / iPad | Clash、Shadowrocket、Clash Mi、Karing | 推荐 Clash 1.0.22+。用 Safari 打开，点 App Store |
+| macOS | FlClash、Clash、Clash Verge Rev、Karing | 在苹果菜单 → 关于本机，查看是 Apple 芯片还是 Intel |
+| Linux | FlClash | Ubuntu、Debian 选 DEB，另有 RPM 和 AppImage |
+
+系统只显示匹配该架构的安装包。苹果端 Clash 一键导入会选用「原始配置」，保留订阅中的 DNS 和分流规则。Mac App Store 若未提供 1.0.22，请先使用 FlClash。
+
+Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 Naive 与 OpenVPN。Mihomo 内核版本和客户端版本号是两回事，例如 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.6.0) 自带 1.19.35，需先更新内核或使用 FlClash。
 
 装好后，**回到刚才的网页**，点「一键导入」，允许浏览器打开应用，再确认导入。已经装好应用的可以直接点「一键导入」。
 
 ### 方法二 把链接粘贴到已有的客户端
 
-- 使用 **Clash Verge Rev、FlClash 或 Clash Meta** 时，打开「订阅」或「配置」，找到「添加」或「从链接导入」，粘贴与内核相符的链接，保存并选中新配置。
-- 使用 **Shadowrocket** 时，打开「配置 → ＋」，粘贴通用链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
+- 使用 **FlClash、Clash Meta、Clash Verge Rev 或 Clash Mi** 时，打开「订阅」或「配置」，找到「添加」或「从链接导入」，粘贴订阅链接，保存并选中新配置。
+- 使用**苹果端 Clash** 时，在「配置」里添加订阅链接，规则选择「原始配置」。
+- 使用 **Shadowrocket** 时，打开「配置 → ＋」，粘贴订阅链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
 
 ## 第四步 打开连接
 
 - 在**电脑上的 Clash 类客户端**里，选「规则」模式，在「OneVPN」组选择「稳定优先」，打开「系统代理」。如果没有「稳定优先」，直接选一个节点。
 - 在**安卓**客户端选中刚导入的配置，点击启动。首次连接时按系统提示允许建立 VPN 连接。
+- 在 **iPhone 或 iPad 的 Clash** 中选中刚导入的配置，连接并允许系统添加 VPN 配置。
 - 打开**小火箭**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。
+
+默认的「稳定优先」按 **REALITY → Naive HTTPS → Trojan TLS → Hysteria 2 → Naive QUIC** 选择第一个可用节点。前面三个使用 TCP，在 UDP 受限的网络中也可以连接。想按延迟选线，可以改选「自动优选」。切换会影响新连接，正在进行的下载可能需要重试。
 
 现在打开一个平时需要代理的网站试试。使用默认规则时，客户端会拦截部分广告。中国大陆网站和局域网通常直连，其他网站通过你的服务器访问。
 
@@ -86,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/in
 
 **点击「一键导入」没反应怎么办？**
 
-确认已安装应用，回到网页点「一键复制链接」，按[方法二](#方法二-把链接粘贴到已有的客户端)手动导入。
+确认已安装应用，回到网页点「复制订阅链接」，按[方法二](#方法二-把链接粘贴到已有的客户端)手动导入。
 
 **需要设置云服务器的安全组吗？**
 
@@ -118,10 +130,16 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.6.0-beta.2/in
 
 在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。程序和运行配置一致时，安装器会尽量保留现有连接。涉及证书、端口或节点变化时，连接可能短暂中断。
 
-**从正式版升级**时，选 `2` 会切换到本版推荐的 6 个协议。如果只想在原有协议上增加 NaiveProxy，请在上面的 Beta 2 安装命令末尾把 `| bash` 改为 `| bash -s -- --naive`。**从 Beta 1 升级**会保留已启用的 Naive 端口和凭据，原先未启用的仍然关闭。详见[启用、停用和退回正式版](docs/advanced.md#naiveproxy)。
+从 v2.5.x 升级时，直接回车可保留原协议。选 `2` 会切换到新版推荐模式，并移除不在新列表里的节点。**只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新原订阅。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash -s -- --naive
+```
+
+从 Beta 升级时，已启用的 Naive 继续使用原有身份和可用端口。新版只显示一条订阅链接。旧 Beta 的 Naive 地址仍指向相同内容。详见[启用、停用和回退](docs/advanced.md#naiveproxy)。
 
 若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
 
 小火箭用户请更新「配置」里的 OneVPN，或用 Safari 打开原链接重新导入。如果提示订阅地址已变更，请改用新链接。
 
-[进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [正式版 v2.5.6](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.5.6)
+[进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [GitHub Releases](https://github.com/GuyueHermit/OneVPN/releases)

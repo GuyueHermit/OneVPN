@@ -22,7 +22,7 @@ class Defaults(unittest.TestCase):
     def test_recommended_and_manual(self):
         cfg = config()
         self.assertEqual(cfg, config("--mode", "recommended"))
-        self.assertEqual(cfg["nodes"], ["reality", "hy2", "trojan", "anytls", "tuic"])
+        self.assertEqual(cfg["nodes"], ["reality", "trojan", "hy2"])
         self.assertNotIn("hy2_hop", cfg)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()):
