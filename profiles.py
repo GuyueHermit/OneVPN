@@ -36,9 +36,9 @@ RECOMMENDED = ("reality", "trojan", "hy2")
 PROTOCOLS = {**{k: v[2] for k, v in NODES.items()}, "naive": "NaiveProxy"}
 DEFAULT_PROTOCOLS = (*RECOMMENDED, "naive")
 NAIVE_NAMES = {"naive-https": "Naive HTTPS", "naive-quic": "Naive QUIC"}
-# Put the three TCP paths before both UDP paths in the default fallback group.
-# The remaining protocols can be opted in with --health-check.
-STABLE_ORDER = ("reality", "naive-https", "trojan", "anytls", "hy2", "naive-quic",
+# Prefer both Naive transports when present. The fallback order is independent
+# of the manual selector and URL-test order. Exclusions still apply per export.
+STABLE_ORDER = ("naive-https", "naive-quic", "reality", "trojan", "anytls", "hy2",
                 "tuic", "snell", "ss", "vless", "vmess", "wg", "ovpn", "https")
 CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
               "cloudflare": "https://cp.cloudflare.com/generate_204"}

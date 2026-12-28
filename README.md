@@ -1,10 +1,10 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.6.0 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.0) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
+[**v2.6.1 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.1) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
-**本版推荐模式已加入 NaiveProxy。** iPhone 与 iPad 推荐 [Clash 1.0.22](https://apps.apple.com/app/id6794257189) 或更新版本。其他系统推荐 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 或更新版本。使用 Mihomo 的客户端请先确认内核达到 [1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。旧内核可能拒绝整份配置，升级服务器前请先更新客户端。
+**Windows 和 Android 推荐 [OneClash](https://github.com/GuyueHermit/OneClash/releases/latest)。** 可以直接在订阅页下载安装包并导入。「稳定优先」优先使用 Naive HTTPS 和 Naive QUIC。 iPhone 与 iPad 推荐 [Clash 1.0.22](https://apps.apple.com/app/id6794257189) 或更新版本。macOS 和 Linux 推荐 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 或更新版本。使用 Mihomo 的客户端请先确认内核达到 [1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。旧内核可能拒绝整份配置，升级服务器前请先更新客户端。
 
 **已经拿到链接？** 直接跳到[第三步，下载客户端或导入订阅](#第三步-在电脑或手机上导入订阅)。
 
@@ -47,32 +47,34 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 ### 方法一 用浏览器下载客户端并一键导入
 
-在目标设备上把链接粘贴到浏览器**地址栏**。页面会选中当前系统，也可以点顶部标签切换。选好处理器，再下载对应的安装包。
+在目标设备上把链接粘贴到浏览器**地址栏**。页面会识别设备。在「安装客户端」里选好架构并下载。点设备名称或「其他设备与客户端」可改选系统，点「切换客户端」可改选应用。
 
 <details>
 <summary>预览电脑和手机的订阅页</summary>
 
-<img src="docs/portal-win.png" width="70%" alt="Windows 订阅页面，首选 FlClash，可选 x64 或 ARM64">
-<img src="docs/portal-ios.png" width="25%" alt="iPhone 订阅页面，首选 Clash 1.0.22 或更新版本">
+<img src="docs/portal-win.png" width="70%" alt="Windows 订阅页面，首选 OneClash，可选 x64 或 ARM64">
+<img src="docs/portal-android.png" width="25%" alt="安卓手机订阅页，通用 APK 与一键导入 OneClash">
+<img src="docs/portal-ios.png" width="25%" alt="iPhone 订阅页，首选 Clash 1.0.22 或更新版本">
 
 </details>
 
 | 设备 | 可选客户端 | 如何选择 |
 | --- | --- | --- |
-| Windows | FlClash、Clash Verge Rev、Karing | Intel 或 AMD 通常选 x64，骁龙等选 ARM64 |
-| Android | FlClash、Clash Meta、Karing | 新手机通常选 ARM64。不确定时可选 Clash Meta 的通用 APK |
+| Windows | **OneClash**、FlClash、Clash Verge Rev、Karing | Intel 或 AMD 通常选 x64，骁龙等选 ARM64。OneClash 独立版下载后先运行一次 |
+| Android | **OneClash**、FlClash、Clash Meta、Karing | 新设备通常选 ARM64。不确定时选通用 APK。OneClash 适用于支持 APK 和系统 VPN 的 Android 9 及以上手机或平板 |
 | iPhone / iPad | Clash、Shadowrocket、Clash Mi、Karing | 推荐 Clash 1.0.22+。用 Safari 打开，点 App Store |
 | macOS | FlClash、Clash、Clash Verge Rev、Karing | 在苹果菜单 → 关于本机，查看是 Apple 芯片还是 Intel |
 | Linux | FlClash | Ubuntu、Debian 选 DEB，另有 RPM 和 AppImage |
 
 系统只显示匹配该架构的安装包。苹果端 Clash 一键导入会选用「原始配置」，保留订阅中的 DNS 和分流规则。Mac App Store 若未提供 1.0.22，请先使用 FlClash。
 
-Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 Naive 与 OpenVPN。Mihomo 内核版本和客户端版本号是两回事，例如 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.6.0) 自带 1.19.35，需先更新内核或使用 FlClash。
+Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 Naive 与 OpenVPN。Mihomo 内核版本和客户端版本号是两回事，例如 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.6.0) 自带 1.19.35，需先更新内核或使用 OneClash。
 
 装好后，**回到刚才的网页**，点「一键导入」，允许浏览器打开应用，再确认导入。已经装好应用的可以直接点「一键导入」。
 
 ### 方法二 把链接粘贴到已有的客户端
 
+- 使用 **OneClash** 时，在订阅页中添加链接。切换订阅会切换对应的规则和手选节点。
 - 使用 **FlClash、Clash Meta、Clash Verge Rev 或 Clash Mi** 时，打开「订阅」或「配置」，找到「添加」或「从链接导入」，粘贴订阅链接，保存并选中新配置。
 - 使用**苹果端 Clash** 时，在「配置」里添加订阅链接，规则选择「原始配置」。
 - 使用 **Shadowrocket** 时，打开「配置 → ＋」，粘贴订阅链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
@@ -80,11 +82,11 @@ Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 
 ## 第四步 打开连接
 
 - 在**电脑上的 Clash 类客户端**里，选「规则」模式，在「OneVPN」组选择「稳定优先」，打开「系统代理」。如果没有「稳定优先」，直接选一个节点。
-- 在**安卓**客户端选中刚导入的配置，点击启动。首次连接时按系统提示允许建立 VPN 连接。
+- 在**安卓**客户端选中刚导入的配置，点击连接。首次连接时按系统提示允许建立 VPN 连接。OneClash 在连接期间会自动在后台工作。
 - 在 **iPhone 或 iPad 的 Clash** 中选中刚导入的配置，连接并允许系统添加 VPN 配置。
 - 打开**小火箭**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。
 
-默认的「稳定优先」按 **REALITY → Naive HTTPS → Trojan TLS → Hysteria 2 → Naive QUIC** 选择第一个可用节点。前面三个使用 TCP，在 UDP 受限的网络中也可以连接。想按延迟选线，可以改选「自动优选」。切换会影响新连接，正在进行的下载可能需要重试。
+默认的「稳定优先」按 **Naive HTTPS → Naive QUIC → REALITY → Trojan TLS → Hysteria 2** 尝试可用节点。如果订阅没有启用某个协议，或该协议未参加健康检查，就会自动跳过。「自动优选」仍按延迟选线。想固定节点，直接在 OneVPN 组手选即可，OneClash 的测速按钮不会替你改选。切换会影响新连接，正在进行的下载可能需要重试。
 
 现在打开一个平时需要代理的网站试试。使用默认规则时，客户端会拦截部分广告。中国大陆网站和局域网通常直连，其他网站通过你的服务器访问。
 

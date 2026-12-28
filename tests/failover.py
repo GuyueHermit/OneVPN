@@ -146,25 +146,25 @@ def main(root, stack):
             time.sleep(.8)
         raise AssertionError((expected, last))
 
-    # No UDP paths. Lower latency must not override the preference of a healthy TCP path.
-    down("hy2")
+    # Probe both transports independently, including failback and a UDP outage.
+    observe("naive-https")
+    down("naive-https")
+    observe("naive-quic")
     down("naive-quic")
     observe("reality")
     down("reality")
-    observe("naive-https")
-    down("naive-https")
-    observe("trojan")
-    up("naive-quic")
-    up("hy2")
-    # Let the client probe the two recovered UDP paths before removing the last TCP listener.
-    time.sleep(groups[1]["interval"] + 5)
     observe("trojan")
     down("trojan")
     observe("hy2")
-    down("hy2")
-    observe("naive-quic")
     up("reality")
     observe("reality")
+    up("naive-quic")
+    observe("naive-quic")
+    up("naive-https")
+    observe("naive-https")
+    down("naive-quic")
+    down("hy2")
+    observe("naive-https")
 
 
 if __name__ == "__main__":

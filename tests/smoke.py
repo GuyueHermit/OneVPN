@@ -238,7 +238,7 @@ def main(root):
         for path in ("/", "/s/wrong/clash.yaml", "/server.json", "/s/" + credentials["token"] + "/server.json"):
             get(path, 404)
         primary = "/s/" + credentials["token"] + "/clash.yaml"
-        for agent in ("FlClash/0.9.7", "ClashMetaForAndroid", "Clash-Verge", "unknown"):
+        for agent in ("clash.meta/v1.19.36 OneClash/1.2.0", "clash.meta/v1.19.36", "FlClash/0.9.7", "ClashMetaForAndroid", "Clash-Verge", "unknown"):
             assert get(primary, 200, agent) == files["clash.yaml"]
         assert get(primary, 200, "Shadowrocket/2.2") == files["shadowrocket.yaml"]
         assert get(primary, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["shadowrocket.yaml"]
@@ -286,12 +286,14 @@ def main(root):
         assert "nextHopProtocol" in get(primary.replace("clash.yaml", "copy.js"), 200, linux)
         for kind in ("speed", "linux-amd64-deb", "linux-arm64-rpm", "linux-arm64-appimage"):
             get("/s/wrong/" + kind, 404)
-        for kind in ("windows", "android", "macos-fl-arm64", "android-meta-arm64", "windows-fl-amd64"):
+        for kind in ("windows", "android", "macos-fl-arm64", "android-meta-arm64", "windows-fl-amd64",
+                     "windows-oneclash-amd64", "android-oneclash-arm64"):
             assert f'download href="{kind}"' in desktop
             get("/s/wrong/" + kind, 404)
         android = "Mozilla/5.0 (Linux; Android 15) Chrome/131 Mobile Safari/537.36"
         mobile = get(primary, 200, android, "text/html")
         assert get(primary, 200, android) == files["clash.yaml"]
+        assert "oneclash://install-config?name=OneVPN&amp;url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in mobile
         for scheme in ("flclash", "clashmeta"):
             assert scheme + "://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in mobile
         for ua, selected in ((android, ".android"), (safari, ".ios"), (mac, ".mac")):

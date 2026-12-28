@@ -73,6 +73,13 @@ def test(browser, device, width, *, script=True):
             assert page.locator("#copy").is_hidden()
             return
         assert page.locator(".panel:visible").get_attribute("id") == platform
+        active = page.locator(".panel:visible article:visible")
+        assert active.count() == 1
+        assert active.get_attribute("data-app") == portal.recommended(platform)
+        if device in ("win", "android"):
+            assert active.get_attribute("data-app") == "oc"
+            expected = "windows-oneclash-amd64" if device == "win" else "android-oneclash-universal"
+            assert active.locator(".get").get_attribute("href") == expected
         if device == "win":
             page.click("#copy")
             assert page.evaluate("window.copied") == BASE + "clash.yaml"
@@ -83,11 +90,14 @@ def test(browser, device, width, *, script=True):
             assert field.evaluate("e=>e.selectionStart === 0 && e.selectionEnd === e.value.length")
             page.keyboard.press("Escape")
             assert not field.input_value() and field.is_hidden()
+            page.click(".device")
+            assert page.locator("#devices").get_attribute("open") is not None
             page.focus("#tab-win")
             for key, target in (("ArrowLeft", "linux"), ("ArrowRight", "win"), ("End", "linux"), ("Home", "win")):
                 page.keyboard.press(key)
                 assert page.locator("nav a:focus").get_attribute("id") == "tab-" + target
                 assert page.locator(".panel:visible").get_attribute("id") == target
+            page.click(".help-link")
             for message in ("Mbps", "未完成"):
                 page.click("#speed")
                 page.locator("output").filter(has_text=message).wait_for()
@@ -106,7 +116,10 @@ def test(browser, device, width, *, script=True):
                     if packages and not packages[i]:
                         assert row.is_hidden() and not row.locator(".get").get_attribute("href")
                         continue
-                    assert row.is_visible()
+                    if not row.is_visible():
+                        panel.locator(".apps").select_option(app)
+                    assert row.is_visible() and active.count() == 1
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     if packages:
                         row.locator(".get").click()
                         key = page.evaluate("window.chosen")
@@ -120,6 +133,8 @@ def test(browser, device, width, *, script=True):
                     else:
                         params = parse_qs(link.query)
                         assert params["url"] == [BASE + "clash.yaml"]
+                        if app == "oc":
+                            assert link.netloc == "install-config" and params["name"] == ["OneVPN"]
                         if app == "clash":
                             assert params["rules"] == ["original"]
         assert not errors

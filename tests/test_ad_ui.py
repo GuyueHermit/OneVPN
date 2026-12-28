@@ -40,6 +40,7 @@ class SingleSubscription(unittest.TestCase):
                 base = "https://onevpn.test:7443/s/device-token/"
                 expected = [scheme + "://install-config?url=" + base + "clash.yaml"
                             for scheme in ("clash-verge", "flclash", "clashmeta", "clashmi", "karing")]
+                expected.append("oneclash://install-config?name=OneVPN&url=" + base + "clash.yaml")
                 expected.append("hako://install-config?rules=original&url=" + base + "clash.yaml")
                 if nodes != ("ovpn",):
                     # The app button handles the iOS format without exposing a second manual link.

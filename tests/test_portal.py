@@ -56,7 +56,7 @@ class Browser(unittest.TestCase):
         return Page(self.route()["handle"][0]["body"]).records
 
     def test_download_and_import_choices(self):
-        expected = dict(win={"fl", "verge", "karing"}, android={"fl", "meta", "karing"},
+        expected = dict(win={"oc", "fl", "verge", "karing"}, android={"oc", "fl", "meta", "karing"},
                         mac={"fl", "clash", "verge", "karing"}, ios={"clash", "sr", "mi", "karing"}, linux={"fl"})
         actions, installers = {}, {}
         for platform, app, tag, a in self.records():
@@ -69,7 +69,7 @@ class Browser(unittest.TestCase):
         base = "https://vpn.example.org:7443/s/" + self.token + "/"
         for (platform, app), a in actions.items():
             url = urlsplit(a["href"])
-            self.assertEqual(url.scheme, {"fl": "flclash", "meta": "clashmeta", "verge": "clash-verge",
+            self.assertEqual(url.scheme, {"oc": "oneclash", "fl": "flclash", "meta": "clashmeta", "verge": "clash-verge",
                                           "karing": "karing", "mi": "clashmi", "sr": "shadowrocket",
                                           "clash": "hako"}[app])
             if app == "sr":
@@ -77,6 +77,8 @@ class Browser(unittest.TestCase):
             else:
                 self.assertEqual(url.netloc, "install-config")
                 params = {"url": [base + "clash.yaml"]}
+                if app == "oc":
+                    params["name"] = ["OneVPN"]
                 if app == "clash":
                     self.assertTrue(url.query.startswith("rules=original&url="))
                     params["rules"] = ["original"]
@@ -93,7 +95,7 @@ class Browser(unittest.TestCase):
 
     def test_native_clash_recommended_on_ios(self):
         page = self.route()["handle"][0]["body"]
-        for platform, app in (("ios", "clash"), ("mac", "fl"), ("android", "fl"), ("win", "fl"), ("linux", "fl")):
+        for platform, app in (("ios", "clash"), ("mac", "fl"), ("android", "oc"), ("win", "oc"), ("linux", "fl")):
             panel = page.split(f'<section id="{platform}"', 1)[1].split("</section>", 1)[0]
             self.assertEqual(panel.count("<em>推荐</em>"), 1)
             first = panel.split("</article>", 1)[0]
@@ -165,7 +167,7 @@ class Browser(unittest.TestCase):
             ua = "Mozilla/5.0 (" + ua + ")"
             self.assertRegex(ua, pattern)
             self.assertIn("." + name + "{", next(b for rx, b in classes if re.search(rx, ua)))
-        for client in ("FlClash/0.9.7", "ClashMetaForAndroid", "Karing/Android", "ClashMi/1.0.35",
+        for client in ("clash.meta/v1.19.36 OneClash/1.2.0", "clash.meta/v1.19.36", "FlClash/0.9.7", "ClashMetaForAndroid", "Karing/Android", "ClashMi/1.0.35",
                        "Shadowrocket/2.2 iPhone", "clash-verge/v2.6.0", "Mihomo"):
             self.assertNotRegex(client, pattern)
         self.assertNotRegex("*/*", route["header_regexp"]["Accept"]["pattern"])

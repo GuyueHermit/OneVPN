@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+ONECLASH = "GuyueHermit/OneClash"
 FL = "concord-net/FlClash"
 VERGE = "clash-verge-rev/clash-verge-rev"
 CMFA = "MetaCubeX/ClashMetaForAndroid"
@@ -23,6 +24,9 @@ APK = b"PK\x03\x04"
 DMG = b"koly"  # UDIF signature at the start of the final 512-byte trailer.
 # Stable relative paths, not user-provided URLs. Retain the original defaults.
 CLIENTS = {
+    "windows-oneclash-amd64": (ONECLASH, "OneClash-{}-win-x64-standalone.exe", b"MZ"),
+    "windows-oneclash-arm64": (ONECLASH, "OneClash-{}-win-arm64-standalone.exe", b"MZ"),
+    "android-oneclash-universal": (ONECLASH, "OneClash-{}-android-universal.apk", APK),
     "windows": (VERGE, "Clash.Verge_{}_x64-setup.exe", b"MZ"),
     "windows-arm64": (VERGE, "Clash.Verge_{}_arm64-setup.exe", b"MZ"),
     "windows-karing": (KARING, "karing_{}_windows_x64.exe", b"MZ"),
@@ -33,6 +37,7 @@ CLIENTS = {
     "android-meta-universal": (CMFA, "cmfa-{}-meta-universal-release.apk", APK),
 }
 for arch, abi in (("arm64", "arm64-v8a"), ("armv7", "armeabi-v7a"), ("amd64", "x86_64")):
+    CLIENTS["android-oneclash-" + arch] = (ONECLASH, "OneClash-{}-android-" + abi + ".apk", APK)
     CLIENTS["android-meta-" + arch] = (CMFA, "cmfa-{}-meta-" + abi + "-release.apk", APK)
     if arch != "amd64":
         CLIENTS["android-karing-" + arch] = (KARING, "karing_{}_android_" + abi + ".apk", APK)

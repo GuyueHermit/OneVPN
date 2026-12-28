@@ -32,7 +32,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.6.0"
+VERSION = "v2.6.1"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -55,7 +55,7 @@ def parser():
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
                         help="新装推荐 4 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
     naive = deploy.add_mutually_exclusive_group()
-    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（FlClash 0.9.7+、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+）")
+    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+）")
     naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用监听和密码，链接不变")
     subscription = cmds.add_parser("subscription", help="查看或修改订阅策略，不重启代理核心")
     subscription.add_argument("--plan", action="store_true", help="预览订阅策略和容量，不写入")
@@ -186,7 +186,7 @@ def select_nodes(args, old):
             current = p.protocols(old)
             print("  4  保留当前协议（默认）  " + mode_summary(current) + "  " + "、".join(current))
             choices["4"] = None
-        print("NaiveProxy 提供 HTTPS 和 QUIC。请使用 FlClash 0.9.7+、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+，旧内核可能拒绝整份订阅。")
+        print("NaiveProxy 提供 HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。使用 Mihomo 1.19.36+ 可兼容这两条线路。")
         while True:
             hint = "保留当前协议" if old else "使用推荐模式"
             answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
@@ -529,8 +529,9 @@ def show_ports(cfg):
 
 def subscription_links(cfg, token):
     base = p.subscription_base(cfg, token)
+    print("用浏览器打开下方链接即可下载并导入。Windows 和 Android 推荐 OneClash。")
     if cfg.get("naive_port"):
-        print("含 Naive HTTPS 和 QUIC。推荐 FlClash 0.9.7+、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+。")
+        print("含 Naive HTTPS 和 QUIC。苹果端推荐 Clash 1.0.22+，其他客户端请使用 Mihomo 1.19.36+ 或 FlClash 0.9.7+。")
     print(base + "clash.yaml")
 
 
@@ -973,7 +974,7 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
     if cfg.get("naive"):
-        print("原链接将包含 Naive HTTPS 和 QUIC。FlClash 0.9.7+、苹果端 Clash 1.0.22+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
+        print("原链接将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
     elif previous and previous.get("naive_port"):
         print("将停用 NaiveProxy，移除专用监听和密码。主链接和独立设备链接保持不变。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]

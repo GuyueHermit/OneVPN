@@ -52,6 +52,7 @@ def test(cfg, tokens):
         page = get("clash.yaml", token=token, Accept="text/html", **{"User-Agent": "Mozilla/5.0 (Macintosh)"})[1]
         assert b"<!doctype html>" in page and b"macos-fl-arm64" in page
         assert all((t.encode() in page) == (t == token) for t in tokens)
+        assert ("oneclash://install-config?name=OneVPN&amp;url=" + quote("https://" + cfg["host"], safe="")).encode() in page
         assert ("flclash://install-config?url=" + quote("https://" + cfg["host"], safe="")).encode() in page
     get("unlisted", 404)
     get("windows/not-a-package", 404)

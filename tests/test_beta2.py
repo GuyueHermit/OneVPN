@@ -159,9 +159,9 @@ class Naive(unittest.TestCase):
                 self.assertNotIn(cred["pw"]["naive"], "".join(docs.values()))
 
     def test_candidates_follow_each_export_and_policy(self):
-        default = ["VLESS REALITY Vision", "Naive HTTPS", "Trojan TLS", "Hysteria 2", "Naive QUIC"]
+        default = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "Trojan TLS", "Hysteria 2"]
         for policy, names in (("default", default), ("all", default), ("naive", ["Naive HTTPS", "Naive QUIC"]),
-                              ("naive,reality", default[:2] + default[-1:]), ("off", [])):
+                              ("naive,reality", default[:3]), ("reality,hy2", [default[2], default[4]]), ("off", [])):
             with self.subTest(policy=policy):
                 cfg = self.setup("--health-check", policy)
                 files = p.render(cfg, self.identity(cfg), "crt", "key")
@@ -183,7 +183,7 @@ class Naive(unittest.TestCase):
         docs = p.render(cfg, self.identity(cfg), "crt", "key")
         main = yaml.safe_load(docs["clash.yaml"])
         manual, stable, speed = main["proxy-groups"]
-        names = ["VLESS REALITY Vision", "Naive HTTPS", "Trojan TLS", "Hysteria 2", "Naive QUIC"]
+        names = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "Trojan TLS", "Hysteria 2"]
         self.assertEqual(stable["proxies"], names)
         self.assertCountEqual(speed["proxies"], names)
         self.assertEqual((stable["interval"], speed["interval"]), (30, 60))
@@ -205,9 +205,13 @@ class Naive(unittest.TestCase):
         self.assertEqual(p.stable_keys(["naive"]), list(p.NAIVE_NAMES))
         self.assertEqual(p.stable_keys(["naive-quic"]), ["naive-quic"])
         self.assertEqual(p.stable_keys([]), [])
+        self.assertEqual(p.stable_keys(["hy2", "trojan", "reality"]), ["reality", "trojan", "hy2"])
+        self.assertEqual(p.stable_keys(["anytls", "hy2", "naive-quic", "reality"]),
+                         ["naive-quic", "reality", "anytls", "hy2"])
         cfg = self.setup("--mode", "full", "--health-check", "all")
         groups = yaml.safe_load(p.render(cfg, self.identity(cfg), "crt", "key")["clash.yaml"])["proxy-groups"]
         self.assertEqual(len(groups[1]["proxies"]), 13)
+        self.assertEqual(groups[1]["proxies"][:2], ["Naive HTTPS", "Naive QUIC"])
         self.assertCountEqual(groups[1]["proxies"], groups[2]["proxies"])
 
     def test_single_listener_two_clients_and_per_device_isolation(self):
@@ -229,7 +233,12 @@ class Naive(unittest.TestCase):
         for label, item in [("onevpn", cred), *[("device-" + k, v) for k, v in cred["devices"].items()]]:
             self.assertEqual(item["pw"]["naive"], users[label])
             own = export[item["token"]]
-            pair = yaml.safe_load(own["clash.yaml"])["proxies"][-2:]
+            profile = yaml.safe_load(own["clash.yaml"])
+            manual, stable, speed = profile["proxy-groups"]
+            self.assertEqual(stable["proxies"][:2], ["Naive HTTPS", "Naive QUIC"])
+            self.assertEqual(manual["proxies"][2:-1], [n["name"] for n in profile["proxies"]])
+            self.assertEqual(speed["proxies"], [n["name"] for n in profile["proxies"]])
+            pair = profile["proxies"][-2:]
             self.assertEqual([n["quic"] for n in pair], [False, True])
             self.assertEqual([n["protocol"] for n in pair], ["https", "quic"])
             for node in pair:
