@@ -183,6 +183,12 @@ def client(key, platform, packages, naive):
             formats = f' data-formats="{",".join(types)}"'
         download = (f'<a class="get" download href="{packages[0]}" data-packages="{",".join(packages)}"{formats}'
                     f' aria-label="下载 {name}">{icon("download")}下载客户端</a>')
+    if key == "oc":
+        assert all(package + "-github" in downloads.OFFICIAL for package in packages)
+        download += (f'<div class="alternative"><span>下载慢？</span>'
+                     f'<a class="official" href="{packages[0]}-github" target="_blank" '
+                     f'rel="noopener noreferrer" referrerpolicy="no-referrer" '
+                     f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a></div>')
     tag = '<em>推荐</em>' if key == recommended(platform) else ""
     mark = ('<span class="mark oc" aria-hidden="true"></span>' if key == "oc" else
             f'<svg class="mark {key}" viewBox="0 0 48 48" aria-hidden="true"><use href="#m-{key}"/></svg>')
@@ -279,6 +285,7 @@ def template(naive, shadow, stats, policy, filter_label):
 <details id="help"><summary>{icon("help")}下载与导入帮助{icon("chevron")}</summary>
 <div class="help"><h3>下载与安装</h3>
 <p>首次下载时服务器会获取并校验安装包。Windows 版 OneClash 已含运行库。升级前先从托盘退出旧版，安装后可从开始菜单打开。安卓不清楚型号时可选 OneClash 通用 APK。FlClash 按处理器分包，Clash Mi 和 Karing 的 ARM 通用包不含 x86。华为设备需要支持安装 APK 和 Android VPN。</p>
+<p>如果下载一直很慢，试试「GitHub 备用下载」。它使用上面选择的安装包架构。切换来源需要重新下载，原下载可在浏览器中暂停。</p>
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
@@ -341,7 +348,7 @@ def import_styles(tokens):
         yield asset("import.css", "." + name + "{order:-1;}", "text/css", platform)
     # Match only full private paths and strip the credential and query before
     # delegating to the Unix socket. No URLs or paths from a query parameter.
-    paths = [f"/s/{t}/{key}" for t in tokens for key in (*downloads.CLIENTS, "speed")]
+    paths = [f"/s/{t}/{key}" for t in tokens for key in (*downloads.CLIENTS, *downloads.OFFICIAL, "speed")]
     yield {"match": [{"method": ["GET", "HEAD"], "path": paths}],
            "handle": [{"handler": "rewrite", "uri": "/{http.request.uri.path.file}?"},
                       {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
@@ -490,6 +497,12 @@ function update(panel) {
     } else {
       a.removeAttribute('href');
       a.setAttribute('aria-disabled','true');
+    }
+    const official = chosen.querySelector('.official');
+    if (official) {
+      official.parentElement.hidden = !key;
+      if (key) official.setAttribute('href', key + '-github');
+      else official.removeAttribute('href');
     }
     chosen.querySelector('.controls-slot').append(controls);
   }
@@ -723,6 +736,9 @@ select,option{background:var(--card);color:var(--ink)}select{max-width:100%;min-
 .get,.open,#copy,#speed{justify-content:center;gap:8px;font-weight:650}.get,.open{width:100%;height:49px;border-radius:13px;font-size:16px;
  color:white;background:var(--teal);box-shadow:0 7px 17px #009e931f;transition:filter .15s,transform .15s}
 .get:hover,.open:hover{filter:brightness(1.04);transform:translateY(-1px)}.get:active,.open:active{transform:translateY(1px)}
+.alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:13px;margin-top:10px}
+.official{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:14px;font-weight:600;min-height:36px;color:var(--accent)}
+.official .icon{width:15px;height:15px}.official:hover{text-decoration:underline}
 .guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:14px;line-height:1.7}
 .copy-group{text-align:center}.copy-slot{margin-top:11px}#copy{margin:auto;min-height:35px;color:var(--accent);font-size:14px}
 #copy:hover{text-decoration:underline}#manual{width:100%;color:var(--ink);background:var(--paper);border-radius:8px;padding:8px;font-size:13px}
@@ -746,6 +762,9 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
 @media(min-width:741px){
  .import .open{order:2}.guide{margin:18px 0 2px;min-height:0}.copy-slot{margin:auto 0 10px}
  .copy-group{text-align:left}#copy{margin:0}#manual{margin:3px 0}
+ .enhanced article[data-app=oc] .open{order:0;margin-top:auto}
+ .enhanced article[data-app=oc] .copy-slot{margin:10px 0 0;min-height:36px}
+ .enhanced article[data-app=oc] #copy{margin:auto;min-height:36px}
 }
 @media(min-width:920px){em{display:inline-block}}
 @media(max-width:880px){
@@ -4637,6 +4656,8 @@ for arch, cpu in (("amd64", "x64"), ("arm64", "aarch64")):
     for ext, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb"), ("AppImage", b"\x7fELF")):
         CLIENTS[f"linux-{arch}-{ext.lower()}"] = (
             FL, "FlClash-{}-linux-" + arch + "." + ext, magic)
+# Only these six fixed OneClash assets can use the alternate download route.
+OFFICIAL = {k + "-github": k for k, (repo, _, _) in CLIENTS.items() if repo == ONECLASH}
 ROOT = Path("/var/cache/onevpn-download")
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
@@ -4648,6 +4669,9 @@ CHECKS = {}
 VERIFIED = {}
 SPACE_LOCK = threading.Lock()
 RESERVED = 0
+RELEASE_LOCK = threading.Lock()
+RELEASE_INFO = {}
+FETCH_ERRORS = (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, http.client.HTTPException)
 
 
 class Redirects(HTTPRedirectHandler):
@@ -4681,10 +4705,13 @@ def validate(info, key=None):
     return parts
 
 
-def latest(key):
-    repo, template, _ = CLIENTS[key]
+def release_metadata(repo):
     with fetch(f"https://api.github.com/repos/{repo}/releases/latest") as response:
-        release = json.loads(response.read(2 << 20))
+        return json.loads(response.read(2 << 20))
+
+
+def asset_info(key, release):
+    repo, template, _ = CLIENTS[key]
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not tag.startswith("v"):
         raise ValueError("not a stable release")
@@ -4699,6 +4726,48 @@ def latest(key):
     info = (version, digest[7:], asset["size"])
     validate(info, key)
     return info
+
+
+def latest(key):
+    return asset_info(key, release_metadata(CLIENTS[key][0]))
+
+
+def current(key):
+    # A single release contains all six builds. Share validated metadata,
+    # never package bytes or request headers, across device choices.
+    if CLIENTS[key][0] != ONECLASH:
+        return latest(key)
+    with RELEASE_LOCK:
+        now = time.monotonic()
+        if now >= RELEASE_INFO.get("until", 0):
+            try:
+                release = release_metadata(ONECLASH)
+            except FETCH_ERRORS:
+                RELEASE_INFO.update(until=time.monotonic() + 15, assets={})
+                raise
+            assets = {}
+            for candidate in OFFICIAL.values():
+                try:
+                    assets[candidate] = asset_info(candidate, release)
+                except (ValueError, KeyError, AttributeError, TypeError):
+                    continue
+            RELEASE_INFO.update(until=time.monotonic() + (TTL if assets else 15), assets=assets)
+        # Missing/invalid packages do not get a direct URL.
+        return RELEASE_INFO["assets"][key]
+
+
+def asset_url(key, version):
+    repo, template, _ = CLIENTS[key]
+    return f"https://github.com/{repo}/releases/download/v{version}/{template.format(version)}"
+
+
+def official_url(route):
+    key = OFFICIAL[route]
+    try:
+        version, _, _ = current(key)
+    except FETCH_ERRORS:
+        return f"https://github.com/{ONECLASH}/releases/latest"
+    return asset_url(key, version)
 
 
 def check_stream(source, key, info, dest=None):
@@ -4751,9 +4820,7 @@ def cached(path, key):
 
 
 def replace(path, key, info):
-    repo, template, _ = CLIENTS[key]
-    name = template.format(info[0])
-    url = f"https://github.com/{repo}/releases/download/v{info[0]}/{name}"
+    url = asset_url(key, info[0])
     # Metadata and bytes share a single atomic commit. Existing readers keep their old fd.
     tmp = path.with_suffix(".part")
     # Concurrent downloads of different architectures must not each claim
@@ -4784,21 +4851,25 @@ def replace(path, key, info):
         tmp.unlink(missing_ok=True)
 
 
-def acquire(key, refresh=True):
+def acquire(key, refresh=True, resume=None):
     path = ROOT / (key + ".pkg")
     with LOCKS[key]:
         old = cached(path, key)
         until, status = CHECKS.get(key, (0, "cached"))
+        # Resume the exact verified object even when a long download crosses
+        # a metadata refresh boundary. An unmatched If-Range still gets a full response.
+        if old and resume == '"' + old[1] + '"':
+            refresh = False
         if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
             try:
                 path.with_suffix(".part").unlink(missing_ok=True)
-                info = latest(key)
+                info = current(key)
                 if old and validate(info, key) < validate(old, key):
                     raise ValueError("refusing downgrade")
                 if old != info:
                     replace(path, key, info)
                 status = "verified"
-            except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, http.client.HTTPException):
+            except FETCH_ERRORS:
                 status = "fallback"
             CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
             old = cached(path, key)
@@ -4829,10 +4900,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         key = self.path.removeprefix("/")
-        if key not in CLIENTS and key != "speed":
+        if key not in CLIENTS and key not in OFFICIAL and key != "speed":
             return self.send_error(404)
         if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
             return self.send_error(403)
+        if key in OFFICIAL:
+            # Redirect only to a known public release. Never use browser-supplied
+            # URLs or the browser_download_url field from the API.
+            self.send_response(302)
+            self.send_header("Location", official_url(key))
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if key == "speed":
             # Explicit same-origin test, never a GitHub request or a background probe.
             self.send_response(200)
@@ -4846,7 +4927,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(block)
             return
         try:
-            file, (version, digest, size), status = acquire(key, self.command == "GET")
+            resume = self.headers.get("If-Range") if self.headers.get("Range") else None
+            file, (version, digest, size), status = acquire(key, self.command == "GET", resume)
         except OSError:
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -5112,7 +5194,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.6.3"
+VERSION = "v2.6.4"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.

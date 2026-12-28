@@ -1,6 +1,6 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.6.3 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.3) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
+[**v2.6.4 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.4) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
@@ -65,6 +65,8 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 | iPhone / iPad | Clash、Shadowrocket、Clash Mi、Karing | 推荐 Clash 1.0.22+。用 Safari 打开，点 App Store |
 | macOS | **FlClash**、Clash、Clash Verge Rev、Clash Party、Clash Mi、Karing | 在苹果菜单 → 关于本机，查看是 Apple 芯片还是 Intel |
 | Linux | **FlClash**、Clash Verge Rev、Clash Party、Clash Mi、Karing | Ubuntu、Debian 选 DEB，Fedora 选 RPM。需要 AppImage 可选 FlClash |
+
+**下载 OneClash 一直很慢？** 在「下载客户端」下方点「GitHub 备用下载」。两个入口跟随同一项处理器选择。备用下载会从头开始，建议先在浏览器中暂停原下载。若只是中途断网，先用浏览器的「继续」即可。
 
 点击「其他设备与客户端」查看完整列表，切换客户端后再选安装包。即使安卓默认显示通用 APK，也能直接选 FlClash。它提供 ARM64、ARMv7 和 x86_64 三种架构。Clash Mi、Karing 的 ARM 通用包只包含两种 ARM 架构。
 

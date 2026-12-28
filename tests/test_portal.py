@@ -160,6 +160,17 @@ class Browser(unittest.TestCase):
         self.assertEqual(cache.CLIENTS["linux-amd64-deb"][0], cache.FL)
         self.assertEqual(cache.CLIENTS["android"][0], cache.FL)
 
+    def test_private_alternate_links(self):
+        links = [(platform, app, a) for platform, app, tag, a in self.records()
+                 if tag == "a" and a.get("class") == "official"]
+        self.assertEqual({(p, a) for p, a, _ in links}, {("win", "oc"), ("android", "oc")})
+        self.assertEqual(len(links), 2)
+        for _, _, entry in links:
+            self.assertIn(entry["href"], cache.OFFICIAL)
+            self.assertEqual(entry["referrerpolicy"], "no-referrer")
+            self.assertIn("noreferrer", entry["rel"].split())
+            self.assertNotIn(self.token, entry["href"])
+
     def test_no_external_subresources_or_shared_token(self):
         response = self.route()["handle"][0]
         self.assertIn("no-referrer", response["headers"]["Referrer-Policy"])
@@ -223,7 +234,7 @@ class Browser(unittest.TestCase):
         route = list(portal.import_styles(["main", "phone"]))[-1]
         paths = route["match"][0]["path"]
         self.assertEqual(set(paths), {f"/s/{user}/{asset}" for user in ("main", "phone")
-                                      for asset in (*cache.CLIENTS, "speed")})
+                                      for asset in (*cache.CLIENTS, *cache.OFFICIAL, "speed")})
         self.assertNotIn("*", "".join(paths))
         rewrite, proxy = route["handle"]
         self.assertEqual(rewrite["uri"], "/{http.request.uri.path.file}?")

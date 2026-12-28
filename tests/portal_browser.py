@@ -80,6 +80,10 @@ def test(browser, device, width, *, script=True):
             assert active.get_attribute("data-app") == "oc"
             expected = "windows-oneclash-amd64" if device == "win" else "android-oneclash-universal"
             assert active.locator(".get").get_attribute("href") == expected
+            if width > 740:
+                first = active.locator(".get").bounding_box()
+                second = active.locator(".open").bounding_box()
+                assert abs(first["y"] - second["y"]) < 2
         if device == "win":
             page.click("#copy")
             assert page.evaluate("window.copied") == BASE + "clash.yaml"
@@ -165,6 +169,15 @@ def test(browser, device, width, *, script=True):
                             active.locator(".format").select_option(fmt)
                         active.locator(".get").click()
                         assert page.evaluate("window.chosen") == name
+                        if app == "oc":
+                            alternate = active.locator(".official")
+                            assert alternate.is_visible()
+                            alternate.click()
+                            route = page.evaluate("window.chosen")
+                            assert downloads.OFFICIAL[route] == name
+                            assert alternate.get_attribute("referrerpolicy") == "no-referrer"
+                        else:
+                            assert active.locator(".official").count() == 0
                         seen.add(name)
                         check_list()
             active.locator(".open").click()

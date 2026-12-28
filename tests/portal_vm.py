@@ -19,10 +19,16 @@ def data(key):
     return raw + magic + bytes(508) if magic == downloads.DMG else magic + raw
 
 
+def fixture_version(repo):
+    if repo == downloads.ONECLASH:
+        return "1.2.7"
+    return "1.2.3.4" if repo in (downloads.KARING, downloads.MI) else "1.2.3"
+
+
 def manifest():
     releases, bodies = {}, {}
     for key, (repo, fmt, _) in downloads.CLIENTS.items():
-        version = "1.2.3.4" if repo in (downloads.KARING, downloads.MI) else "1.2.3"
+        version = fixture_version(repo)
         name = fmt.format(version)
         asset = data(key)
         api = f"https://api.github.com/repos/{repo}/releases/latest"
@@ -56,6 +62,12 @@ def test(cfg, tokens):
         assert ("flclash://install-config?url=" + quote("https://" + cfg["host"], safe="")).encode() in page
     get("unlisted", 404)
     get("windows/not-a-package", 404)
+    for route, key in downloads.OFFICIAL.items():
+        get(route, 404, token="wrong")
+        get(route, 403, Purpose="prefetch")
+        reply, body = get(route, 302)
+        assert not body and reply.getheader("Referrer-Policy") == "no-referrer"
+        assert reply.getheader("Location") == downloads.asset_url(key, fixture_version(downloads.ONECLASH))
     for key, (repo, fmt, _) in downloads.CLIENTS.items():
         get(key, 404, token="wrong")
         get(key, 403, Purpose="prefetch")
@@ -65,7 +77,7 @@ def test(cfg, tokens):
         assert head.getheader("X-OneVPN-Cache") == "verified"
         assert head.getheader("ETag") == '"' + hashlib.sha256(result).hexdigest() + '"'
         assert "no-store" in head.getheader("Cache-Control")
-        version = "1.2.3.4" if repo in (downloads.KARING, downloads.MI) else "1.2.3"
+        version = fixture_version(repo)
         assert fmt.format(version) in head.getheader("Content-Disposition")
         assert repo + "/tree/v" + version in head.getheader("Link")
         check, body = get(key, token=tokens[-1], method="HEAD")

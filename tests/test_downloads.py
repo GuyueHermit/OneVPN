@@ -1,6 +1,9 @@
 """Offline regression tests for the on-demand client cache."""
 import concurrent.futures
 import hashlib
+import http.client
+from http.server import HTTPServer
+import threading
 import io
 import json
 import os
@@ -31,6 +34,8 @@ class Cache(unittest.TestCase):
         fetch.start()
         self.addCleanup(fetch.stop)
         d.CHECKS.clear()
+        d.RELEASE_INFO.clear()
+        self.addCleanup(d.RELEASE_INFO.clear)
         self.addCleanup(d.CHECKS.clear)
 
     def fetch(self, url):
@@ -83,6 +88,82 @@ class Cache(unittest.TestCase):
             with self.assertRaises(OSError):
                 d.acquire("windows", False)
             check.assert_called_once()
+
+    def request(self, path, headers=None, method="GET"):
+        with HTTPServer(("127.0.0.1", 0), d.Handler) as server:
+            server.timeout = 3
+            worker = threading.Thread(target=server.handle_request)
+            worker.start()
+            client = http.client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                client.request(method, "/" + path, headers=headers or {})
+                response = client.getresponse()
+                return response.status, response.headers, response.read()
+            finally:
+                client.close()
+                worker.join()
+
+    def test_verified_resume_does_not_fetch_or_mix_new_version(self):
+        version, _, data = self.get()
+        digest = '"' + hashlib.sha256(data).hexdigest() + '"'
+        self.version, self.data = "1.2.4", b"MZupdated"
+        d.CHECKS.clear()
+        self.calls.clear()
+        status, headers, body = self.request("windows", {"Range": "bytes=2-", "If-Range": digest})
+        self.assertEqual((status, body, headers["ETag"]), (206, data[2:], digest))
+        self.assertIn(version, headers["Content-Disposition"])
+        self.assertEqual(headers["Content-Range"], "bytes 2-5/6")
+        self.assertFalse(self.calls)
+        status, headers, body = self.request("windows", {"Range": "bytes=2-", "If-Range": '"other"'})
+        self.assertEqual((status, body), (200, self.data))
+        self.assertNotEqual(headers["ETag"], digest)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_official_routes_are_fixed_private_and_share_metadata(self):
+        self.assertEqual(len(d.OFFICIAL), 6)
+        build = "1.2.7"
+        payload = b"MZpayload"
+        package = "windows-oneclash-amd64"
+        metadata = dict(tag_name="v" + build, draft=False, prerelease=False, assets=[
+            dict(name=d.CLIENTS[k][1].format(build), state="uploaded",
+                 digest="sha256:" + hashlib.sha256(payload).hexdigest(), size=len(payload),
+                 browser_download_url="https://attacker.invalid/") for k in d.OFFICIAL.values()])
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            if url.startswith("https://api.github.com/"):
+                return io.BytesIO(json.dumps(metadata).encode())
+            return io.BytesIO(payload)
+
+        with patch.object(d, "fetch", fetch):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                links = list(pool.map(d.official_url, d.OFFICIAL))
+            for route, url in zip(d.OFFICIAL, links):
+                name = d.CLIENTS[d.OFFICIAL[route]][1].format(build)
+                self.assertEqual(url, "https://github.com/GuyueHermit/OneClash/releases/download/v" + build + "/" + name)
+                status, headers, body = self.request(route, {"Referer": "https://onevpn.test/s/secret/"})
+                self.assertEqual((status, headers["Location"], body), (302, url, b""))
+                self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+                self.assertNotIn("secret", str(headers))
+                self.assertIn("no-store", headers["Cache-Control"])
+            self.assertEqual(calls, ["https://api.github.com/repos/GuyueHermit/OneClash/releases/latest"])
+            self.assertFalse(list(self.root.iterdir()))
+            self.assertEqual(self.request(package + "-github", {"Purpose": "prefetch"})[0], 403)
+            self.assertEqual(self.request(package + "-github?url=bad")[0], 404)
+            self.assertEqual(self.request("windows-github")[0], 404)
+            status, _, body = self.request(package)
+            self.assertEqual((status, body), (200, payload))
+            self.assertEqual(len(calls), 2)
+            d.RELEASE_INFO.clear()
+            metadata["tag_name"] = "v1.2.7/../../evil"
+            self.assertEqual(d.official_url(package + "-github"), "https://github.com/GuyueHermit/OneClash/releases/latest")
+
+    def test_official_route_api_failure_uses_release_page(self):
+        self.mode = "offline"
+        for route in d.OFFICIAL:
+            self.assertEqual(d.official_url(route), "https://github.com/GuyueHermit/OneClash/releases/latest")
+        self.assertEqual(len(self.calls), 1)
 
     def test_linux_assets(self):
         for arch in ("amd64", "arm64"):

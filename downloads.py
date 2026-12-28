@@ -63,6 +63,8 @@ for arch, cpu in (("amd64", "x64"), ("arm64", "aarch64")):
     for ext, magic in (("deb", b"!<arch>\n"), ("rpm", b"\xed\xab\xee\xdb"), ("AppImage", b"\x7fELF")):
         CLIENTS[f"linux-{arch}-{ext.lower()}"] = (
             FL, "FlClash-{}-linux-" + arch + "." + ext, magic)
+# Only these six fixed OneClash assets can use the alternate download route.
+OFFICIAL = {k + "-github": k for k, (repo, _, _) in CLIENTS.items() if repo == ONECLASH}
 ROOT = Path("/var/cache/onevpn-download")
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
@@ -74,6 +76,9 @@ CHECKS = {}
 VERIFIED = {}
 SPACE_LOCK = threading.Lock()
 RESERVED = 0
+RELEASE_LOCK = threading.Lock()
+RELEASE_INFO = {}
+FETCH_ERRORS = (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, http.client.HTTPException)
 
 
 class Redirects(HTTPRedirectHandler):
@@ -107,10 +112,13 @@ def validate(info, key=None):
     return parts
 
 
-def latest(key):
-    repo, template, _ = CLIENTS[key]
+def release_metadata(repo):
     with fetch(f"https://api.github.com/repos/{repo}/releases/latest") as response:
-        release = json.loads(response.read(2 << 20))
+        return json.loads(response.read(2 << 20))
+
+
+def asset_info(key, release):
+    repo, template, _ = CLIENTS[key]
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not tag.startswith("v"):
         raise ValueError("not a stable release")
@@ -125,6 +133,48 @@ def latest(key):
     info = (version, digest[7:], asset["size"])
     validate(info, key)
     return info
+
+
+def latest(key):
+    return asset_info(key, release_metadata(CLIENTS[key][0]))
+
+
+def current(key):
+    # A single release contains all six builds. Share validated metadata,
+    # never package bytes or request headers, across device choices.
+    if CLIENTS[key][0] != ONECLASH:
+        return latest(key)
+    with RELEASE_LOCK:
+        now = time.monotonic()
+        if now >= RELEASE_INFO.get("until", 0):
+            try:
+                release = release_metadata(ONECLASH)
+            except FETCH_ERRORS:
+                RELEASE_INFO.update(until=time.monotonic() + 15, assets={})
+                raise
+            assets = {}
+            for candidate in OFFICIAL.values():
+                try:
+                    assets[candidate] = asset_info(candidate, release)
+                except (ValueError, KeyError, AttributeError, TypeError):
+                    continue
+            RELEASE_INFO.update(until=time.monotonic() + (TTL if assets else 15), assets=assets)
+        # Missing/invalid packages do not get a direct URL.
+        return RELEASE_INFO["assets"][key]
+
+
+def asset_url(key, version):
+    repo, template, _ = CLIENTS[key]
+    return f"https://github.com/{repo}/releases/download/v{version}/{template.format(version)}"
+
+
+def official_url(route):
+    key = OFFICIAL[route]
+    try:
+        version, _, _ = current(key)
+    except FETCH_ERRORS:
+        return f"https://github.com/{ONECLASH}/releases/latest"
+    return asset_url(key, version)
 
 
 def check_stream(source, key, info, dest=None):
@@ -177,9 +227,7 @@ def cached(path, key):
 
 
 def replace(path, key, info):
-    repo, template, _ = CLIENTS[key]
-    name = template.format(info[0])
-    url = f"https://github.com/{repo}/releases/download/v{info[0]}/{name}"
+    url = asset_url(key, info[0])
     # Metadata and bytes share a single atomic commit. Existing readers keep their old fd.
     tmp = path.with_suffix(".part")
     # Concurrent downloads of different architectures must not each claim
@@ -210,21 +258,25 @@ def replace(path, key, info):
         tmp.unlink(missing_ok=True)
 
 
-def acquire(key, refresh=True):
+def acquire(key, refresh=True, resume=None):
     path = ROOT / (key + ".pkg")
     with LOCKS[key]:
         old = cached(path, key)
         until, status = CHECKS.get(key, (0, "cached"))
+        # Resume the exact verified object even when a long download crosses
+        # a metadata refresh boundary. An unmatched If-Range still gets a full response.
+        if old and resume == '"' + old[1] + '"':
+            refresh = False
         if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
             try:
                 path.with_suffix(".part").unlink(missing_ok=True)
-                info = latest(key)
+                info = current(key)
                 if old and validate(info, key) < validate(old, key):
                     raise ValueError("refusing downgrade")
                 if old != info:
                     replace(path, key, info)
                 status = "verified"
-            except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, http.client.HTTPException):
+            except FETCH_ERRORS:
                 status = "fallback"
             CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
             old = cached(path, key)
@@ -255,10 +307,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         key = self.path.removeprefix("/")
-        if key not in CLIENTS and key != "speed":
+        if key not in CLIENTS and key not in OFFICIAL and key != "speed":
             return self.send_error(404)
         if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
             return self.send_error(403)
+        if key in OFFICIAL:
+            # Redirect only to a known public release. Never use browser-supplied
+            # URLs or the browser_download_url field from the API.
+            self.send_response(302)
+            self.send_header("Location", official_url(key))
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if key == "speed":
             # Explicit same-origin test, never a GitHub request or a background probe.
             self.send_response(200)
@@ -272,7 +334,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(block)
             return
         try:
-            file, (version, digest, size), status = acquire(key, self.command == "GET")
+            resume = self.headers.get("If-Range") if self.headers.get("Range") else None
+            file, (version, digest, size), status = acquire(key, self.command == "GET", resume)
         except OSError:
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")

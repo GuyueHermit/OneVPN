@@ -117,6 +117,12 @@ def client(key, platform, packages, naive):
             formats = f' data-formats="{",".join(types)}"'
         download = (f'<a class="get" download href="{packages[0]}" data-packages="{",".join(packages)}"{formats}'
                     f' aria-label="下载 {name}">{icon("download")}下载客户端</a>')
+    if key == "oc":
+        assert all(package + "-github" in downloads.OFFICIAL for package in packages)
+        download += (f'<div class="alternative"><span>下载慢？</span>'
+                     f'<a class="official" href="{packages[0]}-github" target="_blank" '
+                     f'rel="noopener noreferrer" referrerpolicy="no-referrer" '
+                     f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a></div>')
     tag = '<em>推荐</em>' if key == recommended(platform) else ""
     mark = ('<span class="mark oc" aria-hidden="true"></span>' if key == "oc" else
             f'<svg class="mark {key}" viewBox="0 0 48 48" aria-hidden="true"><use href="#m-{key}"/></svg>')
@@ -213,6 +219,7 @@ def template(naive, shadow, stats, policy, filter_label):
 <details id="help"><summary>{icon("help")}下载与导入帮助{icon("chevron")}</summary>
 <div class="help"><h3>下载与安装</h3>
 <p>首次下载时服务器会获取并校验安装包。Windows 版 OneClash 已含运行库。升级前先从托盘退出旧版，安装后可从开始菜单打开。安卓不清楚型号时可选 OneClash 通用 APK。FlClash 按处理器分包，Clash Mi 和 Karing 的 ARM 通用包不含 x86。华为设备需要支持安装 APK 和 Android VPN。</p>
+<p>如果下载一直很慢，试试「GitHub 备用下载」。它使用上面选择的安装包架构。切换来源需要重新下载，原下载可在浏览器中暂停。</p>
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
@@ -275,7 +282,7 @@ def import_styles(tokens):
         yield asset("import.css", "." + name + "{order:-1;}", "text/css", platform)
     # Match only full private paths and strip the credential and query before
     # delegating to the Unix socket. No URLs or paths from a query parameter.
-    paths = [f"/s/{t}/{key}" for t in tokens for key in (*downloads.CLIENTS, "speed")]
+    paths = [f"/s/{t}/{key}" for t in tokens for key in (*downloads.CLIENTS, *downloads.OFFICIAL, "speed")]
     yield {"match": [{"method": ["GET", "HEAD"], "path": paths}],
            "handle": [{"handler": "rewrite", "uri": "/{http.request.uri.path.file}?"},
                       {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
@@ -424,6 +431,12 @@ function update(panel) {
     } else {
       a.removeAttribute('href');
       a.setAttribute('aria-disabled','true');
+    }
+    const official = chosen.querySelector('.official');
+    if (official) {
+      official.parentElement.hidden = !key;
+      if (key) official.setAttribute('href', key + '-github');
+      else official.removeAttribute('href');
     }
     chosen.querySelector('.controls-slot').append(controls);
   }
@@ -657,6 +670,9 @@ select,option{background:var(--card);color:var(--ink)}select{max-width:100%;min-
 .get,.open,#copy,#speed{justify-content:center;gap:8px;font-weight:650}.get,.open{width:100%;height:49px;border-radius:13px;font-size:16px;
  color:white;background:var(--teal);box-shadow:0 7px 17px #009e931f;transition:filter .15s,transform .15s}
 .get:hover,.open:hover{filter:brightness(1.04);transform:translateY(-1px)}.get:active,.open:active{transform:translateY(1px)}
+.alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:13px;margin-top:10px}
+.official{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:14px;font-weight:600;min-height:36px;color:var(--accent)}
+.official .icon{width:15px;height:15px}.official:hover{text-decoration:underline}
 .guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:14px;line-height:1.7}
 .copy-group{text-align:center}.copy-slot{margin-top:11px}#copy{margin:auto;min-height:35px;color:var(--accent);font-size:14px}
 #copy:hover{text-decoration:underline}#manual{width:100%;color:var(--ink);background:var(--paper);border-radius:8px;padding:8px;font-size:13px}
@@ -680,6 +696,9 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
 @media(min-width:741px){
  .import .open{order:2}.guide{margin:18px 0 2px;min-height:0}.copy-slot{margin:auto 0 10px}
  .copy-group{text-align:left}#copy{margin:0}#manual{margin:3px 0}
+ .enhanced article[data-app=oc] .open{order:0;margin-top:auto}
+ .enhanced article[data-app=oc] .copy-slot{margin:10px 0 0;min-height:36px}
+ .enhanced article[data-app=oc] #copy{margin:auto;min-height:36px}
 }
 @media(min-width:920px){em{display:inline-block}}
 @media(max-width:880px){
