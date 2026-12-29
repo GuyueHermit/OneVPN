@@ -69,6 +69,7 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 已安装、有测试双栈 | `upgrade` | 交互和非交互安装、调参和出口切换 |
 | 已安装的推荐配置 | `deployment`、`recovery`、`doctor`、`identity`、`naive`、`ports` | 事务回滚、证书故障、凭据、诊断、旧身份和新连接 |
 | 已启用 UFW、8 端口跳跃和独立设备 | `network`、`changes`、`removal` | 实际转发、受管规则偏移、跨重启恢复、卸载中断 |
+| 装有完整模式、无托管 UFW 的双栈测试机 | `transports -- full`、`transports -- native` | 隔离回环测试全节点及分享链接，原生 WireGuard 和 OpenVPN 两种地址族实连 |
 | 双栈或 UDP 专用快照 | `egress`、`udp` | 出口和内核调参事务 |
 | 指定旧版或待测版 | `migration`、`downgrade` | 从旧版升级和主动降级分别观察 |
 | 受控门户、有独立设备且空缓存 | `portal`、`portal -- --pressure` | 55 个包、配额、并发和慢读者 |

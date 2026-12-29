@@ -10,6 +10,8 @@
 | HTTPS → OneClash 配置生成 | 每个平台 9 种策略组合 × 主账号或独立设备 × 3 种本地网络 × TUN 或本地代理 | Windows、Android 各 108 组通过 |
 | OneClash 的 TUN 地址族结果 → 两个实际内核 | 只传递 IPv6、AAAA、地址池及引导解析设置，保留测试网络的本地 DNS 和目标 | 2 个平台 × 2 个内核 × 27 组通过 |
 | HTTPS → OneClash 完整解析 → 代理组与真实节点 | Windows 的 .NET 生成器、Android 的 Java 生成器各接两个内核。真实 Caddy、sing-box、五条推荐路径，默认周期故障切换与回切 | 4 条路径通过 |
+| 完整订阅及分享链接 → 两个实际内核 | IP、域名、Naive 两种传输、BDP、Shadowrocket 专用 YAML 与 8 种 URI | 每个内核 6 组通过。完整模式 14 路，专用 YAML 11 路另加 8 种 URI |
+| 原生 WireGuard 和 OpenVPN | 在 Ubuntu 24.04.5 中用真实内核模块、OpenVPN 2.6.19 和已部署的两份原生文件测试 IPv4、IPv6 | 每种隧道各测 3 种出口。仅允许的地址族可达 |
 | 客户端界面、VPN 驱动和操作系统授权 | 未在桌面 UI 或 Android 真机启动 VPN | 未验证 |
 | 苹果端 Clash、Shadowrocket | 三种浏览器核对唤起地址、编码和无脚本入口，渲染并解析专用配置，检查规则及节点子集 | 未安装 iOS 应用，不能据此断言真机导入成功 |
 
@@ -24,6 +26,27 @@
 | 双栈 | 启用 | 关闭 | 启用 |
 
 表内开关同时适用于全局 IPv6 和 DNS AAAA。IPv6 打开时，TUN 指定 IPv6 Fake-IP 池，本地代理模式仅在订阅显式选 dual 时指定。只有环回接口时，Mihomo 对是否合成 AAAA 还会检查可用 IPv6 源地址。地址族实测额外使用隔离的虚拟接口。原生配置和其他订阅格式的适用范围见[进阶说明](../advanced.md#客户端-ipv6)。
+
+## 重现完整订阅和原生客户端测试
+
+采用[专用客机](../../TESTING.md#候选发布前)。[测试入口](../../tests/transports_vm.py)检查 QEMU 标识、客机名和测试证书。服务器使用测试域名 `onevpn.test`。以下命令仅用于本地实验，三种出口切换会改动这台测试机上的服务。
+
+- `full` 使用[内核和离线规则](../../TESTING.md#浏览器与实际内核)。在只有回环、没有默认路由的 Linux 空间，sing-box 会暂停 WireGuard 的 UDP 监听。最初 4 组完整配置在该节点超时。仅添加本地地址、虚拟网卡都未恢复，给回环或虚拟网卡添加默认路由后分别通过。脚本只在新建的回环网络空间添加指向回环的默认路由，无外网出口。已安装实例上两种内核也分别实连了主账号和 1 台独立设备的全部可用节点。
+- `native` 在无托管 UFW 的完整模式客机运行，预先准备虚拟测试地址 `192.0.2.18`、`2001:db8:ab::1` 和两族测试路由。安装 Ubuntu 的 `wireguard-tools`、`openvpn`，需支持 veth、WireGuard 和 TUN。本次为内核 6.8.0-155-generic、wireguard-tools 1.0.20210914、OpenVPN 2.6.19。双栈出口下两种地址均成功，单栈时被禁用地址的请求无法到达服务，前后对照请求均成功。
+
+```bash
+set -euo pipefail
+python3 -B tests/verify.py vm --disposable-qemu --case transports -- full
+# 从双栈出口测试快照开始
+trap 'onevpn egress dual' EXIT
+for family in dual ipv4 ipv6
+do
+    onevpn egress "$family"
+    python3 -B tests/verify.py vm --disposable-qemu --case transports -- native
+done
+```
+
+原生测试逐字核对服务器实际写入的配置和本版生成器输出，把节点名换成实验链路 IP。通过 `wg-quick strip` 和 `wg setconf` 加载 WireGuard，使用 OpenVPN 的 `--route-noexec` 并关闭 DCO。使用独立网络空间，仅为两处回显目标指向相应隧道。启动前和关闭后均检查没有直达路由。没有接管系统 DNS 或验证第三方 GUI 的路由接管行为。
 
 ## 重现 Windows 和 Android 配置联调
 

@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PY = (sys.executable, "-B")
 BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
-            "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak")
+            "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
+            "transports")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 
@@ -62,7 +63,11 @@ def cases(args):
         if not args.case:
             raise ValueError("不同虚拟机用例需要分别准备，请用 --case 指定")
         timeout = None if args.case == "soak" else 3600
-        yield args.case, (*PY, f"tests/{args.case}_vm.py", *operation), timeout, ("yaml",)
+        needs = ("yaml",)
+        if args.case == "transports":
+            needs += (("ip", "wg", "wg-quick", "openvpn") if "native" in operation
+                      else ("SB", "CADDY", "MIHOMO", "CONCORD", "RULES", "openssl", "ip", "unshare"))
+        yield args.case, (*PY, f"tests/{args.case}_vm.py", *operation), timeout, needs
     elif args.group == "upstream":
         yield "upstream", (*PY, "tests/upstream.py", *args.operation), 7200, ()
 
