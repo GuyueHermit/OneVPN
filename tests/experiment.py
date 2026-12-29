@@ -246,7 +246,9 @@ def run_locked(args, env):
         print(item["id"], data["outcome"], data.get("reason", ""), data["wall_s"], flush=True)
         taken += 1
         failures += int(data["outcome"] != "ok")
-        if data["outcome"] == "blocked" or args.limit and taken >= args.limit:
+        if data["outcome"] == "blocked":
+            return 2
+        if args.limit and taken >= args.limit:
             break
     if not taken:
         print("No pending matches. Verify case ID, selection and existing results.")
@@ -340,7 +342,7 @@ def main():
             cli.error("run writes plain append-only JSONL")
         return run(args)
     if args.operation == "manifest":
-        with args.output.open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", filename="", mtime=0) as out:
+        with args.output.open("xb") as file, gzip.GzipFile(fileobj=file, mode="wb", filename="", mtime=0) as out:
             info = dict(event="design", version=onevpn.VERSION, groups=settings(), seed=args.seed,
                         design=DESIGN, limits=LIMITS, suite=args.suite)
             out.write((json.dumps(info) + "\n").encode())
@@ -350,7 +352,7 @@ def main():
         return 0
     if not args.input:
         cli.error("report requires existing --input files")
-    with args.output.open("w", encoding="utf-8", newline="") as out:
+    with args.output.open("x", encoding="utf-8", newline="") as out:
         writer = None
         for row in aggregate(itertools.chain.from_iterable(records(p) for p in args.input)):
             if writer is None:

@@ -1,16 +1,33 @@
 """O05. Offline checks on design, immutable observations and censored recovery."""
 import collections
+import contextlib
 import gzip
+import io
 import itertools
 import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import experiment as ex
 
 
 class Design(unittest.TestCase):
+    def test_manifest_and_report_never_truncate_previous_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data, output = Path(folder, "observations"), Path(folder, "existing")
+            ex.append(data, self.result(0, "ok", 150, 1))
+            for action in ("manifest", "report"):
+                output.write_bytes(b"previous run")
+                with self.subTest(action=action), patch.object(sys, "argv", [
+                        "experiment", action, "--output", str(output), "--suite", "pilot", "--input", str(data)
+                ]), self.assertRaises(FileExistsError):
+                    ex.main()
+                self.assertEqual(output.read_bytes(), b"previous run")
+
     def test_production_order_and_unchanged_periods(self):
         groups = ex.settings()
         fallback, speed = groups["fallback"], groups["url-test"]
@@ -20,6 +37,20 @@ class Design(unittest.TestCase):
         self.assertEqual((fallback["interval"], speed["interval"], speed["tolerance"]), (30, 60, 15))
         for g in groups.values():
             self.assertEqual((g["timeout"], g["expected-status"], g["lazy"]), (4000, 204, True))
+
+    def test_blocked_attempt_stops_and_is_resumable(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            opts = SimpleNamespace(suite="formal", output=Path(folder, "raw"), seed=270,
+                                   input=[], retry_failures=False, id=None, limit=1, shard=0, shards=1,
+                                   engine=None, policy=None, network=None, interval=None, fault=None)
+            opts.output.touch()
+            for expected, outcome in ((2, "blocked"), (1, "timeout"), (0, "ok")):
+                with patch.object(ex, "trial", return_value=dict(outcome=outcome, wall_s=1)):
+                    self.assertEqual(ex.run_locked(opts, dict(config="example", version=ex.onevpn.VERSION)), expected)
+            rows = [r for r in ex.records(opts.output) if r["event"] == "result"]
+            self.assertEqual([r["outcome"] for r in rows], ["blocked", "timeout", "ok"])
+            self.assertEqual(rows[0]["id"], rows[1]["id"])
+            self.assertNotEqual(rows[1]["id"], rows[2]["id"])
 
     def test_plans(self):
         self.assertEqual(ex.TOTAL, 172800)

@@ -2,7 +2,9 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
+import sys
 import tempfile
 import types
 import unittest
@@ -94,6 +96,23 @@ class Packaging(unittest.TestCase):
             self.assertEqual((len(rows), read.call_count), (55, 7))
             self.assertTrue(all(row["body"] == "not_run" and row["status"] == "passed" for row in rows))
             get.assert_not_called()
+
+    def test_missing_fixture_and_ineligible_host_are_reported_without_child_output(self):
+        for args, calls in ((["upstream"], 1), (["vm", "--case", "deployment"], 0), (["long"], 0)):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}), \
+                    patch.object(verify.os, "chdir"), \
+                    patch.object(sys, "argv", ["verify", *args, "--json", str(Path(tmp, "gate.json"))]), \
+                    patch.object(verify, "missing", return_value=False), \
+                    patch.object(verify.subprocess, "run", return_value=types.SimpleNamespace(
+                        returncode=2, stdout=b"private marker")) as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(verify.main(), 2)
+                self.assertEqual(run.call_count, calls)
+                data = Path(tmp, "gate.json").read_text()
+                self.assertNotIn("private marker", data + stdout.getvalue() + stderr.getvalue())
+                self.assertEqual(json.loads(data)["summary"]["blocked"], 1)
 
     def test_upstream_damaged_local_package_and_missing_metadata(self):
         key = "android-oneclash-arm64"

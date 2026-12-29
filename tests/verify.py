@@ -47,19 +47,22 @@ def cases(args):
                     requires += ("RULES",)
                 yield f"{name}.{client}", (*PY, f"tests/{name}.py", *flags, *extra), 420, requires
         yield "dns_failover", (*PY, "tests/dns_failover.py"), 300, ("yaml", "openssl", "SB", "MIHOMO", "loopback")
-    elif args.group == "vm":
-        if not (args.disposable_qemu and sys.platform == "linux" and os.geteuid() == 0
+    elif args.group in ("vm", "long"):
+        authorized = args.disposable_qemu or "--disposable-qemu" in args.operation
+        if not (authorized and sys.platform == "linux" and not os.environ.get("GITHUB_ACTIONS")
+                and os.geteuid() == 0
                 and "QEMU" in Path("/sys/class/dmi/id/sys_vendor").read_text()
-                and os.uname().nodename == "onevpn-lab" and Path("/root/lab.crt").is_file()
-                and not os.environ.get("GITHUB_ACTIONS")):
+                and os.uname().nodename == "onevpn-lab" and Path("/root/lab.crt").is_file()):
             raise ValueError("专用 QEMU 客机及 --disposable-qemu 是必要条件")
+        operation = ("--disposable-qemu", *(flag for flag in args.operation if flag != "--disposable-qemu"))
+        if args.group == "long":
+            yield "experiment", (*PY, "tests/experiment.py", "run", *operation), None, (
+                "MIHOMO", "CONCORD", "SB", "CADDY", "yaml", "openssl", "tc", "ip", "unshare")
+            return
         if not args.case:
             raise ValueError("不同虚拟机用例需要分别准备，请用 --case 指定")
         timeout = None if args.case == "soak" else 3600
-        yield args.case, (*PY, f"tests/{args.case}_vm.py", "--disposable-qemu", *args.operation), timeout, ("yaml",)
-    elif args.group == "long":
-        yield "experiment", (*PY, "tests/experiment.py", "run", *args.operation), None, (
-            "MIHOMO", "CONCORD", "SB", "CADDY", "yaml", "openssl", "tc", "ip", "unshare")
+        yield args.case, (*PY, f"tests/{args.case}_vm.py", *operation), timeout, ("yaml",)
     elif args.group == "upstream":
         yield "upstream", (*PY, "tests/upstream.py", *args.operation), 7200, ()
 
@@ -120,6 +123,7 @@ def main():
     args.operation = rest[1:]
     os.chdir(ROOT)
     os.environ.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    os.environ.pop("PYTHONOPTIMIZE", None)  # Integration scripts rely on assertions.
     if args.group == "bundle":
         distribution()
         return 0
@@ -127,8 +131,10 @@ def main():
     try:
         plan = list(cases(args))
     except (ValueError, OSError) as exc:
-        print("blocked", type(exc).__name__, "check prerequisites in TESTING.md", file=sys.stderr)
-        return 2
+        plan = []
+        report["cases"].append(dict(id=args.case or args.group, status="blocked",
+                                   reason=type(exc).__name__ + " - check prerequisites in TESTING.md"))
+        print(json.dumps(report["cases"][0]), flush=True)
     for name, cmd, seconds, deps in plan:
         start = time.monotonic()
         item = {"id": name, "status": "not_run"}
@@ -142,6 +148,8 @@ def main():
             else:
                 proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds)
                 item.update(status="passed" if not proc.returncode else "failed", code=proc.returncode)
+                if args.group in ("long", "upstream") and proc.returncode == 2:
+                    item.update(status="blocked", reason="check prerequisites, arguments and selection")
                 if name == "offline":
                     output = proc.stdout.decode("utf-8", "replace")
                     count = re.search(r"^Ran (\d+) tests?", output, re.M)
