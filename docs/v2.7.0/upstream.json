@@ -1,0 +1,540 @@
+{
+  "summary": {
+    "routes": 55,
+    "sources": 5,
+    "total_bytes": 4806934369,
+    "verified_bodies": 8,
+    "passed": 60,
+    "failed": 0,
+    "blocked": 0
+  },
+  "packages": [
+    {
+      "route": "android",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 49893320,
+      "sha256": "691d481b8d6737070501470db54590cee123d3730170466b35f1615f61a8d5ce"
+    },
+    {
+      "route": "android-fl-amd64",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 51887588,
+      "sha256": "a23b66c6728c21e57736a3078ced6ac3116ade52fdd92ee62e906143f2c669d8"
+    },
+    {
+      "route": "android-fl-armv7",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 47507360,
+      "sha256": "300d5e708d938d876e77ee4074c222428b4522550ed0cb7979a632b976d8c5ec"
+    },
+    {
+      "route": "android-karing-arm",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 107495918,
+      "sha256": "b12c6457e9782cccf669a224f3dc29960764e814420834a5446121736a9225a2"
+    },
+    {
+      "route": "android-karing-arm64",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 61143506,
+      "sha256": "dd066205edaf15153b5035b13f70f63a724433a49cdc39d4ce243e87e47a641a"
+    },
+    {
+      "route": "android-karing-armv7",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 61762956,
+      "sha256": "dba1c81e02ec6bf6f0a6075da5ed1c47793ce1cf90c1c62f713106c23f7952bc"
+    },
+    {
+      "route": "android-meta-amd64",
+      "repo": "MetaCubeX/ClashMetaForAndroid",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.11.39",
+      "bytes": 52161460,
+      "sha256": "ca9e0dbd2f6534ebc856e252b7b9ae18f33728d6fa0fcc14c39635401ef0d0e7"
+    },
+    {
+      "route": "android-meta-arm64",
+      "repo": "MetaCubeX/ClashMetaForAndroid",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.11.39",
+      "bytes": 50107935,
+      "sha256": "1c35ee84dde491883e0a9df8200bb76a29481156333c3328ebe3c7b26033736b"
+    },
+    {
+      "route": "android-meta-armv7",
+      "repo": "MetaCubeX/ClashMetaForAndroid",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.11.39",
+      "bytes": 50113159,
+      "sha256": "77b8802286a6a7e20bd069a556075ae2056826f7e1a46e36609409d922e2c683"
+    },
+    {
+      "route": "android-meta-universal",
+      "repo": "MetaCubeX/ClashMetaForAndroid",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.11.39",
+      "bytes": 131599159,
+      "sha256": "a67c69c290692f3b9fb6e97671e8b61d0b7e31c8acdaccfcc038f3f077149149"
+    },
+    {
+      "route": "android-mi-arm",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 89600079,
+      "sha256": "63e03997c9a3d58128e13e71c2c04e44c09b08a74f25dc4883156b84168b9c15"
+    },
+    {
+      "route": "android-mi-arm64",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 52814005,
+      "sha256": "c6bb58a122c8c19e832da34beb56eea98faea68d5d0687a0bf5a46796923ea2d"
+    },
+    {
+      "route": "android-mi-armv7",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 53315137,
+      "sha256": "35b03b53777fa4f6526da793406760716c820ee43a7f6e6d377309a5920c150f"
+    },
+    {
+      "route": "android-oneclash-amd64",
+      "repo": "GuyueHermit/OneClash",
+      "status": "passed",
+      "body": "local",
+      "version": "1.3.6",
+      "bytes": 42382450,
+      "sha256": "52da0df57e833b09e48d340e2d8545b298fc58d5deb42a0d9eebb749b16fb90b"
+    },
+    {
+      "route": "android-oneclash-arm64",
+      "repo": "GuyueHermit/OneClash",
+      "status": "passed",
+      "body": "local",
+      "version": "1.3.6",
+      "bytes": 40211576,
+      "sha256": "4b130e2d3950817dfa047eca2e4290a523181d64371bdc74086f35c2d2e088cd"
+    },
+    {
+      "route": "android-oneclash-armv7",
+      "repo": "GuyueHermit/OneClash",
+      "status": "passed",
+      "body": "local",
+      "version": "1.3.6",
+      "bytes": 41596028,
+      "sha256": "2c5f85d61d7f505cbd84f5e177c7caeba22e8895d43169f6b1e7bba5b3a51cec"
+    },
+    {
+      "route": "android-oneclash-universal",
+      "repo": "GuyueHermit/OneClash",
+      "status": "passed",
+      "body": "local",
+      "version": "1.3.6",
+      "bytes": 90232214,
+      "sha256": "48ae5f6a0b777e758939b171c006a8ad7c83ba5c9d306333d50230a176fab819"
+    },
+    {
+      "route": "linux-amd64-appimage",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 58590400,
+      "sha256": "d1aebb78ad5048439cd6a7db1cbe7db3bd1c472f37d2e792b8d43692db25711b"
+    },
+    {
+      "route": "linux-amd64-deb",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "local",
+      "version": "0.9.7",
+      "bytes": 35560296,
+      "sha256": "e4a6f40e77fd4d8653c98675012f2290602e8af73bde0f6e3750c62de740a999"
+    },
+    {
+      "route": "linux-amd64-rpm",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 49879079,
+      "sha256": "3c011d84d799c746cb03e75124a49f8730f2cb59eb2a854c5151c0e3b775fb2a"
+    },
+    {
+      "route": "linux-arm64-appimage",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 56508800,
+      "sha256": "408350b6f6961eca08686e94c16c9f68a7ae1b222e1a950385cf90d7eddd0d8c"
+    },
+    {
+      "route": "linux-arm64-deb",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "local",
+      "version": "0.9.7",
+      "bytes": 32501900,
+      "sha256": "36b2aae18cb75281251a520d6c528b2d6159a7044d1bb6153c8e5ba7a6130673"
+    },
+    {
+      "route": "linux-arm64-rpm",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 48006752,
+      "sha256": "0da878f2ed76b1e19cf2dd356b7310c9dc03bc25f1a7abdf5207950707e3f05e"
+    },
+    {
+      "route": "linux-karing-amd64-appimage",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 116918776,
+      "sha256": "cf00d5992a679d86b42f83948be6de9250fefda05dc9e06bce49160d5a810b10"
+    },
+    {
+      "route": "linux-karing-amd64-deb",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 88489134,
+      "sha256": "4400da91ccd2f0b4d6e59a57fa717c60117780207344b40c711704e7c81cc21f"
+    },
+    {
+      "route": "linux-karing-amd64-rpm",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 112502516,
+      "sha256": "664bfd068b5f141a549880fb448d7e6e81f6b1f7d1f2bf597c1fa47ebd60d984"
+    },
+    {
+      "route": "linux-mi-amd64-appimage",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 62036472,
+      "sha256": "b9149e9bac44843c41b16ecd16015a0a14226dffbb4aab277b1c3f560f8f688f"
+    },
+    {
+      "route": "linux-mi-amd64-deb",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 45842060,
+      "sha256": "8e70e4e54da6920e3500af02cbe528bec951ba0b202986dacfc524605558ccc3"
+    },
+    {
+      "route": "linux-mi-amd64-rpm",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 56153252,
+      "sha256": "5afb2dd343b690184186e671cd288b371fa067b1582f4c48263a2334e91f7b41"
+    },
+    {
+      "route": "linux-party-amd64-deb",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 204393024,
+      "sha256": "fa193b553f90bc1d547db0c5cd4c8cd44f47f234e63c37b20ad769788b18901d"
+    },
+    {
+      "route": "linux-party-amd64-rpm",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 171304177,
+      "sha256": "b4ee88b8018ec6c912f90c9e2c416baec66c0dff3d79ee2fdfb958ffee4ce0b2"
+    },
+    {
+      "route": "linux-party-arm64-deb",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 188934532,
+      "sha256": "6414c3cde0c422ac09be8671eb62b72ff078cd715a54f151b894940cda7cdaff"
+    },
+    {
+      "route": "linux-party-arm64-rpm",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 153191569,
+      "sha256": "e3d82e36f25295a944686002bab185161ab913be2fa7c05e67de0c7b782b083a"
+    },
+    {
+      "route": "linux-verge-amd64-deb",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 105622680,
+      "sha256": "0b2f77abbb1fd0c4bbf9069b5caa537e43fc78511175da7fbfc6de6de3d46e6d"
+    },
+    {
+      "route": "linux-verge-amd64-rpm",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 105629955,
+      "sha256": "b288a51174198785c8b97f5589094a3a9dd53a75a473f56a4209c0954f856c0a"
+    },
+    {
+      "route": "linux-verge-arm64-deb",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 101884244,
+      "sha256": "10036704c2c4d2c59534098648757abda34abd10d1f59a9f710371f23e874262"
+    },
+    {
+      "route": "linux-verge-arm64-rpm",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 101896044,
+      "sha256": "8e04ed23ec0e6dd1b9abbca2d911f111eb0991781a388b9e008f2c0cc64080d8"
+    },
+    {
+      "route": "macos-fl-amd64",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 49920166,
+      "sha256": "b7cf75e422c5605ada6684858513569447968ee8c4623a4b5a0867fd2582712b"
+    },
+    {
+      "route": "macos-fl-arm64",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 46557472,
+      "sha256": "d7af796411493b5dbdd0771d48d7eb83bb2677da3470134a8255a466c889a498"
+    },
+    {
+      "route": "macos-karing",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 120935875,
+      "sha256": "eae5b13a9695645dc906f0392eaa4b20c7d6370686e3ac746f63557127bdc97b"
+    },
+    {
+      "route": "macos-mi",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 95023245,
+      "sha256": "07a1f227ab8fb585bb74e5e894108edb49842571e141e7d1fa3904df9eea0549"
+    },
+    {
+      "route": "macos-party-amd64",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 261152321,
+      "sha256": "a6a92500c455d9f9876b94a6f70fa84fd9f2758a59c136270021042ce6683bca"
+    },
+    {
+      "route": "macos-party-arm64",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 242487032,
+      "sha256": "ebfdda1ce16f1784c23c35c44f014a09142bb4a64f584bcb1981cf4cd8290840"
+    },
+    {
+      "route": "macos-verge-amd64",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 87024181,
+      "sha256": "bae56dc12ee370f5ed1871fe84dc9fba0a77b13edf75aaf367f0b9811baf57b5"
+    },
+    {
+      "route": "macos-verge-arm64",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 81234346,
+      "sha256": "e0360833025103b036bd9b2f3480290f977046139e97f82926602da943c13bd4"
+    },
+    {
+      "route": "windows",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 60556305,
+      "sha256": "11c0acb973993910d49c85a6f8d3039372f4c88ddb64417005afc056656e93c0"
+    },
+    {
+      "route": "windows-arm64",
+      "repo": "clash-verge-rev/clash-verge-rev",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.6.0",
+      "bytes": 54212268,
+      "sha256": "301fee370702ac003f002c19caa70737e8708adc99886353adbd10fbaf35dce3"
+    },
+    {
+      "route": "windows-fl-amd64",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 38246079,
+      "sha256": "b7049d04a152ab7b0d8649eacf803b3ea4f8257c7417828e0506f33322c4efa0"
+    },
+    {
+      "route": "windows-fl-arm64",
+      "repo": "concord-net/FlClash",
+      "status": "passed",
+      "body": "not_run",
+      "version": "0.9.7",
+      "bytes": 35783700,
+      "sha256": "4036df01d265d3446d492485455fac284cc8ba80aad5e5ae8a033de981406b6d"
+    },
+    {
+      "route": "windows-karing",
+      "repo": "KaringX/karing",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.2.29.3212",
+      "bytes": 52602104,
+      "sha256": "86aacd1d6eca97dd7d27d58d5fd6b458e2591245f71a44301857b2fbc2f61dbc"
+    },
+    {
+      "route": "windows-mi",
+      "repo": "KaringX/clashmi",
+      "status": "passed",
+      "body": "not_run",
+      "version": "1.0.35.3002",
+      "bytes": 46371602,
+      "sha256": "177b117cd2d2e30488db03cd4a65e754d898339134994c62c5411130429e4dbb"
+    },
+    {
+      "route": "windows-oneclash-amd64",
+      "repo": "GuyueHermit/OneClash",
+      "status": "passed",
+      "body": "local",
+      "version": "1.3.6",
+      "bytes": 85348364,
+      "sha256": "e05c18e7bc483d91c9d854a4d758fc4fc8d5f4145e3cc91f2ee8c0ab6663bdb8"
+    },
+    {
+      "route": "windows-oneclash-arm64",
+      "repo": "GuyueHermit/OneClash",
+      "status": "passed",
+      "body": "local",
+      "version": "1.3.6",
+      "bytes": 75957575,
+      "sha256": "d5a699fcd4be1e95a9762d17beeba1b018ff11d25ae4b0e23cd9d3b64c44a694"
+    },
+    {
+      "route": "windows-party-amd64",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 208676899,
+      "sha256": "6ae9dada62538ab3f0e2f71c937bc957def48f3c60d72867f500b4599bd804f1"
+    },
+    {
+      "route": "windows-party-arm64",
+      "repo": "mihomo-party-org/clash-party",
+      "status": "passed",
+      "body": "not_run",
+      "version": "2.0.6",
+      "bytes": 195175323,
+      "sha256": "f4ee9728198a57c4103f827331cfb24ec54b8494f29a2d13a01194c34cbaebc3"
+    }
+  ],
+  "rules": [
+    {
+      "rule": "category-ads.mrs",
+      "status": "passed",
+      "bytes": 7857,
+      "sha256": "dfa16560107a3e1bbbdf828a147448e1473a8f1bf28aa82db1e51454497c7b06"
+    },
+    {
+      "rule": "category-ads.yaml",
+      "status": "passed",
+      "bytes": 21945,
+      "sha256": "1a9c8a1135c6a368fe74f7f9b6bd837e7a84fab75603e65626a69d5e8b8a0747"
+    },
+    {
+      "rule": "geo-geosite-cn.yaml",
+      "status": "passed",
+      "bytes": 2238653,
+      "sha256": "24e815ef07552d16b221761b24393271a674547c2588a2ba409dd4da361d5c7a"
+    },
+    {
+      "rule": "geoip.mrs",
+      "status": "passed",
+      "bytes": 24702,
+      "sha256": "4eb1cd9f0d95c3fafd0dedf9f4b8b8307b4c4a965d332ad72217f4ad2778c247"
+    },
+    {
+      "rule": "geosite.mrs",
+      "status": "passed",
+      "bytes": 521012,
+      "sha256": "aac2c8fa47c478e1b0f269391a6da9e3a33af590030c93884b206d3d0d356006"
+    }
+  ]
+}
