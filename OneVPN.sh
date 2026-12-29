@@ -5854,6 +5854,12 @@ def clean(root):
 def start_cache():
     with lease(ROOT, exclusive=True):
         USAGE.update(index(ROOT).get("usage", {}))
+        try:
+            budget = limit()
+        except (OSError, ValueError):
+            # Preserve existing files when the administrator's policy is unknown.
+            # New writes still require a valid quota in reserve().
+            return
         # A dated backup of the index also has an eight-character suffix.
         # Reclaim only our staging namespace with a complete, recognized header.
         for path in ROOT.glob(STAGING + "*"):
@@ -5867,6 +5873,9 @@ def start_cache():
         for row in inventory(ROOT)["files"]:
             if row["path"].suffix == ".part":
                 discard(row)
+        # Pre-quota installations and a crash between committing a lower
+        # limit and eviction must converge even if all future requests hit.
+        trim(ROOT, budget)
         save_index()
 
 

@@ -4,6 +4,7 @@ from contextlib import ExitStack, closing
 import hashlib
 import http.client
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -110,7 +111,18 @@ def check(cfg, tokens, ctl):
     full = snapshot(8)
     print("PASS concurrent architectures, single-flight and exact", full["used"], "byte budget", flush=True)
     ctl("stop", svc.DOWNLOAD_SERVICE)
+    # A pre-quota cache may already be too large. Trigger a warm hit only.
+    legacy = d.directory() / (KEYS[9] + ".pkg")
+    body = b"MZlegacy"
+    info = ("2.0.0", hashlib.sha256(body).hexdigest(), len(body))
+    with legacy.open("xb") as f:
+        f.write(json.dumps(info).encode().ljust(d.HEADER) + body)
+    legacy.chmod(0o644)
+    os.utime(legacy, (1, 1))
+    assert d.inventory(d.directory(), external=True)["used"] > d.limit()
     get(0)
+    assert not legacy.exists() and snapshot(8)["used"] == d.limit()
+    print("PASS over-budget legacy cache trimmed on first warm request", flush=True)
     names = lambda: {f["key"] for f in snapshot(8)["files"]}
     expected = set(KEYS[:8]) - {min(KEYS[1:8], key=lambda k: full["usage"][k]["used"])}
     get(8, SIZE)

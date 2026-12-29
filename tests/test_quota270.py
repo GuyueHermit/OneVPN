@@ -57,6 +57,42 @@ class Quota(unittest.TestCase):
         self.assertEqual(d.USAGE["windows"]["hits"], 1)
         self.assertEqual(self.get(1)[2], self.data)
 
+    def test_start_without_new_download_trims_legacy_excess_or_interrupted_reduction(self):
+        for i in (0, 1, 2):
+            with patch.object(d, "BUDGET", 4*self.charge):
+                self.get(i)
+            os.utime(self.package(i), (i+1, i+1))
+        self.fetch.reset_mock()
+        d.USAGE.clear()
+        unrelated = self.package(3)
+        unrelated.write_bytes(b"administrator file")
+        d.start_cache()
+        self.assertFalse(self.package(0).exists())
+        self.assertEqual(d.inventory(self.root)["used"], 2*self.charge)
+        self.assertTrue(self.package(1).exists() and self.package(2).exists())
+        with patch.object(d, "PERSIST", True):
+            d.note(self.keys[1], True, False, False)
+            d.USAGE.clear()
+            # An interrupted quota reduction has committed the smaller limit
+            # but not yet evicted the idle object.
+            with patch.object(d, "BUDGET", self.charge):
+                d.start_cache()
+                d.start_cache()
+        self.assertFalse(self.package(2).exists())
+        self.assertTrue(self.package(1).exists())
+        self.assertEqual(unrelated.read_bytes(), b"administrator file")
+        self.fetch.assert_not_called()
+
+    def test_unknown_quota_preserves_cached_objects_and_stops_fresh_writes(self):
+        self.get(0)
+        self.quota.write_bytes(b"administrator settings")
+        d.start_cache()
+        self.assertEqual(self.get(0)[2], self.data)
+        with self.assertRaises(OSError):
+            self.get(1)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertFalse(self.package(1).exists())
+
     def test_smaller_than_one_and_low_disk_do_not_fetch(self):
         with patch.object(d, "BUDGET", self.charge - 1), self.assertRaises(OSError):
             self.get(0)
