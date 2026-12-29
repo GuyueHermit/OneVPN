@@ -7,6 +7,8 @@ import unittest
 import xml.etree.ElementTree as xml
 
 import lab_charts
+import selection_followup
+import tolerance
 import soak_report as lab
 
 
@@ -78,3 +80,27 @@ class Series(unittest.TestCase):
         root = xml.parse(out).getroot()
         self.assertIn("—", list(root.itertext()))
         self.assertNotIn("script", {el.tag.split("}")[-1] for el in root.iter()})
+
+    def test_extended_windows_use_only_completed_post_repair_responses(self):
+        row = dict(engine="MIHOMO", fault="disconnect", id="control", attempt=1, phase=.2, outcome="ok",
+                   reason="", restored_ms=68000, cutoff_ms=254000, interval_s=30,
+                   requests=[[67000, 69000, "naive-https"], [97000, 97500, "naive-quic"],
+                             [102000, 104000, None], [132000, 135000, "naive-https"],
+                             [187000, 188000, "hy2"], [250000, 250100, "naive-https"]])
+        result = selection_followup.endpoints(row)
+        self.assertEqual(result["failure_2"], 1)
+        self.assertFalse(result["preferred_seen_2"])
+        self.assertTrue(result["preferred_seen_4"])
+        self.assertEqual([result[f"last_route_{k}"] for k in (2, 4, 6)], ["naive-quic", "hy2", "naive-https"])
+        with self.assertRaises(ValueError):
+            selection_followup.endpoints(dict(row, cutoff_ms=160000))
+
+    def test_tolerance_records_route_separately_from_controller_selection(self):
+        rows = [dict(phase=i, delays=[150, 142, 300, 400, 500], selected="B", route="A")
+                for i, _ in enumerate(tolerance.PHASES) for n in range(5)]
+        summary = tolerance.summarize(rows)
+        self.assertEqual(summary[2]["min_a_minus_b_ms"], 8)
+        self.assertEqual(summary[2]["routes"], "AAAAA")
+        self.assertEqual(summary[2]["selected"], "BBBBB")
+        with self.assertRaises(ValueError):
+            tolerance.summarize(rows[:-1])
