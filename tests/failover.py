@@ -39,7 +39,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def main(root, stack):
+def main(root, stack, render=None):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     log = stack.enter_context((root / "engines.log").open("wb"))
 
@@ -64,6 +64,7 @@ def main(root, stack):
     cred = p.credentials(IP, smoke.SB, smoke.OPENSSL, nodes=p.protocols(cfg))
     files = p.render(cfg, cred, cert, key)
     web = json.loads(files["web.json"])
+    smoke.local_assets(web, root / "assets")
     web["apps"]["http"]["servers"]["subscription"]["listen"] = [f"{IP}:{ports['web']}"]
     (root / "web.json").write_text(json.dumps(web), encoding="utf-8")
     caddy = start(smoke.C, "run", "--config", "web.json")
@@ -100,7 +101,8 @@ def main(root, stack):
         up(name)
     smoke.wait_ready(ports["reality"], list(processes.values()))
     concord = "--concord" in sys.argv
-    doc = yaml.safe_load(files["clash.yaml"])
+    doc = (render(root, ports["web"], cred["token"], files["clash.yaml"])
+           if render else yaml.safe_load(files["clash.yaml"]))
     ca = (root / "root.pem").read_text()
     pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
     for node in doc["proxies"]:

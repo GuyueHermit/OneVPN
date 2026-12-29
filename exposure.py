@@ -161,7 +161,36 @@ def current_network(folder, target):
     return data
 
 
-def drift(data):
+def inspect_ufw():
+    """UFW's normal status command truncates /run/ufw.lock even for a query.
+
+    Read configured comments with its dry-run formatter, and independently check
+    that its IPv4 (and, if enabled, IPv6) user chains are actually loaded.
+    """
+    defaults = Path("/etc/default/ufw").read_text(encoding="utf-8")
+    family = re.search(r'''(?im)^\s*IPV6\s*=\s*["']?(yes|no)["']?\s*(?:#.*)?$''', defaults)
+    if not family:
+        raise RuntimeError("无法确认 UFW 地址族。")
+    checks = [("iptables-save", "ufw-user-")]
+    if family[1].lower() == "yes":
+        checks.append(("ip6tables-save", "ufw6-user-"))
+    records = run("ufw", "--dry-run", "show", "added").splitlines()
+    allowed = []
+    for binary, prefix in checks:
+        lines = run(binary).splitlines()
+        if not all(any(s.startswith(":" + prefix + suffix + " ") for s in lines)
+                   for suffix in ("input", "output", "forward")):
+            raise RuntimeError("UFW 未加载。")
+        ports = set()
+        for line in lines:
+            match = re.fullmatch(r"-A " + prefix + r"input -p (tcp|udp) -m \1 --dport (\d+) -j ACCEPT", line)
+            if match:
+                ports.add(f"{match[2]}/{match[1]}")
+        allowed.append(ports)
+    return records, set.intersection(*allowed)
+
+
+def drift(data, *, readonly=False):
     """Observation only. Absence, conflict and lack of access have distinct meanings."""
     issues = {}
     if data.get("hop"):
@@ -174,12 +203,17 @@ def drift(data):
             issues["hop"] = "unknown"
     if data.get("ufw"):
         try:
-            lines = ufw_state()
+            if readonly:
+                lines, loaded = inspect_ufw()
+            else:
+                lines, loaded = ufw_state(), None
         except (OSError, subprocess.SubprocessError, RuntimeError):
             issues["ufw"] = "unknown"
         else:
             for key, tag in data["ufw"].items():
-                if not owned(lines, key, tag):
+                if loaded is not None and key not in loaded:
+                    issues["ufw:" + key] = "missing"
+                elif not owned(lines, key, tag):
                     issues["ufw:" + key] = "conflict" if matches(lines, key) else "missing"
     return issues
 
@@ -286,13 +320,12 @@ def transition(old, new, *, restoring=False):
     allow_diff(old.get("ufw", {}), new.get("ufw", {}), restoring=restoring)
 
 
-def verify():
+def verify(*, inspect_live=False):
     data = load(LIVE)
     if data.get("hop") and not (nft_present() and nft_owned(data["hop"])):
         raise RuntimeError("HY2 跳跃规则缺失或已修改，请运行安装器核对。")
     if data.get("ufw"):
-        lines = ufw_state()
-        if any(not owned(lines, k, v) for k, v in data["ufw"].items()):
+        if any(k.startswith("ufw") for k in drift({"ufw": data["ufw"]}, readonly=inspect_live)):
             raise RuntimeError("UFW 受管规则不匹配，请核对 ufw show added。")
 
 

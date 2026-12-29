@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from smoke import IP, M, SB, pick, wait_ready, p
 
@@ -112,8 +113,9 @@ def query6(port, host):
     return ipaddress.IPv6Address(answer[-16:]) if answer[6:8] == b"\0\1" else None
 
 
-def trial(root, stack, concord, egress, local, client):
+def trial(root, stack, concord, egress, local, client, policies=None):
     used = set()
+    requested = client
     target = pick(used)
     # The network fixture only offers the addresses on this link. The harness
     # itself uses a private IPv4 control connection regardless of the test case.
@@ -139,6 +141,17 @@ def trial(root, stack, concord, egress, local, client):
     config["route"]["rules"].append({"action": "reject"})
     (root / "server.json").write_text(json.dumps(config))
     doc = p.profile(list(proxies.values()), egress, "off", policy=cfg)
+    if policies is not None:
+        # Import only validated, non-identifying resolver flags from the renderer.
+        values = policies[f"{egress}/{client}/{local}"]
+        on = local == "ipv6" or local == "dual" and client != "ipv4"
+        assert values == dict(ipv6=on, dns_ipv6=on, pool=on, bootstrap=["system"])
+        doc["ipv6"] = values["ipv6"]
+        doc["dns"].update(ipv6=values["dns_ipv6"], **{"default-nameserver": values["bootstrap"]})
+        doc["dns"].pop("fake-ip-range6", None)
+        if values["pool"]:
+            doc["dns"]["fake-ip-range6"] = p.FAKE6
+        client = "dual" if on else "ipv4"
     # Replace only the external endpoints and rule providers. Use the generated
     # LAN, domestic, final rules and the actual generated Shadowsocks client.
     doc["rules"] = [r for r in doc["rules"] if r.startswith(("DOMAIN-SUFFIX,", "IP-CIDR", "MATCH,"))]
@@ -153,6 +166,10 @@ def trial(root, stack, concord, egress, local, client):
     cmd = [os.environ["CONCORD"], "run"] if concord else [M]
     with launch(root, [SB, "run", "-c", "server.json"], nodeport), \
             launch(root, [*cmd, "-d", str(root), "-f", "client.yaml"], mixed):
+        with socket.create_connection((IP, mixed), timeout=2) as sock:
+            sock.sendall(b"\x05\x01\x00")
+            assert sock.recv(2, socket.MSG_WAITALL) == b"\x05\x00"
+        time.sleep(.5)  # Listener starts before initial providers. Do not retry application requests.
         for host, kind in (("a.cn", 1), ("aaaa.cn", 28), ("both.lan", None)):
             body = get(mixed, host, target)
             choices = TYPES[local] & ({1} if client == "ipv4" else {1, 28})
@@ -189,7 +206,7 @@ def trial(root, stack, concord, egress, local, client):
         if reachable:
             assert any(q[0] == "node.example" for q in local_queries)
             assert any(".remote.example" in name for name, _ in proxy_queries)
-    print("PASS", egress, local, client, flush=True)
+    print("PASS", egress, local, requested, "effective", client, flush=True)
 
 
 @contextlib.contextmanager
@@ -216,8 +233,10 @@ def link(network, enabled):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--concord", action="store_true")
+    cli.add_argument("--policies", type=Path, help="anonymous output of interop_client.py matrix")
     cli.add_argument("--disposable-qemu", action="store_true")
     args = cli.parse_args()
+    policies = json.loads(args.policies.read_bytes()) if args.policies else None
     if {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise SystemExit("address_engine requires a loopback-only namespace")
     usable = args.disposable_qemu
@@ -233,4 +252,4 @@ if __name__ == "__main__":
                 for choice in ("dual", "auto", "ipv4"):
                     print("Testing", vps, path, choice, flush=True)
                     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as resources:
-                        trial(Path(tmp), resources, args.concord, vps, path, choice)
+                        trial(Path(tmp), resources, args.concord, vps, path, choice, policies)

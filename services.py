@@ -554,8 +554,7 @@ def verify_naive(settings, docs):
     raise RuntimeError("NaiveProxy 监听与主订阅的 HTTPS / QUIC 节点不一致。")
 
 
-def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True):
-    deadline = time.monotonic() + seconds
+def web_evidence(settings, directory=LIVE):
     docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
     for name in ("shadowrocket.txt", "shadowrocket.conf"):
         if (directory / name).is_file():
@@ -572,6 +571,19 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
         _, begin, chain = chain.partition("-----BEGIN CERTIFICATE-----")
         pem, end, _ = chain.partition("-----END CERTIFICATE-----")
         leaf = ssl.PEM_cert_to_DER_cert(begin + pem + end)
+    return docs, leaf, assets
+
+
+def https_health(settings, token, evidence):
+    docs, leaf, assets = evidence
+    verify_web(settings, token, docs, leaf=leaf)
+    if assets:
+        verify_assets(settings)
+
+
+def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True):
+    deadline = time.monotonic() + seconds
+    evidence = web_evidence(settings, directory)
     while True:
         try:
             owners = {unit: service_sockets(unit) for unit in (WEB, CORE)}
@@ -585,9 +597,7 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
             stale = [(net, port) for net, port in retired if table.get((net, port), set()) & owned]
             if stale:
                 raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
-            verify_web(settings, token, docs, leaf=leaf)
-            if assets:
-                verify_assets(settings)
+            https_health(settings, token, evidence)
             break
         except (OSError, RuntimeError, http.client.HTTPException):
             if time.monotonic() > deadline:
@@ -599,10 +609,14 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
 
 def validate(directory, binaries=BIN, *, readonly=False):
     # Parser errors can include credentials. Keep the raw output private.
+    home = os.devnull if readonly else str(DATA)
+    env = {**os.environ, "HOME": home}
+    if readonly:
+        env.update(XDG_DATA_HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
     for cmd in ([binaries / "sing-box", "check", "-c", directory / "server.json"],
                 [binaries / "caddy", "validate", "--config", directory / "web.json"]):
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
-                              env={**os.environ, "HOME": str(DATA)}, cwd=directory)
+                              env=env, cwd=directory)
         if proc.returncode:
             if readonly:
                 raise RuntimeError(f"{cmd[0].name} 配置未通过。")

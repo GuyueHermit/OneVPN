@@ -38,7 +38,8 @@ from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "v2.7.0"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "removal.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "removal.py",
+           "doctor.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
 POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client",
@@ -113,6 +114,10 @@ def parser():
     probes.add_argument("--speed", action="store_true", help="主动测试 VPS 出口，访问 Google、Cloudflare、Apple，含 1 MiB 下载")
     probes.add_argument("--connectivity", action="store_true", help="检查本机订阅和两个 204 目标，不下载测速文件")
     diag.add_argument("--duration", type=int, default=5, metavar="秒", help="1 到 300 秒，默认 5")
+    report = cmds.add_parser("doctor", help="只读分层诊断，默认不联网、不修复、不显示私密配置")
+    report.add_argument("--json", action="store_true", help="输出版本化 JSON")
+    report.add_argument("--network", action="store_true", help="额外检查系统 DNS 和两种直出路径，最多四次 HTTPS 请求")
+    report.add_argument("--client", type=Path, help="读取本地匿名客户端结果文件，不上传")
     node = cmds.add_parser("rotate-node", help="轮换单个节点的认证信息，保留订阅地址")
     node.add_argument("node", choices=p.PROTOCOLS)
     device = cmds.add_parser("device", help="独立设备订阅，不增开端口")
@@ -1281,7 +1286,7 @@ def execute_command(args, resources):
         if op != "status":
             svc.validate(LIVE)
             svc.health(cfg, cred["token"])
-            exposure.verify()
+            exposure.verify(inspect_live=True)
             if cred.get("devices"):
                 verify_devices(cfg, cred)
             missing = [unit for unit, active in units.items() if not active]
@@ -1357,6 +1362,9 @@ def execute_command(args, resources):
 
 def main():
     args = parser().parse_args()
+    if args.action == "doctor":
+        import doctor
+        return doctor.run(args, sys.modules[__name__])
     if args.action is None:
         parser().print_help()
         return

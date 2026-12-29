@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PY = (sys.executable, "-B")
 BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
-            "portal", "egress", "udp", "changes", "removal")
+            "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "identity", "soak")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 
@@ -53,7 +53,8 @@ def cases(args):
             raise ValueError("专用 QEMU 客机及 --disposable-qemu 是必要条件")
         if not args.case:
             raise ValueError("不同虚拟机用例需要分别准备，请用 --case 指定")
-        yield args.case, (*PY, f"tests/{args.case}_vm.py", "--disposable-qemu", *args.operation), 3600, ("yaml",)
+        timeout = None if args.case == "soak" else 3600
+        yield args.case, (*PY, f"tests/{args.case}_vm.py", "--disposable-qemu", *args.operation), timeout, ("yaml",)
     elif args.group == "long":
         yield "experiment", (*PY, "tests/experiment.py", "run", *args.operation), None, (
             "MIHOMO", "CONCORD", "yaml")
