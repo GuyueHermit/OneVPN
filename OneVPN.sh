@@ -5587,7 +5587,7 @@ def official_url(route):
     return asset_url(key, version)
 
 
-def check_stream(source, key, info, dest=None):
+def check_stream(source, key, info, dest=None, *, blocks=None):
     remaining = info[2]
     deadline = time.monotonic() + 180
     h = hashlib.sha256()
@@ -5604,6 +5604,12 @@ def check_stream(source, key, info, dest=None):
             if not magic.startswith(prefix):
                 raise ValueError("unexpected package format")
         h.update(chunk)
+        if blocks is not None:
+            # Only used with a buffered, regular local file. Build this index
+            # in the same pass that authenticates the complete release digest.
+            if len(chunk) != min(BLOCK, remaining):
+                raise ValueError("short cache block")
+            blocks.append(hashlib.sha256(chunk).digest())
         if dest:
             dest.write(chunk)
         remaining -= len(chunk)
@@ -5912,22 +5918,48 @@ def reserve(key, charge):
     save_index()
 
 
-def cached(path, key):
+def check_cached_blocks(f, info, blocks, requested, resume):
+    # Even a same-size write can leave mtime and ctime unchanged in one
+    # filesystem clock tick. A stat match alone never authorizes a response.
+    _, digest, size = info
+    start, end = 0, size - 1
+    if requested and (resume is None or resume == '"' + digest + '"'):
+        try:
+            start, end = byte_range(requested, size)
+        except ValueError:
+            return  # The handler will return 416 without any package bytes.
+    first, last = start // BLOCK, end // BLOCK
+    f.seek(HEADER + first * BLOCK)
+    for i in range(first, last + 1):
+        chunk = f.read(min(BLOCK, size - i * BLOCK))
+        if hashlib.sha256(chunk).digest() != blocks[i]:
+            raise ValueError("cache block changed")
+
+
+def cached(path, key, requested=None, resume=None):
     try:
         if not regular(path):
             return None
         with path.open("rb") as f:
             stamp = signature(f)
-            if VERIFIED.get(key, (None,))[0] == stamp:
-                return VERIFIED[key][1]
             info = tuple(json.loads(f.read(HEADER)))
             validate(info, key)
-            check_stream(f, key, info)
+            previous = VERIFIED.get(key)
+            if previous and previous[0] == stamp:
+                if info != previous[1]:
+                    raise ValueError("cache header changed")
+                blocks = previous[2]
+                check_cached_blocks(f, info, blocks, requested, resume)
+            else:
+                blocks = []
+                check_stream(f, key, info, blocks=blocks)
             if signature(f) != stamp:
-                return None
-            VERIFIED[key] = (stamp, info)
+                raise ValueError("cache changed")
+            VERIFIED[key] = (stamp, info, tuple(blocks))
             return info
     except (OSError, ValueError, TypeError, RecursionError):
+        # After any observed damage, only full verification can restore trust.
+        VERIFIED.pop(key, None)
         return None
 
 
@@ -5993,11 +6025,11 @@ def replace(path, key, info):
                 save_index()
 
 
-def acquire(key, refresh=True, resume=None):
+def acquire(key, refresh=True, resume=None, requested=None):
     path = ROOT / (key + ".pkg")
     with LOCKS[key], contextlib.ExitStack() as guards:
         guards.enter_context(lease(ROOT))
-        old = cached(path, key)
+        old = cached(path, key, requested, resume)
         previous = old
         reason = ""
         until, status = CHECKS.get(key, (0, "cached"))
@@ -6017,7 +6049,7 @@ def acquire(key, refresh=True, resume=None):
                 status = "fallback"
                 reason = str(exc) if isinstance(exc, NoSpace) else "source"
             CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
-            old = cached(path, key)
+            old = cached(path, key, requested, resume)
         if not old:
             note(key, False, False, True, reason)
             raise OSError("no verified download")
@@ -6077,7 +6109,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             resume = self.headers.get("If-Range") if self.headers.get("Range") else None
-            file, (version, digest, size), status = acquire(key, self.command == "GET", resume)
+            file, (version, digest, size), status = acquire(key, self.command == "GET", resume,
+                                                           self.headers.get("Range"))
         except OSError:
             reason = USAGE.get(key, {}).get("reason")
             detail = REASONS[reason] + "。" if reason in ("disk", "quota") else ""

@@ -34,6 +34,9 @@ class Cache(unittest.TestCase):
         fetch = patch.object(d, "fetch", self.fetch)
         fetch.start()
         self.addCleanup(fetch.stop)
+        verified = patch.object(d, "VERIFIED", {})
+        verified.start()
+        self.addCleanup(verified.stop)
         d.CHECKS.clear()
         d.RELEASE_INFO.clear()
         self.addCleanup(d.RELEASE_INFO.clear)
@@ -240,6 +243,45 @@ class Cache(unittest.TestCase):
             self.assertEqual(self.get()[2], self.data)
             f.seek(d.HEADER)
             self.assertEqual(f.read(), b"MZtest")
+
+    def test_o03_same_tick_overwrite_never_served_on_cache_hit(self):
+        self.get()
+        path = self.root / "windows.pkg"
+        self.mode = "offline"
+        old = d.VERIFIED["windows"][0]
+        with patch.object(d, "signature", return_value=old):
+            path.write_bytes(path.read_bytes()[:-1] + b"!")
+            with self.assertRaises(OSError):
+                self.get()
+            self.assertEqual(self.request("windows")[0], 503)
+            self.assertEqual(self.request("windows", method="HEAD")[0], 503)
+
+    def test_o03_range_rechecks_only_covered_blocks_and_if_range_fallback(self):
+        self.data = b"MZ" + b"a" * (2 * d.BLOCK + 17)
+        self.get()
+        path = self.root / "windows.pkg"
+        etag = '"' + hashlib.sha256(self.data).hexdigest() + '"'
+        headers = {"Range": f"bytes={d.BLOCK-1}-{d.BLOCK+1}", "If-Range": etag}
+        self.mode = "offline"
+        with patch.object(d, "signature", return_value=d.VERIFIED["windows"][0]):
+            # A valid range is independent of a damaged, unrequested block.
+            path.write_bytes(path.read_bytes()[:-1] + b"!")
+            code, _, body = self.request("windows", headers)
+            self.assertEqual((code, body), (206, b"aaa"))
+            self.assertEqual(self.request("windows", {"Range": "bytes=999999999-"})[0], 416)
+            # An unmatched If-Range must validate the entire body it would send.
+            self.assertEqual(self.request("windows", {**headers, "If-Range": '"stale"'})[0], 503)
+            self.assertNotIn("windows", d.VERIFIED)
+            self.assertEqual(self.request("windows", {"Range": "bytes=0-0"})[0], 503)
+            with path.open("r+b") as f:
+                f.seek(-1, os.SEEK_END)
+                f.write(b"a")
+            self.assertEqual(self.request("windows", {"Range": "bytes=-2"})[0], 206)
+            with path.open("r+b") as f:
+                f.seek(d.HEADER + d.BLOCK)
+                f.write(b"!")
+            self.assertEqual(self.request("windows", headers)[0], 503)
+            self.assertNotIn("windows", d.VERIFIED)
 
     def test_no_unverified_fallback(self):
         self.get()
