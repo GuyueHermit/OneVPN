@@ -213,3 +213,33 @@ class Management(Local):
         self.assertIn("无需", app.migration_notice(self.cfg, self.cfg))
         self.assertIn("刷新", app.migration_notice(self.cfg, dict(self.cfg, ads=False)))
         self.assertIn("compat.yaml", app.migration_notice(self.cfg, dict(self.cfg, naive=True, naive_port=14888)))
+
+    def test_b09_compare_legacy_and_device_formats_and_native_actions(self):
+        cfg = dict(self.cfg, nodes=["ss", "wg", "hy2"])
+        next_cfg = dict(cfg, nodes=["ss", "wg"])
+        msg = app.migration_notice(cfg, next_cfg)
+        self.assertIn("独立设备订阅不再提供 compat.yaml", msg)
+        self.assertIn("shadowrocket.txt", msg)
+        self.assertIn("mihomo-bdp.yaml", msg)
+        self.assertNotIn("重新导入 wg.conf", msg)
+        self.assertIn("重新导入 wg.conf", app.migration_notice(cfg, dict(cfg, host="new.example.org")))
+        self.assertNotIn("重新导入 wg.conf", app.migration_notice(cfg, dict(cfg, ports=dict(cfg["ports"], web=8081))))
+        old = dict(cfg, naive=True, naive_port=14888)
+        self.assertIn("旧 Beta 的 mihomo-naive.yaml", app.migration_notice(old, cfg))
+        self.assertIn("shadowrocket.conf", app.migration_notice(cfg, dict(cfg, nodes=["ovpn"])))
+        self.assertIn("无需", app.migration_notice(cfg, dict(cfg, portal_previous=["other"])))
+
+    def test_b09_previews_match_serializer_for_each_transport(self):
+        from test_onevpn import example_keys
+        cfg = dict(self.cfg, nodes=list(p.NODES))
+        with patch.object(p, "keypair", side_effect=example_keys), \
+                patch.object(p, "ovpn_identity", return_value={n: "sample" for n in
+                             ("ca.crt", "client.crt", "server.crt", "client.key", "server.key", "wrap")}):
+            cred = p.credentials(cfg["host"], None, nodes=p.NODES)
+        for key in p.NODES:
+            with self.subTest(key=key):
+                current = dict(cfg, nodes=[key])
+                _, _, docs = p.documents(current, cred, "certificate", "key")
+                self.assertEqual(set(docs), p.subscription_formats(current))
+                self.assertEqual(set(docs) if key in p.DEVICE_NODES else set(),
+                                 p.subscription_formats(current, device=True))

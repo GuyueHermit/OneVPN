@@ -94,7 +94,12 @@ def inject(case):
                     if case == name:
                         checks = 'if [ "$1" = run ]; then exit 42; fi\n'
                     if case == "incompatible" and name == "sing-box":
-                        checks = ('if [ "$1" = check ]; then grep -q \'"type":[[:space:]]*"tuic"\' "$3" && exit 43; fi\n')
+                        # Both today's recommended profile and the old seven-node
+                        # fixture include Trojan. Lite keeps neither Trojan nor TUIC.
+                        old = {v["type"] for v in json.loads((svc.LIVE / "server.json").read_bytes())["inbounds"]}
+                        marker = next(value for value in ("tuic", "trojan") if value in old)
+                        checks = ('if [ "$1" = check ]; then grep -q \'"type":[[:space:]]*"' +
+                                  marker + '"\' "$3" && exit 43; fi\n')
                     path.write_text('#!/bin/sh\n' + checks + f'exec {real} "$@"\n')
                     path.chmod(0o755)
                 if case == "incompatible":

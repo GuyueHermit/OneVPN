@@ -1366,6 +1366,7 @@ CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
 # require independent authentication without breaking legacy clients or adding ports.
 DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
 COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
+SHADOW_LINKS = {"vmess", "reality", "vless", "ss", "hy2", "trojan", "anytls", "tuic"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
@@ -1984,7 +1985,7 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
         return {}
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
     # Preserve the two explicit legacy endpoints for existing subscriptions.
-    links = {k: uri for k, node in proxies.items() if (uri := shadowrocket_link(k, node, prefix))}
+    links = {k: shadowrocket_link(k, node, prefix) for k, node in proxies.items() if k in SHADOW_LINKS}
     if links:
         docs["shadowrocket.txt"] = base64.b64encode("\n".join(links.values()).encode()).decode()
     checked = checked_nodes(links, health_check)
@@ -2004,6 +2005,27 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
     return {**docs, "shadowrocket.conf": "\n".join(config)}
+
+
+def subscription_formats(settings, *, device=False):
+    """Paths a client may already have bookmarked. No identities needed for previews."""
+    nodes = set(settings["nodes"])
+    if device:
+        nodes &= DEVICE_NODES
+    if not nodes:
+        return set()
+    names = {"clash.yaml", "proxies.yaml"}
+    if "hy2" in nodes:
+        names.add("mihomo-bdp.yaml")
+    if settings.get("naive_port"):
+        names.add("mihomo-naive.yaml")
+    elif nodes & COMPAT:
+        names.add("compat.yaml")
+    if nodes - {"ovpn"}:
+        names.update(("shadowrocket.yaml", "shadowrocket.conf"))
+    if nodes & SHADOW_LINKS:
+        names.add("shadowrocket.txt")
+    return names
 
 
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
@@ -8088,17 +8110,22 @@ def migration_notice(previous, cfg):
     if moved:
         messages.append("订阅地址已变更。主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名，"
                         "在各客户端用新链接重新导入，旧 Beta 地址也需更新。")
-    elif previous.get("naive_port") and not cfg.get("naive_port"):
-        messages.append("旧 Beta 的 mihomo-naive.yaml 已停用，请重新导入 clash.yaml。主订阅及设备订阅刷新即可。")
-    elif previous.get("naive_port"):
+    elif previous.get("naive_port") and cfg.get("naive_port"):
         messages.append("旧 Beta 的 mihomo-naive.yaml 仍指向主订阅，原链接可继续使用。")
-    if (not previous.get("naive_port") and p.COMPAT.intersection(previous["nodes"])
-            and (cfg.get("naive_port") or not p.COMPAT.intersection(cfg["nodes"]))):
-        messages.append("原 compat.yaml 将停用，请使用支持当前节点的客户端重新导入 clash.yaml。")
-    if "hy2" in previous["nodes"] and "hy2" not in cfg["nodes"]:
-        messages.append("原 mihomo-bdp.yaml 将停用，请重新导入 clash.yaml。")
+    changed = {}
+    for device, label in ((False, "主订阅"), (True, "独立设备订阅")):
+        active = p.subscription_formats(cfg, device=device)
+        retired = p.subscription_formats(previous, device=device) - active
+        if retired:
+            changed.setdefault((tuple(sorted(retired)), bool(active)), []).append(label)
+    for (retired, usable), labels in changed.items():
+        names = "、".join("旧 Beta 的 " + n if n == "mihomo-naive.yaml" else n for n in retired)
+        advice = "请改用支持现有节点的客户端重新导入 clash.yaml。" if usable else "请保留支持独立设备的协议。"
+        messages.append("和".join(labels) + "不再提供 " + names + "，" + advice)
     if not moved:
-        messages.append("订阅地址及设置未变，无需重新导入。" if cfg == previous else
+        keys = ("nodes", "ports", "naive_port", "hy2_hop", "egress", *POLICY_KEYS)
+        same = all(previous.get(k) == cfg.get(k) for k in keys) and previous.get("allow_domains") == cfg.get("allow_domains")
+        messages.append("订阅地址及设置未变，无需重新导入。" if same else
                         "仍提供的主订阅和独立设备链接保持不变，刷新即可。")
     for node, filename in (("wg", "wg.conf"), ("ovpn", "client.ovpn")):
         if node in previous["nodes"] and node not in cfg["nodes"]:
@@ -8208,9 +8235,9 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
     if cfg.get("naive"):
-        print("原链接将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
+        print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
     elif previous and previous.get("naive_port"):
-        print("将停用 NaiveProxy，移除专用监听和密码。主链接和独立设备链接保持不变。")
+        print("将停用 NaiveProxy，移除专用监听和密码。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
             and p.is_ip(previous["host"]) and (LIVE / "server.json").is_file()):
         old = json.loads((LIVE / "server.json").read_text(encoding="utf-8"))

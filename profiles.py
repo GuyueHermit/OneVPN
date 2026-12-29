@@ -46,6 +46,7 @@ CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
 # require independent authentication without breaking legacy clients or adding ports.
 DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
 COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
+SHADOW_LINKS = {"vmess", "reality", "vless", "ss", "hy2", "trojan", "anytls", "tuic"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
@@ -664,7 +665,7 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
         return {}
     docs = {"shadowrocket.yaml": yaml_text(cfg)}
     # Preserve the two explicit legacy endpoints for existing subscriptions.
-    links = {k: uri for k, node in proxies.items() if (uri := shadowrocket_link(k, node, prefix))}
+    links = {k: shadowrocket_link(k, node, prefix) for k, node in proxies.items() if k in SHADOW_LINKS}
     if links:
         docs["shadowrocket.txt"] = base64.b64encode("\n".join(links.values()).encode()).decode()
     checked = checked_nodes(links, health_check)
@@ -684,6 +685,27 @@ def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=
         "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
         "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
     return {**docs, "shadowrocket.conf": "\n".join(config)}
+
+
+def subscription_formats(settings, *, device=False):
+    """Paths a client may already have bookmarked. No identities needed for previews."""
+    nodes = set(settings["nodes"])
+    if device:
+        nodes &= DEVICE_NODES
+    if not nodes:
+        return set()
+    names = {"clash.yaml", "proxies.yaml"}
+    if "hy2" in nodes:
+        names.add("mihomo-bdp.yaml")
+    if settings.get("naive_port"):
+        names.add("mihomo-naive.yaml")
+    elif nodes & COMPAT:
+        names.add("compat.yaml")
+    if nodes - {"ovpn"}:
+        names.update(("shadowrocket.yaml", "shadowrocket.conf"))
+    if nodes & SHADOW_LINKS:
+        names.add("shadowrocket.txt")
+    return names
 
 
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
