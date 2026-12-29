@@ -102,13 +102,18 @@ def local_assets(web, folder):
 
 
 def wait_ready(port, processes):
+    # The O05 network lab can add 300 ms of RTT plus jitter before the engine
+    # starts. A 200 ms connect timeout mistakenly rejects a healthy listener.
+    deadline = time.monotonic() + 15
     for _ in range(150):
         if any(proc.poll() is not None for proc in processes):
             raise RuntimeError("An engine exited unexpectedly")
         try:
-            socket.create_connection((IP, port), 0.2).close()
+            socket.create_connection((IP, port), 0.75).close()
             return
         except OSError:
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.08)
     raise RuntimeError(f"No listener on port {port}")
 

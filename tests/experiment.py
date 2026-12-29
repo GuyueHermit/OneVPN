@@ -171,6 +171,9 @@ def environment(seed):
                 worker_sha256=hashlib.sha256((ROOT / "tests/experiment_lab.py").read_bytes()).hexdigest(),
                 python=platform.python_version(), cpus=os.cpu_count(), formal_trials=TOTAL)
     info["config"] = digest(info)
+    # Publish the preflight helper separately from the timed worker. A setup
+    # timeout can be corrected without invalidating completed measurements.
+    info["readiness_sha256"] = hashlib.sha256((ROOT / "tests/smoke.py").read_bytes()).hexdigest()
     return info
 
 
