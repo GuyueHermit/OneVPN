@@ -1,12 +1,14 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.7.0 候选版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.7.0) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
+[**v2.7.0**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.7.0) · [更新与回退说明](docs/v2.7.0/release.md) · [进阶设置](docs/advanced.md) · [验收记录](docs/v2.7.0/acceptance.md)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
 **Windows 和 Android 推荐 [OneClash](https://github.com/GuyueHermit/OneClash/releases/latest)。** 可以直接在订阅页下载安装包并导入。「稳定优先」优先使用 Naive HTTPS 和 Naive QUIC。 iPhone 与 iPad 推荐 [Clash 1.0.22](https://apps.apple.com/app/id6794257189) 或更新版本。macOS 和 Linux 推荐 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 或更新版本。使用 Mihomo 的客户端请先确认内核达到 [1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。旧内核可能拒绝整份配置，升级服务器前请先更新客户端。
 
-**已经在用 OneClash？** 服务器升级后，在「订阅管理」找到 OneVPN，点「更新订阅」。v2.7.0 为规则模式下的 YouTube、Fast.com、Pinterest 等网站减少一次分流用的 DNS 查询。无需删除订阅或重新安装客户端。
+**已经在用 OneClash？** 正常升级后，在「订阅管理」找到 OneVPN，点「更新订阅」。如果服务器提示地址变更或原订阅格式停用，请按[升级说明](#升级现有服务器)获取新链接。
+
+**v2.7.0** 可以单独设置客户端 IPv6，查看和清理安装包缓存。连接出问题时，先在服务器运行 `sudo onevpn doctor`。默认只检查本机，不联网、不修复，也不会打印订阅链接。
 
 **已经拿到链接？** 直接跳到[第三步，下载客户端或导入订阅](#第三步-在电脑或手机上导入订阅)。
 
@@ -124,7 +126,15 @@ Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 
 
 添加规则时，逗号隔开的数字表示单独的端口，短横线连接的数字表示连续范围。例如 `TCP 443,18000` 只需要两个端口，`UDP 23000-23007` 则包含 8 个端口。**请按自己服务器的清单填写**，保留原来的远程登录规则。
 
-如果还是连不上，在服务器运行 `sudo onevpn check` 查看哪一项检查失败。如果本机检查正常、客户端所有节点都显示超时，可运行 `sudo onevpn diagnose --connectivity` 检查服务器访问两个测速网址的结果。求助时请遮住链接和密码。
+如果还是连不上，运行 `sudo onevpn doctor`。本机通过后若客户端全部超时，可用 `sudo onevpn doctor --network` 检查服务器 DNS 和两种出口，再从手机流量或另一条网络测试。云安全组和设备到服务器的路径需单独确认。[诊断结果怎么看](docs/advanced.md#只读诊断)
+
+**服务器只走 IPv4，本地还能用 IPv6 吗？**
+
+可以。新装默认让客户端按本地网络决定。旧用户先用 `sudo onevpn subscription --client-ipv6 auto --plan` 预览，确认后去掉 `--plan` 执行并刷新订阅。此操作不改变 VPS 出口，也不重启代理核心。详见[地址族策略](docs/advanced.md#客户端-ipv6)。
+
+**网页下载占用多少服务器空间？**
+
+首次点下载才取包，缓存默认上限 1 GiB。用 `sudo onevpn cache` 查看占用，用 `sudo onevpn cache clean --plan` 预览能清理的文件。服务器忙或上游暂时不可用时，分段下载会等待重试，也可以选官方备用入口。[管理缓存](docs/advanced.md#安装包缓存)
 
 **Hysteria 2 能连上，但用一会儿就断怎么办？**
 
@@ -141,6 +151,14 @@ Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 
 ## 升级现有服务器
 
 在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。程序和运行配置一致时，安装器会尽量保留现有连接。涉及证书、端口或节点变化时，连接可能短暂中断。
+
+| 升级或调整后 | 各设备怎么做 |
+| --- | --- |
+| 安装器提示设置未变 | 继续用原链接。升级版本后可手动刷新一次 |
+| 只改规则、客户端策略或节点端口 | 刷新仍可用的订阅。单独导入的节点或原生文件按提示更新 |
+| 域名、公网 IP 或网页端口变化，或原格式已停用 | 用 `sudo onevpn url` 获取主链接，独立设备用 `sudo onevpn device url 设备名` 获取各自的链接，重新导入 |
+
+旧用户的 IPv6 设置继续沿用原行为。升级前建议先看[预览、备份和故障恢复步骤](docs/v2.7.0/release.md)，尤其是已经启用 UFW 或使用自备证书的服务器。
 
 从 v2.5.x 升级时，直接回车可保留原协议。选 `2` 会切换到新版推荐模式，并移除不在新列表里的节点。**只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新原订阅。
 
