@@ -2,40 +2,50 @@ name: Verify OneVPN
 
 on:
   push:
-    branches: [main, 'release/**', 'beta/**']
-    tags: ['v*']
   pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+
 jobs:
-  verify:
+  fast:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
-      PYTHONUTF8: '1'
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check distribution dependencies
+      - name: Verify scripts, launcher, rendering, CLI and offline regressions
         run: |
-          if ! /usr/bin/python3 -c 'import yaml'; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y python3-yaml
-          fi
-          /usr/bin/python3 --version
-          openssl version
-      - name: Verify Bash, bundle and launcher checksums
+          /usr/bin/python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+          /usr/bin/python3 tests/verify.py fast
+  integration:
+    needs: fast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [browser, engine]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified test dependencies in a temporary environment
         run: |
-          for script in install.sh bootstrap.sh OneVPN.sh; do
-            bash -n "$script"
-          done
-          /usr/bin/python3 build.py "$RUNNER_TEMP/OneVPN.sh"
-          cmp "$RUNNER_TEMP/OneVPN.sh" OneVPN.sh
-          test "$(bash install.sh --version)" = "$(/usr/bin/python3 onevpn.py --version)"
-      - name: Run offline Linux regression tests
-        run: /usr/bin/python3 -m unittest discover -s tests -v
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/browser-requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Install browser revisions
+        if: matrix.group == 'browser'
+        run: python -m playwright install --with-deps chromium firefox webkit
+      - name: Verify pinned proxy binaries and offline rule fixtures
+        if: matrix.group == 'engine'
+        run: python tests/dependencies.py "$RUNNER_TEMP/fixtures" >> "$GITHUB_ENV"
+      - name: Run loopback checks
+        run: python tests/verify.py "${{ matrix.group }}"

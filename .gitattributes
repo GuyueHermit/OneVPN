@@ -5,4 +5,7 @@
 *.c text eol=lf
 *.csv text eol=lf
 *.svg text eol=lf
+*.yml text eol=lf
+*.sha256 text eol=lf
+*.txt text eol=lf
 tests/results/**/*.json text eol=lf

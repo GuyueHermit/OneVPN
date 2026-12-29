@@ -1,0 +1,143 @@
+"""Local/CI gate. Print case IDs and counts only, never child output or credentials."""
+import argparse
+import collections
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = (sys.executable, "-B")
+BROWSERS = ("chromium", "firefox", "webkit")
+VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
+            "portal", "egress", "udp", "changes")
+STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
+
+
+def cases(args):
+    if args.group == "fast":
+        for script in ("install.sh", "bootstrap.sh", "OneVPN.sh"):
+            yield script, ("bash", "-n", script), 15, ("bash",)
+        yield "bundle", (*PY, "tests/verify.py", "bundle"), 60, ("bash", "yaml")
+        yield "offline", (*PY, "-m", "unittest", "discover", "-s", "tests", "-v"), 600, ("yaml", "openssl")
+    elif args.group == "browser":
+        for script in ("portal_browser", "portal_transfer", "portal_cache"):
+            for browser in BROWSERS:
+                yield f"{script}.{browser}", (*PY, f"tests/{script}.py", browser), 420, ("playwright", browser)
+    elif args.group == "engine":
+        for client in ("MIHOMO", "CONCORD"):
+            flags = ["--concord"] if client == "CONCORD" else []
+            for name, extra in (("smoke", ["--ip", "--recommended", "--naive", "--split-naive"]),
+                                ("selection", []), ("failover", ["--quick"]),
+                                ("routing", ["--snapshot", os.environ.get("RULES", "")])):
+                requires = ("yaml", "openssl", "SB", "CADDY", client)
+                if name == "routing":
+                    requires += ("RULES",)
+                yield f"{name}.{client}", (*PY, f"tests/{name}.py", *flags, *extra), 420, requires
+        yield "dns_failover", (*PY, "tests/dns_failover.py"), 300, ("yaml", "openssl", "SB", "MIHOMO")
+    elif args.group == "vm":
+        if not (args.disposable_qemu and sys.platform == "linux" and os.geteuid() == 0
+                and "QEMU" in Path("/sys/class/dmi/id/sys_vendor").read_text()
+                and os.uname().nodename == "onevpn-lab" and Path("/root/lab.crt").is_file()
+                and not os.environ.get("GITHUB_ACTIONS")):
+            raise ValueError("专用 QEMU 客机及 --disposable-qemu 是必要条件")
+        if not args.case:
+            raise ValueError("不同虚拟机用例需要分别准备，请用 --case 指定")
+        yield args.case, (*PY, f"tests/{args.case}_vm.py", "--disposable-qemu", *args.operation), 3600, ("yaml",)
+    elif args.group == "long":
+        yield "experiment", (*PY, "tests/experiment.py", "run", *args.operation), None, (
+            "MIHOMO", "CONCORD", "yaml")
+
+
+def missing(req):
+    if req in ("playwright", "yaml"):
+        return importlib.util.find_spec(req) is None
+    if req in BROWSERS:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            return not Path(getattr(pw, req).executable_path).is_file()
+    if req == "RULES":
+        base = Path(os.environ.get(req, ""))
+        return any(not (base / name).is_file() or hashlib.sha256((base / name).read_bytes()).hexdigest() != digest
+                   for digest, name in (line.split() for line in (ROOT / "tests/rules.sha256").read_text().splitlines()))
+    return not shutil.which(os.environ.get(req, "") if req.isupper() else req)
+
+
+def distribution():
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / "OneVPN.sh"
+        subprocess.run([*PY, "build.py", copy], check=True)
+        if copy.read_bytes() != (ROOT / "OneVPN.sh").read_bytes():
+            raise ValueError("bundle mismatch")
+        def get(*cmd):
+            return subprocess.check_output(cmd, timeout=20).strip()
+        version = get(*PY, "onevpn.py", "--version")
+        if not version or get("bash", "install.sh", "--version") != version:
+            raise ValueError("version mismatch")
+        subprocess.run([*PY, "tests/launcher.py"], check=True, timeout=30)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("group", choices=("fast", "browser", "engine", "vm", "long", "bundle"))
+    ap.add_argument("--json", type=Path, help="write redacted gate summary")
+    ap.add_argument("--disposable-qemu", action="store_true")
+    ap.add_argument("--case", choices=VM_CASES)
+    args, rest = ap.parse_known_args()
+    if rest and (rest[0] != "--" or args.group not in ("vm", "long")):
+        ap.error("pass test arguments after -- for vm or long")
+    args.operation = rest[1:]
+    os.chdir(ROOT)
+    os.environ.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    if args.group == "bundle":
+        distribution()
+        return 0
+    report = {"schema": 1, "group": args.group, "cases": []}
+    try:
+        plan = list(cases(args))
+    except (ValueError, OSError) as exc:
+        print("blocked", type(exc).__name__, "check prerequisites in TESTING.md", file=sys.stderr)
+        return 2
+    for name, cmd, seconds, deps in plan:
+        start = time.monotonic()
+        item = {"id": name, "status": "not_run"}
+        report["cases"].append(item)
+        try:
+            absent = next((dep for dep in deps if missing(dep)), None)
+            if absent:
+                item.update(status="blocked", reason=absent)
+            else:
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds)
+                item.update(status="passed" if not proc.returncode else "failed", code=proc.returncode)
+                if name == "offline":
+                    output = proc.stdout.decode("utf-8", "replace")
+                    count = re.search(r"^Ran (\d+) tests?", output, re.M)
+                    ids = re.findall(r"^(?:FAIL|ERROR): (\w+) \([\w.]+\)", output, re.M)
+                    skipped = re.search(r"\bskipped=(\d+)", output)
+                    n, skip = int(count[1]) if count else 0, int(skipped[1]) if skipped else 0
+                    item.update(tests=n, skipped=skip, failures=ids)
+                    if not n or skip and sys.platform == "linux":
+                        item.update(status="failed", reason="empty suite or unexpected Linux skips")
+        except subprocess.TimeoutExpired:
+            item.update(status="failed", reason="timeout")
+        except (OSError, ImportError, subprocess.SubprocessError, RuntimeError) as exc:
+            item.update(status="blocked", reason=type(exc).__name__)
+        item["seconds"] = round(time.monotonic() - start, 2)
+        print(json.dumps(item, ensure_ascii=False), flush=True)
+    count = collections.Counter(item["status"] for item in report["cases"])
+    report["summary"] = {k: count[k] for k in STATUSES}
+    print(json.dumps(report["summary"]))
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return 1 if count["failed"] else 2 if count["passed"] != len(plan) or not plan else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
