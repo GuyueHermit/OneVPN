@@ -237,13 +237,13 @@ def panel(key, naive, shadow):
             if not package:
                 continue
             assert package in downloads.CLIENTS and len(values) == len(arch)
-            title = APPS[app][0] + " · " + architecture_label(package, arch[i][1])
+            package_label = APPS[app][0] + " · " + architecture_label(package, arch[i][1])
             if key == "linux":
                 for fmt, label, target in linux_formats(package):
                     if i or fmt != "deb":
-                        fallback.append(f'<a download href="{target}">{title} · {label}</a>')
+                        fallback.append(f'<a download href="{target}">{package_label} · {label}</a>')
             elif i and package != values[0]:
-                fallback.append(f'<a download href="{package}">{title}</a>')
+                fallback.append(f'<a download href="{package}">{package_label}</a>')
     other = ""
     if fallback:
         other = (f'<noscript><details><summary>默认 {arch[0][1]} · 其他安装包</summary>'
@@ -517,6 +517,7 @@ function update(panel) {
   }
   activeRows.set(panel.id, chosen);
   if (activePlatform === panel.id) {
+    if (current && a?.getAttribute('href') !== current.key) stopTransfer();
     chosen.querySelector('.copy-slot').append(copyGroup);
     alternatives(panel);
   }
@@ -547,13 +548,14 @@ if (platform === 'win' && navigator.userAgentData?.getHighEntropyValues) {
   // Only apply a late architecture hint if the user has not chosen one.
   navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness']).then(hints => {
     const win = $('#win');
-    if (hints.architecture === 'arm' && hints.bitness === '64' && !win.dataset.changed) {
+    if (hints.architecture === 'arm' && hints.bitness === '64' && !win.dataset.changed && !current) {
       win.dataset.cpu = 'arm64';
       update(win);
     }
   }).catch(() => {});
 }
 function select(id) {
+  if (activePlatform && activePlatform !== id) stopTransfer();
   activePlatform = id;
   for (const panel of panels) panel.hidden = panel.id !== id;
   for (const tab of tabs) {
@@ -622,10 +624,33 @@ const capable = window.isSecureContext && window.crypto?.subtle && window.Readab
 const automatic = capable && platform === 'win' && /(?:Chrome|Edg)\//.test(ua) && !navigator.connection?.saveData;
 let current, expiry;
 class InvalidFile extends Error {}
+function cancelWaits(job) {
+  for (const wake of job.waiters) wake();
+}
+function retryDelay(response) {
+  if (![429, 503].includes(response.status)) return 0;
+  const value = (response.headers.get('Retry-After') || '').trim();
+  let ms = 0;
+  if (/^\d+$/.test(value)) ms = Number(value) * 1000;
+  else if (/^[A-Za-z]{3}, \d\d [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d GMT$/.test(value))
+    ms = Date.parse(value) - Date.now();
+  return ms > 0 ? Math.min(60000, ms) : 0;
+}
+async function waitForServer(job) {
+  // A response on either lane may extend the same deadline.
+  while (validJob(job) && job.until > performance.now()) {
+    await new Promise(resolve => {
+      const wake = () => { clearTimeout(timer); job.waiters.delete(wake); resolve(); };
+      const timer = setTimeout(wake, Math.ceil(job.until - performance.now()));
+      job.waiters.add(wake);
+    });
+  }
+}
 function stopTransfer() {
   clearTimeout(expiry);
   if (current) {
     current.closed = true;
+    cancelWaits(current);
     for (const request of current.requests.keys()) request.abort();
     current.bytes = null;
     if (current.blob) URL.revokeObjectURL(current.blob);
@@ -661,7 +686,8 @@ function updateProgress(job, force) {
       ' MiB' + (job.speed ? '　' + job.speed.toFixed(2) + ' MiB/s' : '');
 }
 function validatePart(job, response, part) {
-  if ([408, 429, 500, 502, 503, 504].includes(response.status)) throw Error();
+  if ([408, 429, 500, 502, 503, 504].includes(response.status))
+    throw Object.assign(Error(), {delay:retryDelay(response)});
   const h = response.headers;
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('Content-Range'));
   const name = /^attachment; filename="(OneClash-(\d+\.\d+\.\d+)-[\w.-]+)"$/.exec(h.get('Content-Disposition'));
@@ -742,6 +768,8 @@ function takeTail(job, rate) {
 // earn larger ranges. A retry continues at the last byte actually received.
 async function worker(job, lane, rate) {
   while (validJob(job)) {
+    await waitForServer(job);
+    if (!validJob(job)) return;
     let part = job.queue.shift();
     if (!part && job.cursor >= job.size) {
       part = takeTail(job, rate);
@@ -769,9 +797,12 @@ async function worker(job, lane, rate) {
       if (err instanceof InvalidFile) throw err;
       if (part.next < part.end) {
         job.queue.unshift(part);
-        if (++job.retries > 3) throw err;
-        state.textContent = '正在续传 · ' + job.retries + '/3';
-        await new Promise(resolve => setTimeout(resolve, job.retries * 450));
+        const now = performance.now();
+        if (job.until <= now && ++job.retries > 3) throw err;
+        const delay = err.delay || 500 * 2 ** (job.retries - 1);
+        job.until = Math.max(job.until, now + delay);
+        state.textContent = '等待重试 · ' + job.retries + '/3';
+        stats.textContent = '约 ' + Math.ceil((job.until - now) / 1000) + ' 秒后自动重试，可取消或使用备用下载。';
         continue;
       }
     }
@@ -787,6 +818,8 @@ async function worker(job, lane, rate) {
 async function launch(job) {
   const promises = [];
   job.retries = job.speed = job.best = 0;
+  job.until = 0;
+  job.waiters = new Set();
   job.moved = false;
   job.last = job.done;
   job.time = performance.now();
@@ -836,10 +869,11 @@ async function launch(job) {
     if (!validJob(job)) return;
     // Settle other requests before offering resume so no stale writes race it.
     job.closed = true;
+    cancelWaits(job);
     for (const request of job.requests.keys()) request.abort();
     await Promise.allSettled(promises);
     if (current !== job) return;
-    if (error instanceof InvalidFile || !job.tag || job.done === job.size) {
+    if (error instanceof InvalidFile || job.done === job.size) {
       job.bytes = null;
       cancel.textContent = '关闭';
       state.textContent = error.message === 'size' ? '请使用普通下载' :
@@ -847,14 +881,14 @@ async function launch(job) {
       stats.textContent = '未保存文件。请重试或选择 GitHub 备用下载。';
     } else {
       resume.hidden = false;
-      state.textContent = '下载中断';
-      stats.textContent = '本页保留进度 5 分钟，网络恢复后可继续。';
+      state.textContent = job.tag ? '下载中断' : '未能获取安装包';
+      stats.textContent = job.tag ? '本页保留进度 5 分钟，网络恢复后可继续。' : '可继续重试首段，或选择 GitHub 备用下载。';
     }
     expiry = setTimeout(stopTransfer, 300000);
   }
 }
 resume.addEventListener('click', () => {
-  if (!current?.closed || !current.bytes || resume.hidden) return;
+  if (!current?.closed || resume.hidden) return;
   clearTimeout(expiry);
   launch(current);
 });
@@ -5056,6 +5090,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -5390,13 +5425,16 @@ class Handler(BaseHTTPRequestHandler):
             resume = self.headers.get("If-Range") if self.headers.get("Range") else None
             file, (version, digest, size), status = acquire(key, self.command == "GET", resume)
         except OSError:
+            body = "暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。".encode()
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Retry-After", "30")
+            remaining = math.ceil(CHECKS.get(key, (0, ""))[0] - time.monotonic())
+            self.send_header("Retry-After", str(max(1, min(30, remaining))))
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command == "GET":
-                self.wfile.write("暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。".encode())
+                self.wfile.write(body)
             return
         with file:
             repo, template, _ = CLIENTS[key]

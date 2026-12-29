@@ -6,6 +6,11 @@ The HTTP fixture only serves synthetic bytes on loopback. No subscription,
 GitHub request, installed client or external download is needed.
 """
 import hashlib
+from email.utils import formatdate
+import io
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import sys
@@ -16,7 +21,8 @@ from portal_browser import SYSTEMS, downloads, portal, profiles, sync_playwright
 
 PREFIX = "/s/browser-test/"
 MIB = 1024 * 1024
-DATA = (bytes(range(251)) * 26000)[:6 * MIB + 17]
+DATA = b"MZ" + (bytes(range(251)) * 26000)[:6 * MIB + 15]
+VERSION = "1.3.6"
 TAG = '"' + hashlib.sha256(DATA).hexdigest() + '"'
 HTML = profiles.import_route(dict(host="onevpn.test", ports=profiles.PORTS, naive=True,
                                   naive_port=22343, nodes=profiles.RECOMMENDED),
@@ -86,6 +92,17 @@ class Fixture(BaseHTTPRequestHandler):
         start, last = map(int, part.groups())
         end = min(last + 1, len(DATA))
         self.server.ranges.append((start, end, key))
+        if mode in ("busy", "date", "invalid", "past", "cancel", "exhaust", "real", "mid"):
+            stamps = self.server.stamps
+            stamps.append((start, time.monotonic()))
+            if mode == "real":
+                self.path = "/" + key
+                return downloads.Handler.do_GET(self)
+            if mode == "exhaust" or (mode == "mid" and len(stamps) == 2) or (mode != "mid" and len(stamps) == 1):
+                retry = {"busy": "5", "date": formatdate(time.time() + 3, usegmt=True),
+                         "invalid": "not a date", "past": "Fri, 01 Jan 1999 00:00:00 GMT",
+                         "cancel": "999999", "mid": "2"}.get(mode, "0")
+                return self.send(429 if mode in ("busy", "date") else 503, b"", {"Retry-After": retry})
         if self.headers.get("If-Range") != (TAG if start else None):
             self.server.errors.append("missing or stale If-Range")
         if mode == "pause" and start:
@@ -97,7 +114,7 @@ class Fixture(BaseHTTPRequestHandler):
         if mode == "change" and start:
             return self.send(200, b"replaced")
         body = DATA[start:end]
-        name = downloads.CLIENTS[key][1].format("1.2.3")
+        name = downloads.CLIENTS[key][1].format(VERSION)
         size = len(DATA)
         if mode == "bad-name":
             name = "another-file.exe"
@@ -152,12 +169,12 @@ def verify(browser, server, device="win", low_memory=False):
         close = page.locator("#cancel-file")
         url = page.url
 
-        def complete(button):
+        def complete(button, timeout=10000):
             n = len(saved)
-            with page.expect_download() as event:
+            with page.expect_download(timeout=timeout) as event:
                 button.click()
             item = event.value
-            assert item.suggested_filename == downloads.CLIENTS[key][1].format("1.2.3")
+            assert item.suggested_filename == downloads.CLIENTS[key][1].format(VERSION)
             assert item.path().read_bytes() == DATA
             item.delete()
             assert "100%" in status.inner_text() and len(saved) == n + 1
@@ -175,11 +192,48 @@ def verify(browser, server, device="win", low_memory=False):
         saved.clear()
         close.click()
         if device == "android":
+            server.mode, server.stamps = "cancel", []
+            start.click()
+            status.filter(has_text="等待重试").wait_for()
             article.locator(".arch").select_option("arm64")
+            assert page.locator("#transfer").is_hidden() and len(server.stamps) == 1
             key = article.locator(".get").get_attribute("href")
             assert key.endswith("-arm64")
+            server.mode = "ok"
             complete(start)
             return
+        server.mode, server.stamps = "cancel", []
+        start.click()
+        status.filter(has_text="等待重试").wait_for()
+        assert "60 秒" in page.locator("#file-stats").inner_text()
+        close.click()
+        assert page.locator("#transfer").is_hidden() and len(server.stamps) == 1 and not saved
+        for mode, minimum in (("busy", 5), ("date", 2), ("past", .5), ("invalid", .5), ("mid", 2)):
+            server.mode, server.stamps = mode, []
+            complete(start, 18000)
+            pairs = server.stamps
+            index = 1 if mode == "mid" else 0
+            assert pairs[index][0] == pairs[index + 1][0]
+            assert pairs[index + 1][1] - pairs[index][1] >= minimum - .05, (mode, pairs)
+            close.click()
+        server.mode, server.stamps = "exhaust", []
+        start.click()
+        page.locator("#continue-file").wait_for()
+        assert len(server.stamps) == 4 and page.locator("#save-file").is_hidden()
+        server.mode = "ok"
+        complete(page.locator("#continue-file"))
+        close.click()
+        # Real acquire + Handler across the full 30 s cold-cache cooldown, only the upstream is synthetic.
+        server.mode, server.stamps = "real", []
+        with tempfile.TemporaryDirectory() as folder, patch.object(downloads, "ROOT", Path(folder)), \
+                patch.object(downloads, "CHECKS", {}), patch.object(downloads, "VERIFIED", {}), \
+                patch.object(downloads, "current", side_effect=[OSError(), (VERSION, TAG.strip('"'), len(DATA))]) as get, \
+                patch.object(downloads, "fetch", side_effect=lambda _: io.BytesIO(DATA)):
+            complete(start, 50000)
+            assert get.call_count == 2 and [s for s, _ in server.stamps[:2]] == [0, 0]
+            assert server.stamps[1][1] - server.stamps[0][1] >= 29.95
+            close.click()
+        saved.clear()
         server.mode = "hold"
         start.click()
         close.click()

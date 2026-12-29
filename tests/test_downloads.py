@@ -119,6 +119,22 @@ class Cache(unittest.TestCase):
         self.assertNotEqual(headers["ETag"], digest)
         self.assertEqual(len(self.calls), 2)
 
+    def test_b03_retry_after_counts_down_without_refetching(self):
+        self.mode = "offline"
+        with patch.object(d.time, "monotonic", return_value=1000) as clock:
+            for offset, seconds in ((0, "30"), (4.2, "26"), (29.999, "1")):
+                clock.return_value = 1000 + offset
+                code, headers, body = self.request("windows", {"Range": "bytes=0-1023"})
+                self.assertEqual((code, headers["Retry-After"]), (503, seconds))
+                self.assertIsNone(headers["ETag"])
+                self.assertEqual(len(body), int(headers["Content-Length"]))
+                self.assertEqual(len(self.calls), 1)
+            clock.return_value = 1030
+            self.mode = ""
+            code, headers, body = self.request("windows", {"Range": "bytes=0-1023"})
+            self.assertEqual((code, body), (206, self.data))
+            self.assertEqual(len(self.calls), 3)
+
     def test_official_routes_are_fixed_private_and_share_metadata(self):
         self.assertEqual(len(d.OFFICIAL), 6)
         build = "1.2.7"

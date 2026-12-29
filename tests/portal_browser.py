@@ -87,6 +87,22 @@ def test(browser, device, width, *, script=True):
         if not script:
             assert page.locator(".panel:visible").count() == len(portal.SYSTEMS)
             assert page.locator("#copy").is_hidden()
+            titles = {"win": "Windows", "android": "安卓", "ios": "iPhone 与 iPad",
+                      "mac": "macOS", "linux": "Linux"}
+            for key, label in titles.items():
+                panel = page.locator("#" + key)
+                assert panel.locator("noscript h2, :scope > h2").first.inner_text() == label + " 客户端"
+                _, arches, apps = portal.SYSTEMS[key]
+                assert panel.locator("a.open").count() == len(apps)
+                for app, targets in apps.items():
+                    row = panel.locator(f'article[data-app="{app}"]')
+                    link = row.locator("a.get").get_attribute("href")
+                    assert link == targets[0] if targets else link.startswith("https://apps.apple.com/")
+                    assert row.locator("a.open").get_attribute("href").split(":")[0] in (
+                        portal.APPS[app][1], "clash")
+                    if targets:
+                        assert len(targets) == len(arches)
+                        assert all(panel.locator(f'a[download][href="{n}"]').count() for n in targets if n)
             return
         assert page.locator(".panel:visible").get_attribute("id") == platform
         active = page.locator(".panel:visible article:visible")

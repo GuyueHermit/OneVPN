@@ -3,6 +3,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -337,13 +338,16 @@ class Handler(BaseHTTPRequestHandler):
             resume = self.headers.get("If-Range") if self.headers.get("Range") else None
             file, (version, digest, size), status = acquire(key, self.command == "GET", resume)
         except OSError:
+            body = "暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。".encode()
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Retry-After", "30")
+            remaining = math.ceil(CHECKS.get(key, (0, ""))[0] - time.monotonic())
+            self.send_header("Retry-After", str(max(1, min(30, remaining))))
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command == "GET":
-                self.wfile.write("暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。".encode())
+                self.wfile.write(body)
             return
         with file:
             repo, template, _ = CLIENTS[key]
