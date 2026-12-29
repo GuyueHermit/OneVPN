@@ -1,8 +1,11 @@
 """O05. Preserve failed attempts, validate inputs, match controls and account for open bounds."""
+import contextlib
 import gzip
+import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -48,6 +51,36 @@ class Analysis(unittest.TestCase):
                          (self.environment, dict(self.start, phase=.01), self.result)):
                 with self.assertRaises(ValueError):
                     read(*args)
+
+    def test_resume_after_interrupted_write_keeps_both_attempts_and_the_torn_line(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(folder)
+            lane = root/"lane.jsonl"
+            ex.append(lane, self.environment)
+            ex.append(lane, self.start)
+            torn = b'{"event":"result","config":"partial'
+            with lane.open("ab") as stream:
+                stream.write(torn)
+            ex.recover_tail(lane)
+            part, = root.glob("lane.jsonl.partial-*")
+            self.assertEqual(part.read_bytes(), torn)
+            opts = SimpleNamespace(suite="formal", output=lane, seed=270, input=[], retry_failures=False,
+                                   id=[self.start["id"]], limit=1, shard=0, shards=1, engine=None, policy=None,
+                                   network=None, interval=None, fault=None)
+            env = {k: v for k, v in self.environment.items() if k != "event"}
+            blocked = dict(self.start, event="result", outcome="blocked", reason="runner_interrupted", wall_s=None)
+            with patch.object(ex, "trial", return_value=dict(outcome="timeout", reason="worker_deadline", wall_s=4)):
+                self.assertEqual(ex.run_locked(opts, env), 1)
+            resumed = list(ar.read_file(lane, "formal"))
+            self.assertEqual(resumed[0], blocked)
+            for bad in (dict(blocked, wall_s=0), dict(blocked, outcome="ok"), dict(blocked, private="hidden")):
+                with self.assertRaises(ValueError):
+                    ar.inspect_result(bad, self.start)
+            result, = ar.groups("formal", resumed)
+            self.assertEqual((result["attempts"], result["blocked"], result["timeouts"], result["n"]), (2, 1, 1, 1))
+            self.assertEqual(result["wall_s"], 4)
+            self.assertEqual(list(ex.resume_history(lane)), list(ex.records(lane)))
+            self.assertEqual(list(ar.read_file(lane, "formal")), resumed)
 
     def test_initial_burst_and_delayed_controller_sample(self):
         row = dict(self.result, resources=[[0, 0, 130], [5, 1.0, 120], [65, 1.6, 125]],

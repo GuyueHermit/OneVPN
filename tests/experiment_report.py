@@ -69,6 +69,10 @@ def inspect_start(row, env, cohort):
 
 
 def inspect_result(row, start):
+    if row.get("reason") == "runner_interrupted":
+        require(row == dict(start, event="result", outcome="blocked", reason="runner_interrupted", wall_s=None),
+                "unexpected interruption record")
+        return
     require(row["event"] == "result" and all(k == "event" or row[k] == v for k, v in start.items())
             and set(row) <= set(start) | SERIES | NUMBERS | {"outcome", "reason", "targets", "long_route", "victim"}
             and row["outcome"] in ("ok", "timeout", "failed", "blocked") and row["reason"] in FAILURES,
@@ -361,7 +365,8 @@ def report(root, out):
         counts = Counter(v["outcome"] for v in selected[cohort])
         totals.append(dict(cohort=cohort, attempts=len(data), blocked=sum(r["outcome"] == "blocked" for r in data),
                            unique=len(selected[cohort]), ok=counts["ok"], failed=counts["failed"],
-                           timeout=counts["timeout"], wall_hours=round(sum(r["wall_s"] for r in data)/3600, 3)))
+                           timeout=counts["timeout"],
+                           wall_hours=round(sum(r["wall_s"] for r in data if r["wall_s"] is not None)/3600, 3)))
     require(entries, "no observations")
     require(len(cases["formal"] | cases["pilot"] | cases["control"]) <= 1, "different reference configurations")
     out.mkdir(parents=True, exist_ok=False)

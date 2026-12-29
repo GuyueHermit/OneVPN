@@ -235,8 +235,21 @@ def run(args):
         return run_locked(args, env)
 
 
+def resume_history(path):
+    """Under the run lock, close a start left behind by an interrupted writer."""
+    last = None
+    for last in records(path):
+        yield last
+    if last and last["event"] == "start":
+        # Downtime is unknown. Do not count it as measured latency or a timeout.
+        interrupted = dict(last, event="result", outcome="blocked", reason="runner_interrupted", wall_s=None)
+        append(path, interrupted)
+        yield interrupted
+
+
 def run_locked(args, env):
-    history = itertools.chain.from_iterable(records(path) for path in (args.output, *(args.input or ())))
+    extra = itertools.chain.from_iterable(records(path) for path in args.input or ())
+    history = itertools.chain(resume_history(args.output), extra)
     done = finished(history, env["config"], args.retry_failures)
     append(args.output, dict(event="environment", **env))
     taken = failures = 0
