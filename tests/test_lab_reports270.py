@@ -1,11 +1,14 @@
 """O05. Test data format and charts independently of any measurements."""
 import copy
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 import xml.etree.ElementTree as xml
+import zipfile
 
+import lab_archive
 import lab_charts
 import selection_followup
 import tolerance
@@ -104,3 +107,27 @@ class Series(unittest.TestCase):
         self.assertEqual(summary[2]["selected"], "BBBBB")
         with self.assertRaises(ValueError):
             tolerance.summarize(rows[:-1])
+
+    def test_archive_rejects_unrecognized_sources_and_uses_stable_relative_paths(self):
+        target = self.root / "study"
+        raw = target / "samples/provenance"
+        raw.mkdir(parents=True)
+        meta = {"profiles.py": "a"*64, "tests/smoke.py": "b"*64, "tests/experiment.py": "c"*64,
+                "tests/experiment_lab.py": lab_archive.PINNED_WORKER}
+        note = raw / "test.json"
+        note.write_text(json.dumps(dict(meta, private="do not serialize")))
+        with self.assertRaises(ValueError):
+            lab_archive.copy_inputs(target, self.root / "rejected")
+        note.write_text(json.dumps(meta))
+        (target / "extra.log").touch()
+        with self.assertRaises(ValueError):
+            lab_archive.copy_inputs(target, self.root / "also-rejected")
+        (target / "extra.log").unlink()
+        lab_archive.copy_inputs(target, self.root / "allowed")
+        a, b = io.BytesIO(), io.BytesIO()
+        lab_archive.pack(target, a)
+        lab_archive.pack(self.root / "allowed", b)
+        self.assertEqual(a.getvalue(), b.getvalue())
+        with zipfile.ZipFile(a) as z:
+            self.assertEqual(z.namelist(), ["samples/provenance/test.json"])
+            self.assertEqual(json.loads(z.read(z.namelist()[0])), meta)
