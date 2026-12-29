@@ -2,6 +2,7 @@
 import concurrent.futures
 import contextlib
 import copy
+import hashlib
 import http.client
 import http.server
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import socket
 import ssl
 import subprocess as sp
+import sys
 import tempfile
 import threading
 
@@ -38,7 +40,7 @@ def send(conn):
 
 
 @contextlib.contextmanager
-def sessions(entries, ipv6=False):
+def sessions(entries, ipv6=False, *, concord=False):
     require_lab()
     target = "2001:db8:ab::1" if ipv6 else "192.0.2.18"
     with contextlib.ExitStack() as stack:
@@ -48,10 +50,18 @@ def sessions(entries, ipv6=False):
         threading.Thread(target=httpd.serve_forever, args=(.05,), daemon=True).start()
         stack.callback(httpd.shutdown)
         listeners, nodes = [], []
+        if concord:
+            leaf = app.live_pem()["certificate"].split("-----END CERTIFICATE-----", 1)[0]
+            der = ssl.PEM_cert_to_DER_cert(leaf + "-----END CERTIFICATE-----")
+            pin = hashlib.sha256(der).hexdigest()
         for i, entry in enumerate(copy.deepcopy(entries)):
             entry.update(name=f"test-{i}", server="127.0.0.1")
             if entry["type"] == "naive":
-                entry.update(sni="onevpn.test", ca=Path("/root/ca.crt").read_text())
+                entry["sni"] = "onevpn.test"
+                if not concord:
+                    entry["ca"] = Path("/root/ca.crt").read_text()
+            if concord and entry["type"] in ("naive", "hysteria2", "tuic"):
+                entry["fingerprint"] = pin
             entry.pop("ports", None)
             entry.pop("hop-interval", None)
             nodes.append(entry)
@@ -59,8 +69,9 @@ def sessions(entries, ipv6=False):
                                   port=16000 + i, proxy=entry["name"]))
         settings = dict(proxies=nodes, listeners=listeners, rules=["MATCH,REJECT"], ipv6=True)
         (tmp / "config.yaml").write_text(yaml.safe_dump(settings))
-        engine = sp.Popen([os.environ.get("MIHOMO", "/usr/local/bin/mihomo"), "-d", tmp],
-                          stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        client = [os.environ["CONCORD"], "run"] if concord else [os.environ.get("MIHOMO", "/usr/local/bin/mihomo")]
+        engine = sp.Popen([*client, "-d", tmp, "-f", str(tmp / "config.yaml")],
+                          cwd=tmp, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(engine.wait, timeout=8)
         stack.callback(engine.terminate)
         ready(engine, listeners)
@@ -74,7 +85,7 @@ def sessions(entries, ipv6=False):
         assert engine.poll() is None
 
 
-def verify(allow, reject=()):
+def verify(allow, reject=(), *, concord=False):
     # Fresh client, transport and application sockets for every assertion. An
     # invalid profile or a stopped server must never count as proof of revocation.
     assert allow
@@ -84,19 +95,21 @@ def verify(allow, reject=()):
             return send(conn)
         except (OSError, http.client.HTTPException) as exc:
             return type(exc).__name__
-    with sessions(entries) as connections, concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+    with sessions(entries, concord=concord) as connections, concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         outcomes = list(pool.map(probe, connections))
     mismatch = [f"{i}/{node['type']}/{outcomes[i]}" for i, node in enumerate(entries)
                 if (outcomes[i] is True) != (i < len(allow))]
     assert not mismatch, mismatch
 
 
-def baseline():
+def baseline(concord=False):
     docs = profiles()
-    verify([node for entries in docs.values() for node in entries])
+    verify([node for entries in docs.values() for node in entries], concord=concord)
     print("PASS baseline", len(docs), "subscriptions, all real transports")
 
 
 if __name__ == "__main__":
     require_lab()
-    baseline()
+    if sys.argv[2:] not in ([], ["--concord"]):
+        sys.exit("usage: --disposable-qemu [--concord]")
+    baseline(concord=bool(sys.argv[2:]))

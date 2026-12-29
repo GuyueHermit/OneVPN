@@ -1,4 +1,4 @@
-"""Prepare pinned Linux amd64 integration binaries and routing snapshot. No sudo or system install."""
+"""Prepare pinned Linux amd64 or arm64 integration binaries and routing snapshot. No sudo or system install."""
 import argparse
 import gzip
 import hashlib
@@ -18,10 +18,18 @@ RAW = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat"
 RULES = {"category-ads.yaml": "geosite/category-ads.yaml", "category-ads.mrs": "geosite/category-ads.mrs",
          "geo-geosite-cn.yaml": "geosite/cn.yaml", "geosite.mrs": "geosite/cn.mrs",
          "geoip.mrs": "geoip/cn.mrs", "gfw.mrs": "geosite/gfw.mrs"}
-MIHOMO = ("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-v1-v1.19.36.gz",
-          "5777e4707c64d3b49767509e052783345353d676df04652c50ac4795526f2f0d")
-CONCORD = ("https://github.com/concord-net/FlClash/releases/download/v0.9.7/FlClash-0.9.7-linux-amd64.deb",
-           "e4a6f40e77fd4d8653c98675012f2290602e8af73bde0f6e3750c62de740a999")
+MIHOMO = {
+    "amd64": ("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-v1-v1.19.36.gz",
+              "5777e4707c64d3b49767509e052783345353d676df04652c50ac4795526f2f0d"),
+    "arm64": ("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-arm64-v1.19.36.gz",
+              "8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925"),
+}
+CONCORD = {
+    "amd64": ("https://github.com/concord-net/FlClash/releases/download/v0.9.7/FlClash-0.9.7-linux-amd64.deb",
+              "e4a6f40e77fd4d8653c98675012f2290602e8af73bde0f6e3750c62de740a999"),
+    "arm64": ("https://github.com/concord-net/FlClash/releases/download/v0.9.7/FlClash-0.9.7-linux-arm64.deb",
+              "36b2aae18cb75281251a520d6c528b2d6159a7044d1bb6153c8e5ba7a6130673"),
+}
 
 
 def fetch(folder, url, expected, offline, filename=None):
@@ -60,26 +68,27 @@ def main():
         fetch(rules, url, digest, args.offline, name)
     if args.rules_only:
         return
-    if not sys.platform.startswith("linux") or os.uname().machine != "x86_64":
-        cli.error("binary fixture requires Linux amd64")
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine) if sys.platform == "linux" else None
+    if arch not in MIHOMO:
+        cli.error("binary fixture requires Linux amd64 or arm64")
     cache = root / "cache"
     cache.mkdir(exist_ok=True)
     for name in (("caddy",) if args.browser_only else ("sing-box", "caddy")):
         repo, version, pattern, hashes = release.PACKAGES[name]
-        url = f"https://github.com/{repo}/releases/download/v{version}/" + pattern.format(v=version, arch="amd64")
-        archive = fetch(cache, url, hashes["amd64"], args.offline)
+        url = f"https://github.com/{repo}/releases/download/v{version}/" + pattern.format(v=version, arch=arch)
+        archive = fetch(cache, url, hashes[arch], args.offline)
         with tempfile.TemporaryDirectory(dir=root) as td:
             tmp = Path(td) / name
-            release.extract(archive, hashes["amd64"], name, tmp)
+            release.extract(archive, hashes[arch], name, tmp)
             os.replace(tmp, root / name)
     if args.browser_only:
         print("CADDY=" + str(root / "caddy"))
         return
     with tempfile.TemporaryDirectory(dir=root) as td:
         tmp = Path(td)
-        with gzip.open(fetch(cache, *MIHOMO, args.offline)) as src, (tmp / "mihomo").open("xb") as dst:
+        with gzip.open(fetch(cache, *MIHOMO[arch], args.offline)) as src, (tmp / "mihomo").open("xb") as dst:
             shutil.copyfileobj(src, dst)
-        subprocess.run(["dpkg-deb", "-x", fetch(cache, *CONCORD, args.offline), tmp], check=True)
+        subprocess.run(["dpkg-deb", "-x", fetch(cache, *CONCORD[arch], args.offline), tmp], check=True)
         for name, path in (("mihomo", tmp / "mihomo"), ("concord", tmp / "opt/FlClash/FlClashCore")):
             if path.is_symlink() or not path.is_file():
                 raise ValueError("invalid binary")

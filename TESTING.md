@@ -32,7 +32,7 @@ diff -r "$out/a" "$out/b"
 
 ### 浏览器与实际内核
 
-[工作流](.github/workflows/verify.yml) 在推送和拉取请求上先执行快检，再并行运行以下两组。Linux amd64、Python 3.12 依赖及 wheel 摘要见 [browser-requirements.txt](tests/browser-requirements.txt)。浏览器修订版由 Playwright 固定。内核、Caddy 及五份规则和地理数据的来源与校验值见 [dependencies.py](tests/dependencies.py)、[release.py](release.py) 和 [rules.sha256](tests/rules.sha256)。
+[工作流](.github/workflows/verify.yml) 在推送和拉取请求上先执行快检，再并行运行以下两组。Linux amd64、Python 3.12 依赖及 wheel 摘要见 [browser-requirements.txt](tests/browser-requirements.txt)。浏览器修订版由 Playwright 固定。Linux amd64 和 arm64 的内核、Caddy 及七份规则和地理数据的来源与校验值见 [dependencies.py](tests/dependencies.py)、[release.py](release.py) 和 [rules.sha256](tests/rules.sha256)。
 
 ```bash
 python3 -m venv "$out/venv"
@@ -73,6 +73,8 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 指定旧版或待测版 | `migration`、`downgrade` | 从旧版升级和主动降级分别观察 |
 | 受控门户、有独立设备且空缓存 | `portal`、`portal -- --pressure` | 55 个包、配额、并发和慢读者 |
 | 连续观察，不同故障分别计时 | `soak` | 默认 86400 秒，`--output` 指向新的 JSONL 文件 |
+
+要在两种内核上逐一核对主账号与独立设备的新连接，可先运行 `python3 -B tests/verify.py vm --disposable-qemu --case identity`，再追加 `-- --concord` 运行一次。两种客户端用各自的命令和本地证书校验参数，不会跳过 TLS 验证。
 
 例如，`python3 -B tests/verify.py vm --disposable-qemu --case deployment` 不带子参数时运行整套回滚、重复安装、轮换及命令检查。只验证某项故障时，在命令末尾添加 `-- subscription` 或 `-- kill`。重复安装随整套测试运行。
 
