@@ -34,7 +34,11 @@ class Egress(unittest.TestCase):
         stack.enter_context(patch.object(app.exposure, "plan", return_value={}))
         self.journal = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "pending.json"
         stack.enter_context(patch.object(app, "LIVE", self.journal.parent / "current"))
+        stack.enter_context(patch.object(app, "DATA", self.journal.parent))
+        stack.enter_context(patch.object(app.exposure, "LIVE", app.LIVE))
+        stack.enter_context(patch.object(app.portal, "ROOT", self.journal.parent / "assets"))
         stack.enter_context(patch.object(app.performance, "STATE", self.journal.parent / "udp.json"))
+        stack.enter_context(patch.object(app.performance, "CONF", self.journal.parent / "udp.conf"))
         stack.enter_context(patch.object(app.deployment, "JOURNAL", self.journal))
         self.calls = []
         for module, key in ((app.svc, "preflight"), (app, "staging"), (app.release, "install_bins"),

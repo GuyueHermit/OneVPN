@@ -146,6 +146,7 @@ class Diagnostics(unittest.TestCase):
         folder = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.object(pf, "PROC", folder))
         self.stack.enter_context(patch.object(pf, "SYS", folder))
+        self.stack.enter_context(patch.object(deployment, "JOURNAL", folder / "pending.json"))
         self.out = self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         (folder/"net").mkdir()
         (folder/"net/snmp").write_text("Tcp: unused\nUdp: " + " ".join(pf.FIELDS) + "\nUdp: 1 2 3 4 5 6\n")
@@ -203,6 +204,7 @@ class Diagnostics(unittest.TestCase):
 
     def test_non_root_read_only_queries(self):
         with patch.object(onevpn, "read_state", side_effect=PermissionError), \
+             patch.object(pf, "record", side_effect=PermissionError), \
              patch.object(onevpn, "network_status"), patch.object(pf, "status") as status, \
              patch.object(onevpn, "setup_dirs") as create, patch.object(pf, "apply") as apply, \
              patch.object(sys, "argv", ["onevpn", "performance"]):

@@ -23,9 +23,10 @@ class Cache(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        root = patch.object(d, "ROOT", self.root)
-        root.start()
-        self.addCleanup(root.stop)
+        for name, path in (("ROOT", self.root), ("QUOTA", self.root / "quota")):
+            override = patch.object(d, name, path)
+            override.start()
+            self.addCleanup(override.stop)
         self.data = b"MZtest"
         self.version = "1.2.3"
         self.mode = ""

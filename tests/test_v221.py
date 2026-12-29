@@ -31,6 +31,8 @@ class Isolated(unittest.TestCase):
         for mod in (fw, app, svc, d):
             self.mock(mod, "LIVE", self.tmp / "current")
         self.mock(d, "JOURNAL", self.tmp / "pending.json")
+        self.mock(app, "DATA", self.tmp)
+        self.mock(app.portal, "ROOT", self.tmp / "assets")
         self.mock(app.kernel, "read_state", return_value={})
         self.mock(app.bbr, "current", return_value="cubic")
         self.mock(app, "network_status", return_value={"ipv4": True, "ipv6": True})

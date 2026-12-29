@@ -166,7 +166,11 @@ class Tests(unittest.TestCase):
         stack.enter_context(patch.object(onevpn, "staging", return_value=contextlib.nullcontext("candidate")))
         stack.enter_context(patch.object(onevpn, "LIVE", Path(stack.enter_context(tempfile.TemporaryDirectory()))))
         stack.enter_context(patch.object(onevpn.exposure, "LIVE", onevpn.LIVE))
+        stack.enter_context(patch.object(onevpn, "DATA", onevpn.LIVE))
+        stack.enter_context(patch.object(onevpn.portal, "ROOT", onevpn.LIVE / "assets"))
+        stack.enter_context(patch.object(onevpn.deployment, "JOURNAL", onevpn.LIVE / "pending.json"))
         stack.enter_context(patch.object(onevpn.performance, "STATE", onevpn.LIVE / "udp.json"))
+        stack.enter_context(patch.object(onevpn.performance, "CONF", onevpn.LIVE / "udp.conf"))
         stack.enter_context(patch.object(onevpn.kernel, "read_state", return_value={}))
         stack.enter_context(patch.object(bbr, "current", return_value="cubic"))
         self.cfg = config("--mode", "full", "--no-naive")
@@ -676,6 +680,8 @@ class Tests(unittest.TestCase):
             args = onevpn.parser().parse_args(["install", "--host", "vpn.example.org", "--accept-tos", *opts])
             with patch.object(onevpn, "read_state", return_value=(None, None)), \
                  patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
+                 patch.object(services, "random_hop", side_effect=RuntimeError("no nft")), \
+                 patch.object(onevpn.exposure, "plan", return_value={}), \
                  patch.object(release, "install_bins"), patch.object(certs, "obtain", return_value=("crt","key")), \
                  patch.object(onevpn, "activate") as activate, patch.object(profiles, "keypair", example_keys), \
                  contextlib.redirect_stdout(io.StringIO()):

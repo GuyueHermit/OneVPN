@@ -2,6 +2,7 @@
 import copy
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 from test_v255 import Local, args
@@ -34,6 +35,9 @@ class NetworkTransactions(Local):
         (folder / (name + ".json")).write_text(json.dumps(value))
 
     def stage(self):
+        installed = Path("/opt/onevpn/onevpn.py")
+        is_file = Path.is_file
+        self.set(Path, "is_file", lambda path: path == installed or is_file(path))
         self.tx.rmdir()
         for folder in (self.live, self.candidate):
             self.store(folder, "state", {"settings": self.cfg})

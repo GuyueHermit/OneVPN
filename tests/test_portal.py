@@ -296,6 +296,7 @@ class Packages(unittest.TestCase):
                     call.assert_called_once_with("https://api.github.com/repos/" + repo + "/releases/latest")
                 self.assertEqual(info, (version, digest, len(payload)))
                 with tempfile.TemporaryDirectory() as tmp, patch.object(cache, "ROOT", Path(tmp)), \
+                        patch.object(cache, "QUOTA", Path(tmp) / "quota"), \
                         patch.object(cache, "fetch", return_value=io.BytesIO(payload)) as call:
                     path = Path(tmp) / (key + ".pkg")
                     cache.replace(path, key, info)

@@ -227,6 +227,7 @@ def verify(browser, server, device="win", low_memory=False):
         # Real acquire + Handler across the full 30 s cold-cache cooldown, only the upstream is synthetic.
         server.mode, server.stamps = "real", []
         with tempfile.TemporaryDirectory() as folder, patch.object(downloads, "ROOT", Path(folder)), \
+                patch.object(downloads, "QUOTA", Path(folder) / "quota"), \
                 patch.object(downloads, "CHECKS", {}), patch.object(downloads, "VERIFIED", {}), \
                 patch.object(downloads, "current", side_effect=[OSError(), (VERSION, TAG.strip('"'), len(DATA))]) as get, \
                 patch.object(downloads, "fetch", side_effect=lambda _: io.BytesIO(DATA)):

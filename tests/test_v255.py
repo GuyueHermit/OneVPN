@@ -42,6 +42,9 @@ class Local(unittest.TestCase):
             self.set(module, "LIVE", self.live)
             self.set(module, "DATA", self.root)
         self.set(d, "TX", self.tx)
+        self.set(app, "CLI", self.root / "onevpn")
+        self.set(app.portal, "ROOT", self.root / "assets")
+        self.set(app.exposure, "LIVE", self.live)
         self.set(d, "JOURNAL", self.pending)
         self.set(d, "atomic", lambda path, body, *a: path.write_text(body, encoding="utf-8"))
         # Upgrade fixture from v2.5.6, independent of the current defaults.
@@ -519,7 +522,12 @@ class MigrationAndDiagnosis(Local):
         self.assertNotIn(self.cred["token"], self.out.getvalue())
 
     def test_cannot_reuse_when_loaded_credentials_are_unavailable(self):
-        self.assertFalse(svc.running_matches(svc.WEB, self.live, self.root))
+        self.set(svc, "UNITS", self.root)
+        self.set(svc, "PROC", self.root / "proc")
+        (self.root / svc.WEB).write_text(svc.service(svc.WEB), encoding="utf-8")
+        info = f"MainPID=473\nActiveState=active\nFragmentPath={self.root / svc.WEB}\nNeedDaemonReload=no"
+        with patch.object(subprocess, "check_output", return_value=info):
+            self.assertFalse(svc.running_matches(svc.WEB, self.live, self.root))
         (self.live / "web.json").write_text("{}")
         with patch.object(subprocess, "check_output", side_effect=OSError):
             self.assertFalse(svc.running_matches(svc.WEB, self.live, self.root))
