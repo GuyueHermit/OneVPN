@@ -1,0 +1,116 @@
+"""Build and run the OneClash 1.3.6 bridges from an immutable source archive in a temporary directory."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+REV = "ec873f7d20bbde8be757826a515ec4aecd7a498f"
+RESOURCE_SHA256 = {
+    ".cache/mihomo/win-x64.br": "a7795d796fc476ab9164d4dd18ed7cc339863817fcc145b0803181a08e8f69d8",
+    "vendor/geodata/geoip.metadb.br": "d97d59731033b276fca8757f3eb84be1165ca67ab986cab83907d704ba178e0d",
+    "vendor/geodata/GeoIP.dat.br": "e776fa336e6d5c8a7edd75441b22c9ac9153f9e6f14e24eacdcac8c2b20f83dd",
+    "vendor/geodata/GeoSite.dat.br": "06852cc6f571c8f104c999718fb23f7378ff4890c1a6ce37e8fbf84ce281930c",
+    "vendor/geodata/ASN.mmdb.br": "43c119de10c92ee2fe3e1471846ccaa17ce27f3453b7a60074cc5dbe4a984104",
+}
+ANDROID_SHA256 = {
+    "json": "dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79",
+    "yaml": "2e194eba45a67dee19a4e272f4a04b18de8054e9f598b094382f6dae0b0e4b5e",
+    "sdk": "d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a",
+}
+
+
+def pinned(path, expected):
+    if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError("missing or unverified renderer dependency")
+    return path.resolve()
+
+
+def execute(stage, root, env, *cmd):
+    result = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    if result.returncode:
+        raise RuntimeError(f"{stage} failed (code {result.returncode})")
+    print("PASS", stage, flush=True)
+
+
+def desktop(root, env, args):
+    for name, expected in RESOURCE_SHA256.items():
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(pinned(args.source / name, expected), target)
+    shutil.copyfile(HERE / "OneVpnBridge.cs", root / "tests/OneVpnBridge.cs")
+    project = root / "tests/OneClash.Tests.csproj"
+    data = project.read_text(encoding="utf-8")
+    if data.count("<OutputType>Exe</OutputType>") != 1 or "<StartupObject>" in data:
+        raise ValueError("unexpected test project")
+    project.write_text(data.replace("<OutputType>Exe</OutputType>",
+                       "<StartupObject>OneClash.Tests.OneVpnBridge</StartupObject><OutputType>Exe</OutputType>"),
+                       encoding="utf-8")
+    dotnet = os.environ.get("DOTNET") or shutil.which("dotnet")
+    if not dotnet:
+        raise ValueError("missing .NET SDK")
+    env.update(DOTNET_CLI_HOME=str(root / "cli"), DOTNET_GENERATE_ASPNET_CERTIFICATE="0",
+               DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1",
+               NUGET_PACKAGES=str(root / "packages"), NUGET_HTTP_CACHE_PATH=str(root / "http"))
+    feed = ["--source", args.nuget.resolve(), "-p:NuGetAudit=false"] if args.nuget else []
+    execute("locked restore", root, env, dotnet, "restore", project, "--locked-mode", *feed)
+    execute("desktop bridge", root, env, dotnet, "build", project, "--no-restore", "--disable-build-servers",
+            "-p:UseSharedCompilation=false")
+    env.update(DOTNET=dotnet, ONECLASH_TESTS=str(root / "tests/bin/Debug/net10.0-windows/OneClash.Tests.dll"))
+
+
+def mobile(root, env, args):
+    libraries = os.pathsep.join(str(pinned(getattr(args, name), sha)) for name, sha in ANDROID_SHA256.items())
+    classes = root / "classes"
+    classes.mkdir()
+    # A real org.json implementation must precede the Android SDK stubs at runtime.
+    javac, java = (args.jdk.resolve() / name for name in ("javac", "java"))
+    execute("Android bridge", root, env, javac, "-encoding", "UTF-8", "-cp", libraries,
+            "-sourcepath", root / "android/src", "-d", classes, HERE / "OneVpnBridge.java")
+    env.update(JVM=str(java), ONECLASH_CLASSPATH=str(classes) + os.pathsep + libraries)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("platform", choices=("win", "android"))
+    cli.add_argument("--source", type=Path, required=True, help="read-only OneClash Git repo containing v1.3.6")
+    cli.add_argument("--output", type=Path, required=True, help="new directory for anonymous JSON results")
+    cli.add_argument("--nuget", type=Path, help="optional offline package feed")
+    cli.add_argument("--jdk", type=Path, help="JDK 21 bin directory")
+    for name in ANDROID_SHA256:
+        cli.add_argument("--" + name, type=Path, help=name + " JAR")
+    cli.add_argument("--quick", action="store_true", help="functional smoke only, not a timing measurement")
+    args = cli.parse_args()
+    if args.platform == "android" and not all((args.jdk, args.json, args.yaml, args.sdk)):
+        cli.error("Android bridge requires --jdk, --json, --yaml, --sdk")
+    args.output = args.output.resolve()
+    args.output.mkdir()
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        archive = root / "source.zip"
+        execute("pinned source", root, env, "git", "-C", args.source.resolve(), "archive", "--format=zip",
+                "--output", archive, REV, "src", "tests", "global.json", "assets", "vendor", "android/src")
+        with zipfile.ZipFile(archive) as src:
+            src.extractall(root)
+        (desktop if args.platform == "win" else mobile)(root, env, args)
+        for label, action, flags in (("policies", "matrix", []), ("mihomo", "e2e", []),
+                                     ("concord", "e2e", ["--concord"])):
+            if args.quick and action == "e2e":
+                flags.append("--quick")
+            execute(args.platform + "." + label, root, env, sys.executable, "-B", HERE.parent / "interop_client.py",
+                    action, args.platform, "--output", args.output / (label + ".json"), *flags)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
+        sys.exit("Renderer verification stopped: " + message)
