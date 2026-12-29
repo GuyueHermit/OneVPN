@@ -52,8 +52,8 @@ def sync(path):
 def atomic(path, text, mode=0o600, exclusive=False):
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8") if isinstance(text, str) else text)
             f.flush()
             os.fchmod(fd, mode)
             os.fsync(fd)
@@ -227,7 +227,12 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
             sync(target.parent)
         d = scratch[target.parent]
         new, backup = d / target.name, d / (target.name + ".original")
-        if isinstance(source, Path):
+        if source is None:
+            if target.parent != Path("/opt/onevpn/assets") or not re.fullmatch(r"[0-9a-f]{64}\.(css|js|webp|png)", target.name):
+                raise ValueError("只允许移除已确认归属的旧门户资源。")
+            if before and before[0] != target.stem:
+                raise ValueError("门户资源内容被修改，已停止。")
+        elif isinstance(source, Path):
             os.link(source, new)
             sync(new)
         else:
@@ -271,7 +276,10 @@ def publish(log):
         target, stage = Path(item["target"]), Path(item["staged"])
         if fingerprint(target) != item["before"]:
             raise RuntimeError(f"部署期间文件被修改 {target}")
-        stage.replace(target)
+        if item["after"] is None:
+            target.unlink()
+        else:
+            stage.replace(target)
         sync(target.parent)
     if log["files"]:
         ctl("daemon-reload")

@@ -904,7 +904,8 @@ def documents(settings, cred, cert, key):
                           "X-Content-Type-Options": ["nosniff"]}}}]})
     if common:
         routes[0]["handle"].append({"handler": "vars", **{key: part for part, key in common.items()}})
-    routes[-1:-1] = import_styles(tokens)  # No credential in the shared script or stylesheet.
+    routes[-1:-1] = portal.file_routes(tokens, settings.get("portal_previous", ()))
+    routes[-1:-1] = import_styles(tokens)
     return config, web, docs
 
 

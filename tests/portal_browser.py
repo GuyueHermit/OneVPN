@@ -30,13 +30,16 @@ def test(browser, device, width, *, script=True):
                nodes=profiles.RECOMMENDED)
     html = profiles.import_route(cfg, "browser-test")["handle"][0]
     platform = "ios" if device == "ipad" else device
-    assets = {"clash.yaml": ("text/html", html["body"]), "base.css": ("text/css", portal.IMPORT_CSS),
-              "copy.js": ("text/javascript", portal.COPY_JS), "import.css": ("text/css", "." + platform + "{order:-1;}")}
+    assets = {"clash.yaml": ("text/html", html["body"]), "import.css": ("text/css", "." + platform + "{order:-1;}")}
     errors, speed = [], []
 
     def serve(route):
         url = route.request.url
         key = urlsplit(url).path.split("/")[-1]
+        if url == "https://onevpn.test/assets/" + key and key in portal.ASSETS:
+            assert "referer" not in route.request.headers
+            return route.fulfill(body=portal.ASSETS[key], content_type=portal.MIME[key.split(".")[-1]],
+                                 headers={"Referrer-Policy": "no-referrer"})
         if url.startswith(BASE) and key == "speed":
             speed.append(url)
             return route.fulfill(body=bytes((2 << 20) if len(speed) == 1 else 2048))
@@ -79,7 +82,7 @@ def test(browser, device, width, *, script=True):
               };
               const bg = selector => getComputedStyle(document.querySelector(selector)).backgroundImage;
               const brand = bg('.brand span');
-              return brand === bg('.mark.oc') && brand.startsWith('url("data:image/png;base64,')
+              return brand === bg('.mark.oc') && brand.startsWith('url("https://onevpn.test/assets/')
                 && await decode(brand.slice(5, -2), 256)
                 && await decode(document.querySelector('link[rel="icon"]').href, 64);
             }""")

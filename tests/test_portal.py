@@ -68,14 +68,15 @@ class Browser(unittest.TestCase):
         html = self.route()["handle"][0]["body"]
         self.assertIn(f'<link rel="icon" type="image/png" sizes="64x64" href="{portal.FAVICON}">', html)
         self.assertIn(".brand span,.mark.oc{background:var(--oneclash)", portal.IMPORT_CSS)
-        self.assertEqual(portal.IMPORT_CSS.count(portal.ONECLASH_PNG), 1)
+        self.assertEqual(portal.IMPORT_CSS.count(portal.MARK), 1)
+        self.assertNotIn("data:image", portal.IMPORT_CSS)
         self.assertNotIn(portal.ONECLASH_PNG, html)
-        self.assertTrue(portal.FAVICON.startswith("data:image/png;base64,"))
+        self.assertTrue(portal.FAVICON.startswith("/assets/"))
         for icon, expected in (
-            (portal.ONECLASH_PNG, "1e9b673c8406963797dcfda55c2d44fd774375fefacd1f06d166eed060ff39bb"),
-            (portal.FAVICON.split(",", 1)[1], "3581e4943ef6be7d494ffbc70de057dad9c8c2b2c9772cdbae3f97897124702e"),
+            (portal.MARK, "1e9b673c8406963797dcfda55c2d44fd774375fefacd1f06d166eed060ff39bb"),
+            (portal.FAVICON, "3581e4943ef6be7d494ffbc70de057dad9c8c2b2c9772cdbae3f97897124702e"),
         ):
-            data = base64.b64decode(icon, validate=True)
+            data = portal.ASSETS[icon.split("/")[-1]]
             self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
 
     def test_oneclash_installer_and_launcher(self):
@@ -83,7 +84,7 @@ class Browser(unittest.TestCase):
         self.assertIn("离线安装包 · 含运行库", text)
         self.assertIn("安装并打开 OneClash", text)
         self.assertNotIn("Windows 独立版", text)
-        self.assertIn("--oneclash:url(\"data:image/png;base64,", portal.IMPORT_CSS)
+        self.assertIn('--oneclash:url("' + portal.MARK, portal.IMPORT_CSS)
         self.assertIn(".mark.oc{background:var(--oneclash)", portal.IMPORT_CSS)
         for cpu, arch in (("amd64", "x64"), ("arm64", "arm64")):
             key = "windows-oneclash-" + cpu

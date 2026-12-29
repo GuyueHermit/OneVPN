@@ -759,7 +759,7 @@ class Tests(unittest.TestCase):
         self.assertNotIn('href="' + url + '"', page["body"])
         digest = "sha256-" + base64.b64encode(hashlib.sha256(profiles.COPY_JS.encode()).digest()).decode()
         self.assertEqual(page["body"].count("<script"), 1)
-        self.assertIn(f'<script src="copy.js" integrity="{digest}" defer></script>', page["body"])
+        self.assertIn(f'<script src="{profiles.portal.SCRIPT}" integrity="{digest}" defer></script>', page["body"])
         self.assertIn(f"script-src '{digest}';", page["headers"]["Content-Security-Policy"][0])
         self.assertNotIn(self.cred["wg_client"]["private"], page["body"])
         self.assertEqual(page["headers"]["Referrer-Policy"], ["no-referrer"])
@@ -1012,7 +1012,16 @@ class Tests(unittest.TestCase):
         web = json.loads(self.files["web.json"])
         self.assertTrue(web["admin"]["disabled"])
         routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
-        self.assertTrue(all(self.cred["token"] in r["match"][0]["path"][0] for r in routes[:-1]))
+        public = {"/assets/" + name for name in profiles.portal.ASSETS}
+        for route in routes[:-1]:
+            paths = route["match"][0]["path"]
+            if route["handle"][-1]["handler"] == "file_server":
+                self.assertEqual(len(paths), 1)
+                public.remove(paths[0])
+                self.assertNotIn(self.cred["token"], repr(route))
+            else:
+                self.assertTrue(all(self.cred["token"] in path for path in paths))
+        self.assertFalse(public)
         self.assertEqual(404, routes[-1]["handle"][0]["status_code"])
 
     def test_reality_only_and_custom_ports(self):

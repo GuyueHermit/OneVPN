@@ -27,6 +27,7 @@ from pathlib import Path
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import profiles as p
+import portal
 
 HOST = "127.0.0.1" if "--ip" in sys.argv else "localhost"
 M = os.getenv("MIHOMO", "mihomo")
@@ -87,6 +88,17 @@ def pick(used, network="tcp"):
         used.add(port)
         return port
     raise RuntimeError("No free test port")
+
+
+def local_assets(web, folder):
+    folder.mkdir(exist_ok=True)
+    for name, body in portal.ASSETS.items():
+        (folder / name).write_bytes(body)
+    for route in web["apps"]["http"]["servers"]["subscription"]["routes"]:
+        for entry in route["handle"]:
+            if entry["handler"] == "file_server":
+                assert entry["root"] == str(portal.ROOT)
+                entry["root"] = str(folder)
 
 
 def wait_ready(port, processes):
@@ -211,6 +223,7 @@ def main(root):
             server["inbounds"].append(dict(naive, tag="quic-only", listen_port=quic_port, network="udp"))
         server["log"]["level"] = "info"
         web = json.loads(files["web.json"])
+        local_assets(web, root / "assets")
         web["apps"]["http"]["servers"]["subscription"]["listen"] = [IP + ":" + str(ports["web"])]
         Path("local.json").write_text(json.dumps(server))
         Path("caddy.json").write_text(json.dumps(web))
@@ -226,6 +239,14 @@ def main(root):
                     res = http.client.HTTPResponse(conn)
                     res.begin()
                     assert res.status == status, (res.status, status)
+                    if status == 200 and path.startswith("/assets/"):
+                        assert res.getheader("Cache-Control") == "public, max-age=31536000, immutable"
+                        assert res.getheader("X-Content-Type-Options") == "nosniff"
+                        assert res.getheader("Referrer-Policy") == "no-referrer"
+                        assert res.getheader("Content-Type") == portal.MIME[path.split(".")[-1]]
+                        data = res.read()
+                        assert data == portal.ASSETS[path.split("/")[-1]]
+                        return data.decode() if path.endswith((".js", ".css")) else data
                     if status == 200:
                         assert "no-store" in res.getheader("Cache-Control")
                         assert "User-Agent" in res.getheader("Vary")
@@ -235,8 +256,11 @@ def main(root):
                             assert "Accept" in res.getheader("Vary")
                     return res.read().decode("utf-8")
 
-        for path in ("/", "/s/wrong/clash.yaml", "/server.json", "/s/" + credentials["token"] + "/server.json"):
+        for path in ("/", "/s/wrong/clash.yaml", "/server.json", "/s/" + credentials["token"] + "/server.json",
+                     "/assets/", "/assets/other.js", "/assets/server.json", "/assets/../state.json"):
             get(path, 404)
+        for name in portal.ASSETS:
+            get("/assets/" + name, 200)
         primary = "/s/" + credentials["token"] + "/clash.yaml"
         for agent in ("clash.meta/v1.19.36 OneClash/1.2.0", "clash.meta/v1.19.36", "FlClash/0.9.7", "ClashMetaForAndroid", "Clash-Verge", "unknown"):
             assert get(primary, 200, agent) == files["clash.yaml"]
@@ -248,9 +272,9 @@ def main(root):
             page = get(primary, 200, agent, "text/html,application/xhtml+xml")
             assert f'shadowrocket://config/add/https://{HOST}:{ports["web"]}{dedicated}' in page
             assert page.count("<script") == 1 and "PRIVATE KEY" not in page
-            js = get(primary.replace("clash.yaml", "copy.js"), 200, agent)
+            js = get(portal.SCRIPT, 200, agent)
             digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
-            assert f'<script src="copy.js" integrity="sha256-{digest}" defer></script>' in page
+            assert f'<script src="{portal.SCRIPT}" integrity="sha256-{digest}" defer></script>' in page
             assert "navigator.clipboard.writeText" in js and "一键复制链接" in page
             get("/s/wrong/copy.js", 404)
             assert get(dedicated, 200, agent, "text/html") == files["shadowrocket.yaml"]
@@ -279,11 +303,11 @@ def main(root):
         assert get(primary, 200, windows) == files["clash.yaml"]
         assert get(primary, 200, "Clash-Verge", "text/html") == files["clash.yaml"]
         css = get(primary.replace("clash.yaml", "import.css"), 200, windows)
-        assert "body{margin:0" in get(primary.replace("clash.yaml", "base.css"), 200, windows)
+        assert "body{margin:0" in get(portal.STYLE, 200, windows)
         assert ".win{order:-1;" in css
         linux = "Mozilla/5.0 (X11; Linux x86_64) Firefox/140"
         assert ".linux{order:-1;" in get(primary.replace("clash.yaml", "import.css"), 200, linux)
-        assert "nextHopProtocol" in get(primary.replace("clash.yaml", "copy.js"), 200, linux)
+        assert "nextHopProtocol" in get(portal.SCRIPT, 200, linux)
         for kind in ("speed", "linux-amd64-deb", "linux-arm64-rpm", "linux-arm64-appimage"):
             get("/s/wrong/" + kind, 404)
         for kind in ("windows", "android", "macos-fl-arm64", "android-meta-arm64", "windows-fl-amd64",

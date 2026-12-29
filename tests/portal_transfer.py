@@ -69,15 +69,16 @@ class Fixture(BaseHTTPRequestHandler):
         key = self.path[len(PREFIX):]
         if self.path == "/favicon.ico":
             return self.send(204, b"")
+        if self.path.startswith("/assets/"):
+            name = self.path.removeprefix("/assets/")
+            if name in portal.ASSETS and not self.headers.get("Referer"):
+                return self.send(200, portal.ASSETS[name], {"Content-Type": portal.MIME[name.split(".")[-1]],
+                                                           "Referrer-Policy": "no-referrer"})
         if self.path.startswith(PREFIX):
             if key == "clash.yaml":
                 return self.send(200, HTML["body"].encode(), {k: v[0] for k, v in HTML["headers"].items()})
             if key == "import.css":
                 return self.send(200, b"." + self.server.device.encode() + b"{order:-1}", {"Content-Type": "text/css"})
-            if key in ("base.css", "copy.js"):
-                script = key == "copy.js"
-                return self.send(200, (portal.COPY_JS if script else portal.IMPORT_CSS).encode(),
-                                 {"Content-Type": "text/javascript; charset=utf-8" if script else "text/css"})
             if key in downloads.OFFICIAL.values():
                 return self.package(key)
         self.server.errors.append("unexpected path " + self.path)

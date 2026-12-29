@@ -10,6 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 import kernel
+import portal
 
 from profiles import NODES, PORTS, bindings, transports
 
@@ -507,6 +508,28 @@ def verify_web(settings, token, documents, *, leaf=None):
                     raise RuntimeError("HTTPS 订阅校验未通过 " + filename)
 
 
+def verify_assets(settings):
+    """Check the live responses and their cache boundary independently of private data."""
+    context = ssl.create_default_context()
+    host = settings["host"]
+    for name, expected in portal.ASSETS.items():
+        path = portal.ROOT / name
+        if (portal.ROOT.is_symlink() or path.is_symlink() or not path.is_file()
+                or path.stat().st_size != len(expected) or path.read_bytes() != expected):
+            raise RuntimeError("门户资源丢失或被替换，请核对 /opt/onevpn/assets。")
+        with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=4) as tcp:
+            with context.wrap_socket(tcp, server_hostname=host) as conn:
+                conn.sendall((f"GET /assets/{name} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").encode())
+                response = http.client.HTTPResponse(conn)
+                response.begin()
+                if (response.status != 200 or response.getheader("Cache-Control") != "public, max-age=31536000, immutable"
+                        or response.getheader("Referrer-Policy") != "no-referrer"
+                        or response.getheader("Content-Type") != portal.MIME[name.split(".")[-1]]
+                        or response.getheader("X-Content-Type-Options") != "nosniff"
+                        or response.read(len(expected) + 1) != expected):
+                    raise RuntimeError("门户资源内容或响应头异常，请核对 Caddy 配置。")
+
+
 def verify_naive(settings, docs):
     # Detect a stale Beta layout and incorrect transport flags before trusting
     # an HTTPS response that happens to match an equally stale on-disk file.
@@ -541,8 +564,10 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
         raise RuntimeError("缺少完整订阅。")
     verify_naive(settings, docs)
     leaf = None
+    assets = False
     if (directory / "web.json").is_file():
         web = json.loads((directory / "web.json").read_text(encoding="utf-8"))
+        assets = "file_server" in (directory / "web.json").read_text(encoding="utf-8")
         chain = web["apps"]["tls"]["certificates"]["load_pem"][0]["certificate"]
         _, begin, chain = chain.partition("-----BEGIN CERTIFICATE-----")
         pem, end, _ = chain.partition("-----END CERTIFICATE-----")
@@ -561,6 +586,8 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
             if stale:
                 raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
             verify_web(settings, token, docs, leaf=leaf)
+            if assets:
+                verify_assets(settings)
             break
         except (OSError, RuntimeError, http.client.HTTPException):
             if time.monotonic() > deadline:
@@ -570,13 +597,16 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
         assert_loaded(strict=strict)
 
 
-def validate(directory, binaries=BIN):
+def validate(directory, binaries=BIN, *, readonly=False):
     # Parser errors can include credentials. Keep the raw output private.
     for cmd in ([binaries / "sing-box", "check", "-c", directory / "server.json"],
                 [binaries / "caddy", "validate", "--config", directory / "web.json"]):
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
                               env={**os.environ, "HOME": str(DATA)}, cwd=directory)
         if proc.returncode:
+            if readonly:
+                raise RuntimeError(f"{cmd[0].name} 配置未通过。")
             (DATA / "check-error.log").write_bytes(proc.stdout)
             raise RuntimeError(f"{cmd[0].name} 配置未通过，详见 {DATA}/check-error.log，日志可能含密钥。")
-    (DATA / "check-error.log").unlink(missing_ok=True)
+    if not readonly:
+        (DATA / "check-error.log").unlink(missing_ok=True)

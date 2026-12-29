@@ -27,6 +27,7 @@ import downloads
 import exposure
 import kernel
 import performance
+import portal
 import profiles as p
 import release
 import removal
@@ -752,10 +753,11 @@ def managed_files(programs=()):
             raise RuntimeError(f"受管文件已定制，请先备份并核对 {path}。")
     contents = {str(path): body for path, body, _ in external}
     if programs:
+        contents["_assets"] = sorted(portal.ASSETS)
         contents["_programs"] = {
             str(path): deployment.fingerprint(source) if isinstance(source, Path) else
             [hashlib.sha256(source.encode("utf-8") if isinstance(source, str) else source).hexdigest(), mode]
-            for path, source, mode in programs}
+            for path, source, mode in programs if source is not None}
     return external + [(manifest, json.dumps(contents), 0o600)]
 
 
@@ -764,7 +766,9 @@ def install_files(binaries):
     CLI.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     BIN.mkdir(exist_ok=True)
     BIN.chmod(0o755)
-    files = []
+    _, files = portal.plan(DATA / "managed.json", LIVE / "web.json", CLI.is_file())
+    portal.ROOT.mkdir(mode=0o755, exist_ok=True)
+    portal.ROOT.chmod(0o755)
     for name in release.PACKAGES:
         for suffix in ("", ".sha256"):
             files.append((BIN / (name + suffix), binaries / (name + suffix), None))
@@ -1133,6 +1137,12 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("内核试启动待确认，确认或回退之前无法升级。")
     if args.plan and deployment.JOURNAL.exists():
         raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
+    history, _ = portal.plan(DATA / "managed.json", LIVE / "web.json",
+                             bool(previous and (LIVE / "web.json").is_file() and CLI.is_file()))
+    if history:
+        cfg["portal_previous"] = history
+    else:
+        cfg.pop("portal_previous", None)
     if credentials and credentials.get("devices") and not set(cfg["nodes"]).intersection(p.DEVICE_NODES):
         raise ValueError("当前选择会使已有设备订阅全部失效。请保留至少一个支持独立身份的协议。")
     svc.preflight(cfg, previous, fixed_ports(args), credentials)
