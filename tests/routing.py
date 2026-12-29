@@ -265,6 +265,22 @@ def main(root, stack):
     config = root / "routing.yaml"
     config.write_text(yaml, encoding="utf-8")
 
+    def ready():
+        # The mixed port can accept TCP while the engine is still processing
+        # the initial 503s. Check a separate literal loopback destination
+        # without priming DNS or retrying any of the policy assertions.
+        conn = http.client.HTTPConnection(IP, mixed, timeout=2)
+        try:
+            conn.request("GET", f"http://{IP}:{origin}/ready")
+            res = conn.getresponse()
+            data = res.read()
+            if res.status == 502 and not data:
+                return False
+            assert res.status == 200 and data == b"DIRECT", ("readiness", res.status, data[:40])
+            return True
+        finally:
+            conn.close()
+
     def probe(host, expected):
         conn = http.client.HTTPConnection(IP, mixed, timeout=6)
         try:
@@ -316,6 +332,8 @@ def main(root, stack):
                            for key, path in cache.items())
             wait_for(lambda: all((path, "proxy", 503) in state["requests"] for path in cache),
                      "Missing initial rule download attempts")
+            wait_for(ready, "Mixed listener failed to forward local traffic with offline providers")
+            assert state["offline"] and not any(path.exists() for path in cache.values())
             probe("test.example.cn", "DIRECT")
             domestic = ("api.weixin.qq.com", "servicewechat.com", "api.xiaolianhb.com",
                         "open.alipay.com", "www.jd.com", "api.bilibili.com")
