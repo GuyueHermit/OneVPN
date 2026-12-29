@@ -59,6 +59,20 @@ class Analysis(unittest.TestCase):
         self.assertEqual(trimmed["preferred_delay_ms"], 0)
         self.assertNotIn("preferred_delay_ms", ar.trace_summary(dict(row, decisions=row["decisions"][1:])))
 
+    def test_recheck_only_flags_timing_and_preserves_the_initial_failure(self):
+        row = dict(self.result, requests=[[2, 1100, None], [1, 1101, None], [1752, 1800, "hy2"]],
+                   measured_rtt_ms=105, measured_jitter_ms=25, resources=[[0, 0, 1], [2.5, 1, 1]])
+        self.assertEqual(ar.timing_checks(row)["timing_flags"], "")
+        first = dict(row, measured_rtt_ms=106, measured_jitter_ms=26,
+                     resources=[[0, 0, 1], [2.51, 1, 1]], requests=[[1, 1, "hy2"], [1752, 1800, "hy2"]])
+        first.update(ar.trace_summary(first))
+        self.assertEqual(first["timing_flags"], "rtt jitter sampling requests")
+        later = dict(row, attempt=20, outcome="ok", reason="", **ar.trace_summary(row))
+        checks = list(ar.rechecks("formal", [later, first]))
+        self.assertEqual([(r["primary"], r["outcome"]) for r in checks], [(True, "failed"), (False, "ok")])
+        self.assertEqual(ar.first_attempts([later, first]), [first])
+        self.assertEqual(list(ar.rechecks("formal", [later])), [])
+
     def test_intervals_and_order_statistics(self):
         self.assertEqual(ar.quantile_bounds(list(range(1, 31)), .5), [10, 21])
         self.assertEqual(ar.quantile_bounds(list(range(1, 31)), .95), [26, None])

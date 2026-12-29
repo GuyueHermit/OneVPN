@@ -60,6 +60,15 @@ def case(engine, policy, rtt, loss, jitter, fault, interval, repeat, seed):
                 fault=fault, interval_s=interval, repeat=repeat, seed=sub_seed, phase=round(phase, 8))
 
 
+def sampled(network, fault, policy, interval, groups):
+    """Membership of the shortened 2.7.0 run, independent of observed outcomes."""
+    if network == (100, 0.5, 20):
+        return True
+    if network in ((30, 0, 0), (300, 5, 50)):
+        return fault == "disconnect" or interval == groups[policy]["interval"]
+    return network in ((200, 1, 20), (200, 3, 50)) and interval == groups[policy]["interval"]
+
+
 def plan(suite, seed):
     groups = settings()
     networks = list(itertools.product(RTT, LOSS, JITTER))
@@ -80,6 +89,9 @@ def plan(suite, seed):
         offset = rep % len(INTERVALS)
         for interval, policy, engine in itertools.product(
                 INTERVALS[offset:] + INTERVALS[:offset], POLICIES, ENGINES):
+            if suite in ("sampled", "additional"):
+                if sampled(network, fault, policy, interval, groups) != (suite == "sampled"):
+                    continue
             yield case(engine, policy, *network, fault, interval, rep, seed)
 
 
@@ -319,7 +331,7 @@ def main():
     cli.add_argument("operation", choices=("manifest", "run", "report"))
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--input", type=Path, nargs="+")
-    cli.add_argument("--suite", choices=("formal", "pilot", "controls"), default="formal")
+    cli.add_argument("--suite", choices=("formal", "pilot", "controls", "sampled", "additional"), default="formal")
     cli.add_argument("--limit", type=int)
     cli.add_argument("--seed", type=int, default=270)
     cli.add_argument("--engine", choices=ENGINES)

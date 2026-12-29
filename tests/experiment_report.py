@@ -95,8 +95,27 @@ def inspect_result(row, start):
             "short or uncalibrated observation")
 
 
+def timing_checks(row):
+    """Post-hoc scheduling diagnostics. Never use these to drop a failed run."""
+    def gap(samples):
+        return max((b-a for a, b in zip(samples, samples[1:])), default=0)
+    request_gap = gap(sorted(t for t, _, _ in row["requests"]))
+    stat_gap = gap([t for t, _, _ in row["resources"]])
+    reasons = []
+    if abs(row.get("measured_rtt_ms", row["rtt_ms"]) - row["rtt_ms"]) > max(5, row["rtt_ms"]*.05):
+        reasons.append("rtt")
+    if row.get("measured_jitter_ms", row["jitter_ms"]) - row["jitter_ms"] > max(5, row["jitter_ms"]*.1):
+        reasons.append("jitter")
+    if stat_gap > 2.5:
+        reasons.append("sampling")
+    if request_gap > 1750:
+        reasons.append("requests")
+    return dict(timing_flags=" ".join(reasons), max_sampling_gap_s=round(stat_gap, 3),
+                max_request_gap_ms=round(request_gap, 2))
+
+
 def trace_summary(row):
-    result = {"victim_affected": row["victim"] in row["targets"],
+    result = {**timing_checks(row), "victim_affected": row["victim"] in row["targets"],
               "hold_affected": row["long_route"] in row["targets"]}
     last = next(((b, n) for a, b, n in reversed(row["requests"])
                  if n and a >= row["restored_ms"]), None)
@@ -173,6 +192,23 @@ def first_attempts(rows):
         if r["outcome"] != "blocked":
             by_id.setdefault((r["config"], r["id"]), r)
     return list(by_id.values())
+
+
+def rechecks(cohort, rows):
+    """Keep the first measurement and every follow-up, even if the latter also misses a target."""
+    by_id = defaultdict(list)
+    for r in sorted(rows, key=lambda item: item["attempt"]):
+        by_id[r["config"], r["id"]].append(r)
+    for attempts in by_id.values():
+        first = next((r for r in attempts if r["outcome"] != "blocked"), None)
+        if not first or not first.get("timing_flags"):
+            continue
+        for r in attempts:
+            yield dict(cohort=cohort, id=r["id"], primary=first["attempt"] == r["attempt"],
+                       attempt_ns=r["attempt"], outcome=r["outcome"], reason=r["reason"],
+                       **{k: r.get(k) for k in ("timing_flags", "measured_rtt_ms", "measured_jitter_ms",
+                                                 "max_sampling_gap_s", "max_request_gap_ms", "recovery_ms",
+                                                 "sustained_ms", "failback_ms", "last_success")})
 
 
 def groups(cohort, rows):
@@ -302,6 +338,7 @@ def calibration(rows):
 
 def report(root, out):
     entries, totals, output, inventory, selected, cases = [], [], [], [], {}, defaultdict(set)
+    timing = []
     for cohort in COHORTS:
         data = []
         for file in sorted((root/cohort).glob("*.jsonl.gz")):
@@ -318,6 +355,7 @@ def report(root, out):
                                     last_success=r.get("last_success"), duration_s=r["wall_s"]))
             data.extend(batch)
         require(len(cases[cohort]) <= 1, "mixed configurations within one cohort")
+        timing.extend(rechecks(cohort, data))
         output.extend(groups(cohort, data))
         selected[cohort] = first_attempts(data)
         counts = Counter(v["outcome"] for v in selected[cohort])
@@ -329,6 +367,7 @@ def report(root, out):
     out.mkdir(parents=True, exist_ok=False)
     table(out/"attempts.csv", entries)
     table(out/"inventory.csv", inventory)
+    table(out/"rechecks.csv", timing)
     table(out/"totals.csv", totals)
     table(out/"groups.csv", output)
     table(out/"comparison.csv", pairs(output))

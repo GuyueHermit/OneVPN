@@ -69,6 +69,24 @@ class Design(unittest.TestCase):
         self.assertEqual(first, list(itertools.islice(ex.plan("formal", 270), 720)))
         self.assertNotEqual(first[0]["phase"], next(ex.plan("formal", 271))["phase"])
 
+    def test_shortened_plan_and_additional_cases_preserve_ids_and_phases(self):
+        sample = list(ex.plan("sampled", 270))
+        self.assertEqual(len(sample), 6000)
+        self.assertEqual(len({c["id"] for c in sample}), 6000)
+        self.assertEqual(collections.Counter(c["rtt_ms"] for c in sample),
+                         {30: 1080, 100: 2880, 200: 960, 300: 1080})
+        self.assertEqual(set(collections.Counter(c["id"].rsplit("-", 1)[0] for c in sample).values()), {30})
+        self.assertEqual(sample[:30], list(itertools.islice(ex.plan("formal", 270), 30)))
+        # Check the full partition without spending time creating 172,800 RNGs on ARM emulation.
+        with patch.object(ex, "case", new=lambda *args: args):
+            included, other = iter(ex.plan("sampled", 270)), iter(ex.plan("additional", 270))
+            groups = ex.settings()
+            for item in ex.plan("formal", 270):
+                seq = included if ex.sampled(item[2:5], item[5], item[1], item[6], groups) else other
+                self.assertEqual(item, next(seq))
+            self.assertIsNone(next(included, None))
+            self.assertIsNone(next(other, None))
+
     def result(self, n, outcome, recovery, attempt, config="lab", **more):
         item = ex.case("MIHOMO", "fallback", 100, .5, 20, "disconnect", 30, n, 270)
         return dict(**item, event="result", config=config, attempt=attempt, outcome=outcome,
