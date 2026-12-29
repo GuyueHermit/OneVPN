@@ -365,17 +365,93 @@ def show(table):
         print(p, "  ".join(f"{k}={v if v is not None else '?'}" for k, v in stats.items()))
 
 
+def listeners(cfg):
+    """Use the same transport map as deployment. No hop range is a bound socket."""
+    import services
+    if not cfg or not cfg.get("nodes"):
+        return {}
+    try:
+        return services.ports_for(cfg)
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def core_inodes():
+    import services
+    try:
+        return services.service_sockets(services.CORE) or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def transports(cfg):
+    import services
+    configured = listeners(cfg)
+    owners = core_inodes() if configured else None
+    try:
+        table = services.proc_ports() if configured else {}
+    except (OSError, ValueError, IndexError):
+        table = None
+
+    def observed(net, name):
+        pair = next((pair for pair, target in configured.items() if pair[0] == net and target == name), None)
+        if not pair:
+            return "disabled"
+        if table is None or owners is None:
+            return "unknown"
+        current = table.get(pair, set())
+        return "owned" if current & owners else "foreign" if current else "missing"
+
+    quic = [name for name in ("hy2", "tuic") if observed("udp", name) != "disabled"]
+    if observed("udp", "naive") != "disabled":
+        quic.append("Naive QUIC")
+    return {"quic": quic, "naive_https": observed("tcp", "naive"), "naive_quic": observed("udp", "naive"),
+            "web_h3": bool(cfg.get("web_h3")), "client_transport": "unknown"}
+
+
+def udp_observations(cfg):
+    udp = {port: name for (net, port), name in listeners(cfg).items() if net == "udp"}
+    if not udp:
+        return []
+    owners = core_inodes()
+    result = []
+    seen = set()
+    for family in (4, 6):
+        # -O keeps socket memory on the same line as its inode. Never infer ownership from the port.
+        output = run("ss", "-HulnmeO", "-" + str(family))
+        for line in output.splitlines():
+            row = line.split()
+            if len(row) < 5 or row[0] != "UNCONN":
+                continue
+            port = number(row[3].rsplit(":", 1)[-1])
+            if port not in udp:
+                continue
+            seen.add(port)
+            mem = re.search(r"skmem:\(r(\d+),rb(\d+),t(\d+),tb(\d+),[^)]*?,d(\d+)\)", line)
+            inode = re.search(r"\bino:(\d+)\b", line)
+            owner = ("unknown" if not owners or not inode else "owned" if inode[1] in owners else "foreign")
+            rx, rb, tx, tb, drops = map(int, mem.groups()) if mem else (None,)*5
+            result.append(dict(protocol=udp[port], port=port, family=family, owner=owner,
+                               rx=rx, rx_limit=rb, tx=tx, tx_limit=tb, drops=drops))
+    for port in sorted(udp.keys() - seen):
+        result.append(dict(protocol=udp[port], port=port, family=None, owner="unknown",
+                           rx=None, rx_limit=None, tx=None, tx_limit=None, drops=None))
+    return result
+
+
 def sockets(cfg):
-    for proto in ("hy2", "tuic", "ss"):
-        if proto not in cfg.get("nodes", ()):
-            continue
-        port = cfg["ports"][proto]
-        out = run("ss", "-Huanm", "sport", "=", ":" + str(port))
-        matches = re.findall(r"skmem:\(r(\d+),rb(\d+),t(\d+),tb(\d+),[^)]*?,d(\d+)\)", out)
-        if not matches:
-            print(f"{proto} UDP/{port}  套接字内存和丢弃数未确认")
-        for r, rb, t, tb, drops in matches[:8]:
-            print(f"{proto} UDP/{port}  接收 {r}/{rb}  发送 {t}/{tb} 字节  累计 drops={drops}（按端口观察）")
+    rows = udp_observations(cfg)
+    if not rows and cfg and not listeners(cfg):
+        print("UDP 监听清单未确认")
+    labels = {"unknown": "按端口观察，进程归属未确认", "owned": "已核实核心进程", "foreign": "其他进程"}
+    for row in rows:
+        proto = "Naive QUIC" if row["protocol"] == "naive" else row["protocol"]
+        label = f"{proto} UDP/{row['port']} IPv{row['family'] or '?'}"
+        if row["drops"] is None:
+            print(label, "套接字内存和丢弃数未确认")
+        else:
+            print(label, f"接收 {row['rx']}/{row['rx_limit']}  发送 {row['tx']}/{row['tx_limit']} 字节"
+                         f"  累计 drops={row['drops']}（{labels[row['owner']]}）")
 
 
 def network_startup():
@@ -437,7 +513,13 @@ def status(cfg, managed_kernel):
     show_capacity()
     print("上限与实际 Socket 内存不同，Linux 可能报告双倍记账值。")
     nodes = cfg.get("nodes", ())
-    print("QUIC（按发布配置，实际客户端未确认）", ", ".join(n for n in nodes if n in ("hy2", "tuic")) or ("无" if nodes else UNKNOWN))
+    details = transports(cfg)
+    print("节点 QUIC（配置启用）", "、".join(details["quic"]) or ("无" if listeners(cfg) else UNKNOWN))
+    labels = {"unknown": UNKNOWN, "owned": "已核实核心监听", "missing": "未监听",
+              "foreign": "其他进程占用", "disabled": "未启用"}
+    print("Naive HTTPS", labels[details["naive_https"]], " · Naive QUIC", labels[details["naive_quic"]])
+    print("网页 HTTP/3", ("启用" if details["web_h3"] else "关闭") if cfg else UNKNOWN,
+          " · 客户端当前使用的传输方式未确认。")
     if "hy2" in nodes:
         print("Hysteria 2  未指定带宽，服务端与配套 Mihomo 默认自适应 BBR。接收流/连接窗口初始及上限 8/20 MiB。")
         print("可选 mihomo-bdp.yaml 仅将客户端上限提高到 32/80 MiB，初始值不变。客户端实际采用情况未确认。")

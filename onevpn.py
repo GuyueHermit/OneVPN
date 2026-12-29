@@ -827,8 +827,11 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             if candidate.exists() and candidate != LIVE.resolve():
                 shutil.rmtree(candidate)
         raise
-    if install and enable_bbr:
-        bbr.enable()
+    if install:
+        if cfg.get("host"):
+            renewal.mark_start(DATA, cfg)
+        if enable_bbr:
+            bbr.enable()
 
 
 def verify_devices(cfg, cred):
@@ -1193,7 +1196,8 @@ def execute_command(args, resources):
         units = {unit: svc.active(unit) for unit in (CORE, WEB, TIMER, svc.DOWNLOAD_SOCKET)}
         for unit, active in units.items():
             print(("运行中  " if active else "未运行  ") + unit)
-        issue = renewal.report(DATA, cfg, expiry(live_pem()["certificate"]), RENEW)
+        issue = renewal.report(DATA, cfg, expiry(live_pem()["certificate"]), RENEW,
+                               timer=renewal.timer_status(TIMER))
         if issue:
             print(issue)
         if "ovpn" in cfg["nodes"]:

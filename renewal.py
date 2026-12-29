@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+from pathlib import Path
 import ssl
 import subprocess
 import sys
@@ -11,6 +12,67 @@ import deployment
 
 WARN_HOURS = 48
 URGENT_HOURS = 24
+DUE = 6 * 3600 + 30 * 60  # six hours + 15 min random delay + 15 min catch-up
+SEVERE = 12 * 3600 + 30 * 60
+CATCHUP = 15 * 60
+
+
+def uptime():
+    try:
+        return float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def timer_status(unit):
+    try:
+        text = subprocess.check_output(["systemctl", "show", unit, "-p",
+                                        "UnitFileState,ActiveState,NextElapseUSecRealtime"],
+                                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, text=True,
+                                       stderr=subprocess.DEVNULL, timeout=5)
+        info = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        value = info["NextElapseUSecRealtime"]
+        return dict(enabled=info["UnitFileState"] == "enabled", active=info["ActiveState"] == "active",
+                    next=None if value in ("", "0", "n/a", "infinity") else value)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return dict(enabled=None, active=None, next=None)
+
+
+def start_time(data, cfg):
+    try:
+        value = json.loads((data / "renewal-start.json").read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or type(value.get("since")) is not int or value["since"] <= 0:
+            raise ValueError("续期起点无效。")
+        if value.get("host") == cfg["host"] and value.get("external") == bool(cfg.get("cert")):
+            return value["since"]
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def mark_start(data, cfg):
+    """Anchor the first expected check without moving it on each install or device operation."""
+    try:
+        if start_time(data, cfg) is None:
+            value = dict(since=int(time.time()), host=cfg["host"], external=bool(cfg.get("cert")))
+            deployment.atomic(data / "renewal-start.json", json.dumps(value))
+    except (OSError, ValueError):
+        print("未能记录首次续期时间，请核对数据目录并执行 sudo onevpn renew。", file=sys.stderr)
+
+
+def freshness(data, cfg, record):
+    stamp = record.get("last") or start_time(data, cfg)
+    if not stamp:
+        return "first"
+    now = time.time()
+    if max(stamp, record.get("success", 0)) > now + 60:
+        return "clock"
+    if now - stamp <= DUE:
+        return "fresh" if record else "first"
+    up = uptime()
+    if up is not None and 0 <= up <= CATCHUP and not record.get("failures"):
+        return "catchup"
+    return "severe" if now - stamp > SEVERE else "overdue"
 
 
 def read(data, cfg):
@@ -19,8 +81,11 @@ def read(data, cfg):
     except FileNotFoundError:
         return {}
     if not isinstance(entry, dict) or entry.get("state") not in ("running", "failed", "ok") or not all(
-            type(entry.get(k)) is int and entry[k] >= 0 for k in ("last", "success", "failures")):
+            type(entry.get(k)) is int and 0 <= entry[k] <= 253402300799 for k in ("last", "success", "failures")):
         raise ValueError("续期记录格式错误。")
+    if (not entry["last"] or entry["state"] == "ok" and (not entry["success"] or entry["failures"])
+            or entry["state"] == "failed" and not entry["failures"]):
+        raise ValueError("续期结果与时间或次数不一致。")
     if entry.get("host") != cfg["host"] or entry.get("external") != bool(cfg.get("cert")):
         return {}
     return entry
@@ -84,25 +149,34 @@ def service_result(unit):
 def timestamp(value):
     if not value:
         return "暂无记录"
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(value))
+    try:
+        return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(value))
+    except (OSError, ValueError, OverflowError):
+        return "时间无效"
 
 
-def report(data, cfg, expires, unit):
+def report(data, cfg, expires, unit, *, timer=None):
     """Print status and return any failure that 'check' should report after testing live traffic."""
     left = ssl.cert_time_to_seconds(expires) - time.time()
     hours = left / 3600
     remaining = f"剩余 {hours:.1f} 小时" if left > 0 else "已过期"
     print(f"HTTPS 证书到期  {expires}  ·  {remaining}")
+    if timer is not None:
+        enabled = {True: "已启用", False: "未启用", None: "无法确认"}
+        print("定时器  " + enabled[timer["enabled"]] + "  ·  下次计划  " + (timer["next"] or "无法确认"))
     result = service_result(unit)
     labels = {"unknown": "无法确认", "unseen": "暂无本次启动记录", "running": "正在执行",
               "retrying": "失败，等待重试", "failed": "失败", "limited": "启动次数达到上限", "ok": "成功"}
     print("定时续期服务  " + labels[result])
     try:
         record = read(data, cfg)
+        age = freshness(data, cfg, record)
     except (OSError, ValueError):
         return "无法读取续期记录，请检查数据目录并重新执行 sudo onevpn renew。"
     failures = record.get("failures", 0)
     state = record.get("state")
+    print("检查时效  " + {"fresh": "正常", "first": "等待首次检查", "overdue": "已逾期",
+          "severe": "严重逾期", "catchup": "开机补跑宽限期内", "clock": "系统时钟可能回拨"}[age])
     if record:
         print("最近检查  " + timestamp(record["last"]) + "  ·  " +
               {"running": "已开始，尚未完成", "ok": "成功", "failed": "失败"}[state])
@@ -113,7 +187,7 @@ def report(data, cfg, expires, unit):
     if external:
         print("自备证书由外部工具续签，OneVPN 定时检查并加载文件。")
     interrupted = state == "running" and time.time() - record["last"] > 600
-    failed = failures or result in ("retrying", "failed", "unknown", "limited") or interrupted
+    failed = failures or state == "failed" or result in ("retrying", "failed", "unknown", "limited") or interrupted
     if failed or left <= 0:
         level = "严重" if hours <= URGENT_HOURS else "预警" if hours <= WARN_HOURS else "注意"
         if result == "limited":
@@ -124,6 +198,14 @@ def report(data, cfg, expires, unit):
             "检查签发机构及 TCP " + ("443" if cfg.get("challenge") == "tls" else "80") + " 验证端口")
         return (f"证书续期异常（{level}），请{advice}。查看 journalctl -u {unit}，"
                 f"修复后可执行 sudo systemctl start {unit}。")
+    if timer is not None and not (timer["enabled"] and timer["active"] and timer["next"]):
+        return "续期定时器未启用、未运行或无法确认下次计划。请检查 systemctl status onevpn-renew.timer。"
+    if age == "clock":
+        return "续期记录晚于当前系统时钟，请核对时间同步，校时后执行 sudo onevpn renew。"
+    if age == "severe":
+        return "证书续期检查严重逾期，请核对定时器和系统时钟并执行 sudo onevpn renew。"
+    if age == "overdue":
+        print("检查已逾期，请查看 systemctl list-timers onevpn-renew.timer 并执行 sudo onevpn renew。")
     if hours <= WARN_HOURS:
         print("证书临近到期，请检查外部续签工具。" if external else "证书临近到期，请关注下次自动续期结果。")
     return ""

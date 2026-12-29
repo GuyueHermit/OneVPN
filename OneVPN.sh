@@ -4544,17 +4544,93 @@ def show(table):
         print(p, "  ".join(f"{k}={v if v is not None else '?'}" for k, v in stats.items()))
 
 
+def listeners(cfg):
+    """Use the same transport map as deployment. No hop range is a bound socket."""
+    import services
+    if not cfg or not cfg.get("nodes"):
+        return {}
+    try:
+        return services.ports_for(cfg)
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def core_inodes():
+    import services
+    try:
+        return services.service_sockets(services.CORE) or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def transports(cfg):
+    import services
+    configured = listeners(cfg)
+    owners = core_inodes() if configured else None
+    try:
+        table = services.proc_ports() if configured else {}
+    except (OSError, ValueError, IndexError):
+        table = None
+
+    def observed(net, name):
+        pair = next((pair for pair, target in configured.items() if pair[0] == net and target == name), None)
+        if not pair:
+            return "disabled"
+        if table is None or owners is None:
+            return "unknown"
+        current = table.get(pair, set())
+        return "owned" if current & owners else "foreign" if current else "missing"
+
+    quic = [name for name in ("hy2", "tuic") if observed("udp", name) != "disabled"]
+    if observed("udp", "naive") != "disabled":
+        quic.append("Naive QUIC")
+    return {"quic": quic, "naive_https": observed("tcp", "naive"), "naive_quic": observed("udp", "naive"),
+            "web_h3": bool(cfg.get("web_h3")), "client_transport": "unknown"}
+
+
+def udp_observations(cfg):
+    udp = {port: name for (net, port), name in listeners(cfg).items() if net == "udp"}
+    if not udp:
+        return []
+    owners = core_inodes()
+    result = []
+    seen = set()
+    for family in (4, 6):
+        # -O keeps socket memory on the same line as its inode. Never infer ownership from the port.
+        output = run("ss", "-HulnmeO", "-" + str(family))
+        for line in output.splitlines():
+            row = line.split()
+            if len(row) < 5 or row[0] != "UNCONN":
+                continue
+            port = number(row[3].rsplit(":", 1)[-1])
+            if port not in udp:
+                continue
+            seen.add(port)
+            mem = re.search(r"skmem:\(r(\d+),rb(\d+),t(\d+),tb(\d+),[^)]*?,d(\d+)\)", line)
+            inode = re.search(r"\bino:(\d+)\b", line)
+            owner = ("unknown" if not owners or not inode else "owned" if inode[1] in owners else "foreign")
+            rx, rb, tx, tb, drops = map(int, mem.groups()) if mem else (None,)*5
+            result.append(dict(protocol=udp[port], port=port, family=family, owner=owner,
+                               rx=rx, rx_limit=rb, tx=tx, tx_limit=tb, drops=drops))
+    for port in sorted(udp.keys() - seen):
+        result.append(dict(protocol=udp[port], port=port, family=None, owner="unknown",
+                           rx=None, rx_limit=None, tx=None, tx_limit=None, drops=None))
+    return result
+
+
 def sockets(cfg):
-    for proto in ("hy2", "tuic", "ss"):
-        if proto not in cfg.get("nodes", ()):
-            continue
-        port = cfg["ports"][proto]
-        out = run("ss", "-Huanm", "sport", "=", ":" + str(port))
-        matches = re.findall(r"skmem:\(r(\d+),rb(\d+),t(\d+),tb(\d+),[^)]*?,d(\d+)\)", out)
-        if not matches:
-            print(f"{proto} UDP/{port}  套接字内存和丢弃数未确认")
-        for r, rb, t, tb, drops in matches[:8]:
-            print(f"{proto} UDP/{port}  接收 {r}/{rb}  发送 {t}/{tb} 字节  累计 drops={drops}（按端口观察）")
+    rows = udp_observations(cfg)
+    if not rows and cfg and not listeners(cfg):
+        print("UDP 监听清单未确认")
+    labels = {"unknown": "按端口观察，进程归属未确认", "owned": "已核实核心进程", "foreign": "其他进程"}
+    for row in rows:
+        proto = "Naive QUIC" if row["protocol"] == "naive" else row["protocol"]
+        label = f"{proto} UDP/{row['port']} IPv{row['family'] or '?'}"
+        if row["drops"] is None:
+            print(label, "套接字内存和丢弃数未确认")
+        else:
+            print(label, f"接收 {row['rx']}/{row['rx_limit']}  发送 {row['tx']}/{row['tx_limit']} 字节"
+                         f"  累计 drops={row['drops']}（{labels[row['owner']]}）")
 
 
 def network_startup():
@@ -4616,7 +4692,13 @@ def status(cfg, managed_kernel):
     show_capacity()
     print("上限与实际 Socket 内存不同，Linux 可能报告双倍记账值。")
     nodes = cfg.get("nodes", ())
-    print("QUIC（按发布配置，实际客户端未确认）", ", ".join(n for n in nodes if n in ("hy2", "tuic")) or ("无" if nodes else UNKNOWN))
+    details = transports(cfg)
+    print("节点 QUIC（配置启用）", "、".join(details["quic"]) or ("无" if listeners(cfg) else UNKNOWN))
+    labels = {"unknown": UNKNOWN, "owned": "已核实核心监听", "missing": "未监听",
+              "foreign": "其他进程占用", "disabled": "未启用"}
+    print("Naive HTTPS", labels[details["naive_https"]], " · Naive QUIC", labels[details["naive_quic"]])
+    print("网页 HTTP/3", ("启用" if details["web_h3"] else "关闭") if cfg else UNKNOWN,
+          " · 客户端当前使用的传输方式未确认。")
     if "hy2" in nodes:
         print("Hysteria 2  未指定带宽，服务端与配套 Mihomo 默认自适应 BBR。接收流/连接窗口初始及上限 8/20 MiB。")
         print("可选 mihomo-bdp.yaml 仅将客户端上限提高到 32/80 MiB，初始值不变。客户端实际采用情况未确认。")
@@ -5531,6 +5613,7 @@ cat > "$src/renewal.py" <<'ONEVPN_RENEWAL_END'
 import contextlib
 import json
 import os
+from pathlib import Path
 import ssl
 import subprocess
 import sys
@@ -5540,6 +5623,67 @@ import deployment
 
 WARN_HOURS = 48
 URGENT_HOURS = 24
+DUE = 6 * 3600 + 30 * 60  # six hours + 15 min random delay + 15 min catch-up
+SEVERE = 12 * 3600 + 30 * 60
+CATCHUP = 15 * 60
+
+
+def uptime():
+    try:
+        return float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def timer_status(unit):
+    try:
+        text = subprocess.check_output(["systemctl", "show", unit, "-p",
+                                        "UnitFileState,ActiveState,NextElapseUSecRealtime"],
+                                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, text=True,
+                                       stderr=subprocess.DEVNULL, timeout=5)
+        info = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        value = info["NextElapseUSecRealtime"]
+        return dict(enabled=info["UnitFileState"] == "enabled", active=info["ActiveState"] == "active",
+                    next=None if value in ("", "0", "n/a", "infinity") else value)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return dict(enabled=None, active=None, next=None)
+
+
+def start_time(data, cfg):
+    try:
+        value = json.loads((data / "renewal-start.json").read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or type(value.get("since")) is not int or value["since"] <= 0:
+            raise ValueError("续期起点无效。")
+        if value.get("host") == cfg["host"] and value.get("external") == bool(cfg.get("cert")):
+            return value["since"]
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def mark_start(data, cfg):
+    """Anchor the first expected check without moving it on each install or device operation."""
+    try:
+        if start_time(data, cfg) is None:
+            value = dict(since=int(time.time()), host=cfg["host"], external=bool(cfg.get("cert")))
+            deployment.atomic(data / "renewal-start.json", json.dumps(value))
+    except (OSError, ValueError):
+        print("未能记录首次续期时间，请核对数据目录并执行 sudo onevpn renew。", file=sys.stderr)
+
+
+def freshness(data, cfg, record):
+    stamp = record.get("last") or start_time(data, cfg)
+    if not stamp:
+        return "first"
+    now = time.time()
+    if max(stamp, record.get("success", 0)) > now + 60:
+        return "clock"
+    if now - stamp <= DUE:
+        return "fresh" if record else "first"
+    up = uptime()
+    if up is not None and 0 <= up <= CATCHUP and not record.get("failures"):
+        return "catchup"
+    return "severe" if now - stamp > SEVERE else "overdue"
 
 
 def read(data, cfg):
@@ -5548,8 +5692,11 @@ def read(data, cfg):
     except FileNotFoundError:
         return {}
     if not isinstance(entry, dict) or entry.get("state") not in ("running", "failed", "ok") or not all(
-            type(entry.get(k)) is int and entry[k] >= 0 for k in ("last", "success", "failures")):
+            type(entry.get(k)) is int and 0 <= entry[k] <= 253402300799 for k in ("last", "success", "failures")):
         raise ValueError("续期记录格式错误。")
+    if (not entry["last"] or entry["state"] == "ok" and (not entry["success"] or entry["failures"])
+            or entry["state"] == "failed" and not entry["failures"]):
+        raise ValueError("续期结果与时间或次数不一致。")
     if entry.get("host") != cfg["host"] or entry.get("external") != bool(cfg.get("cert")):
         return {}
     return entry
@@ -5613,25 +5760,34 @@ def service_result(unit):
 def timestamp(value):
     if not value:
         return "暂无记录"
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(value))
+    try:
+        return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(value))
+    except (OSError, ValueError, OverflowError):
+        return "时间无效"
 
 
-def report(data, cfg, expires, unit):
+def report(data, cfg, expires, unit, *, timer=None):
     """Print status and return any failure that 'check' should report after testing live traffic."""
     left = ssl.cert_time_to_seconds(expires) - time.time()
     hours = left / 3600
     remaining = f"剩余 {hours:.1f} 小时" if left > 0 else "已过期"
     print(f"HTTPS 证书到期  {expires}  ·  {remaining}")
+    if timer is not None:
+        enabled = {True: "已启用", False: "未启用", None: "无法确认"}
+        print("定时器  " + enabled[timer["enabled"]] + "  ·  下次计划  " + (timer["next"] or "无法确认"))
     result = service_result(unit)
     labels = {"unknown": "无法确认", "unseen": "暂无本次启动记录", "running": "正在执行",
               "retrying": "失败，等待重试", "failed": "失败", "limited": "启动次数达到上限", "ok": "成功"}
     print("定时续期服务  " + labels[result])
     try:
         record = read(data, cfg)
+        age = freshness(data, cfg, record)
     except (OSError, ValueError):
         return "无法读取续期记录，请检查数据目录并重新执行 sudo onevpn renew。"
     failures = record.get("failures", 0)
     state = record.get("state")
+    print("检查时效  " + {"fresh": "正常", "first": "等待首次检查", "overdue": "已逾期",
+          "severe": "严重逾期", "catchup": "开机补跑宽限期内", "clock": "系统时钟可能回拨"}[age])
     if record:
         print("最近检查  " + timestamp(record["last"]) + "  ·  " +
               {"running": "已开始，尚未完成", "ok": "成功", "failed": "失败"}[state])
@@ -5642,7 +5798,7 @@ def report(data, cfg, expires, unit):
     if external:
         print("自备证书由外部工具续签，OneVPN 定时检查并加载文件。")
     interrupted = state == "running" and time.time() - record["last"] > 600
-    failed = failures or result in ("retrying", "failed", "unknown", "limited") or interrupted
+    failed = failures or state == "failed" or result in ("retrying", "failed", "unknown", "limited") or interrupted
     if failed or left <= 0:
         level = "严重" if hours <= URGENT_HOURS else "预警" if hours <= WARN_HOURS else "注意"
         if result == "limited":
@@ -5653,6 +5809,14 @@ def report(data, cfg, expires, unit):
             "检查签发机构及 TCP " + ("443" if cfg.get("challenge") == "tls" else "80") + " 验证端口")
         return (f"证书续期异常（{level}），请{advice}。查看 journalctl -u {unit}，"
                 f"修复后可执行 sudo systemctl start {unit}。")
+    if timer is not None and not (timer["enabled"] and timer["active"] and timer["next"]):
+        return "续期定时器未启用、未运行或无法确认下次计划。请检查 systemctl status onevpn-renew.timer。"
+    if age == "clock":
+        return "续期记录晚于当前系统时钟，请核对时间同步，校时后执行 sudo onevpn renew。"
+    if age == "severe":
+        return "证书续期检查严重逾期，请核对定时器和系统时钟并执行 sudo onevpn renew。"
+    if age == "overdue":
+        print("检查已逾期，请查看 systemctl list-timers onevpn-renew.timer 并执行 sudo onevpn renew。")
     if hours <= WARN_HOURS:
         print("证书临近到期，请检查外部续签工具。" if external else "证书临近到期，请关注下次自动续期结果。")
     return ""
@@ -6487,8 +6651,11 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             if candidate.exists() and candidate != LIVE.resolve():
                 shutil.rmtree(candidate)
         raise
-    if install and enable_bbr:
-        bbr.enable()
+    if install:
+        if cfg.get("host"):
+            renewal.mark_start(DATA, cfg)
+        if enable_bbr:
+            bbr.enable()
 
 
 def verify_devices(cfg, cred):
@@ -6853,7 +7020,8 @@ def execute_command(args, resources):
         units = {unit: svc.active(unit) for unit in (CORE, WEB, TIMER, svc.DOWNLOAD_SOCKET)}
         for unit, active in units.items():
             print(("运行中  " if active else "未运行  ") + unit)
-        issue = renewal.report(DATA, cfg, expiry(live_pem()["certificate"]), RENEW)
+        issue = renewal.report(DATA, cfg, expiry(live_pem()["certificate"]), RENEW,
+                               timer=renewal.timer_status(TIMER))
         if issue:
             print(issue)
         if "ovpn" in cfg["nodes"]:

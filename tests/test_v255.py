@@ -290,6 +290,7 @@ class Renewal(Local):
         self.assertIn("严重", renewal.report(self.root, self.cfg, "test", app.RENEW))
 
     def test_no_false_check_success_after_failed_renewal_or_broken_socket(self):
+        self.mock(renewal, "timer_status", return_value=dict(enabled=True, active=True, next="12:00 UTC"))
         self.mock(app, "read_state", return_value=(self.cfg, self.cred))
         self.mock(app, "live_pem", return_value=self.pem)
         self.mock(app, "expiry", return_value="Jan  1 00:00:00 2038 GMT")
