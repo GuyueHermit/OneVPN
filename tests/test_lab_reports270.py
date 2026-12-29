@@ -8,6 +8,7 @@ import unittest
 import xml.etree.ElementTree as xml
 import zipfile
 
+import experiment
 import lab_archive
 import lab_charts
 import selection_followup
@@ -97,6 +98,24 @@ class Series(unittest.TestCase):
         self.assertEqual([result[f"last_route_{k}"] for k in (2, 4, 6)], ["naive-quic", "hy2", "naive-https"])
         with self.assertRaises(ValueError):
             selection_followup.endpoints(dict(row, cutoff_ms=160000))
+
+    def test_probe_control_requires_the_two_matched_networks_with_all_phases(self):
+        rows = [dict(experiment.case("MIHOMO", "fallback", *link, "steady", 30, n, 270),
+                     attempt=i*30+n, config="reference", outcome="ok")
+                for i, link in enumerate(((30, 0, 0), (100, .5, 20))) for n in range(30)]
+        check = selection_followup.health_cases
+        self.assertEqual(check(rows, "MIHOMO", "steady"), "reference")
+        self.assertEqual(check(rows+[dict(rows[0], outcome="timeout", attempt=99)], "MIHOMO", "steady"),
+                         "reference")
+        for sample in (rows[:-1], rows[:-1]+[rows[0]], rows+[dict(rows[0], config="other")]):
+            with self.assertRaises(ValueError):
+                check(sample, "MIHOMO", "steady")
+        with self.assertRaises(ValueError):
+            check(rows, "CONCORD", "steady")
+        with self.assertRaises(ValueError):
+            check(rows, "MIHOMO", "disconnect")
+        self.assertTrue(lab_archive.HEALTH.fullmatch("https/control/steady-Mf.jsonl.gz"))
+        self.assertFalse(lab_archive.HEALTH.fullmatch("https/formal/steady-Cf.jsonl.gz"))
 
     def test_tolerance_records_route_separately_from_controller_selection(self):
         rows = [dict(phase=i, delays=[150, 142, 300, 400, 500], selected="B", route="A")

@@ -1,4 +1,4 @@
-"""Audit matched six-cycle observations and the separate two-path timing controls."""
+"""Audit the extended window, delay controls and HTTP/HTTPS probe comparisons."""
 import argparse
 from collections import Counter
 import json
@@ -79,14 +79,50 @@ def timings(root):
                     yield dict(engine=engine, interval_s=1 if item["quick"] else 60, tolerance_ms=ms, **part)
 
 
+PLAIN_WORKER = "161a7d66f063293aca253db12355a15018e76aac51a29fea1ab405b6c4811049"
+TLS_WORKER = "80d1978d30268904bc77e6fd0d765f8618761843fae33794e4b4aaf50ca84a77"
+
+
+def health_cases(rows, engine, fault):
+    wanted = {ex.case(engine, "fallback", *link, fault, 30, n, 270)["id"]
+              for link in ((30, 0, 0), (100, 0.5, 20)) for n in range(ex.N)}
+    first = audit.first_attempts(rows)
+    audit.require({r["id"] for r in first} == wanted and len(first) == len(wanted),
+                  "unexpected engine, fault, interval or missing health observations")
+    audit.require(len({r["config"] for r in rows}) == 1, "mixed probe configurations")
+    return rows[0]["config"]
+
+
+def health(root):
+    """The policy is fixed. Do not merge the additional observations with the original trial IDs."""
+    environments = set()
+    for scheme, worker in (("http", PLAIN_WORKER), ("https", TLS_WORKER)):
+        configs = set()
+        for engine in ex.ENGINES:
+            for fault, kind in (("disconnect", "formal"), ("steady", "control")):
+                path = root / scheme / kind / f"{fault}-{engine[0]}f.jsonl.gz"
+                for r in ex.records(path):
+                    if r["event"] == "environment":
+                        audit.require(r["worker_sha256"] == worker, "mismatched probe type")
+                        environments.add(ex.digest({k: v for k, v in r.items() if k not in ("worker_sha256", "config")}))
+                        audit.require(len(environments) == 1, "unmatched HTTP and HTTPS environments")
+                rows = list(audit.read_file(path, kind))
+                configs.add(health_cases(rows, engine, fault))
+                audit.require(len(configs) == 1, "probe environment changed")
+                for group in audit.groups(kind, rows):
+                    yield dict(probe=scheme, **group)
+
+
 def report(root, out):
     totals, rows = longer(root/"window")
     timing_rows = list(timings(root/"tolerance"))
+    checks = list(health(root))
     out.mkdir(parents=True, exist_ok=False)
     audit.table(out/"windows.csv", rows)
     audit.table(out/"window_totals.csv", totals)
     audit.table(out/"paths.csv", timing_rows)
-    print(len(rows), "extended observations,", len(timing_rows), "delay phases")
+    audit.table(out/"health.csv", checks)
+    print(len(rows), "extended observations,", len(timing_rows), "delay phases,", len(checks), "probe groups")
 
 
 if __name__ == "__main__":

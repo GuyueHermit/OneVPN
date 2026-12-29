@@ -17,13 +17,14 @@ import selection_followup
 import soak_report
 
 # Each source directory contains observations only. Never archive a test working directory.
-BUILD = re.compile(r"(?:samples|window)/provenance/[a-z]{2,12}\.json")
+BUILD = re.compile(r"(?:samples|window|https?)/provenance/[a-z]{2,12}\.json")
+HEALTH = re.compile(r"https?/(?:formal/disconnect|control/steady)-[MC]f\.jsonl\.gz")
 SAMPLES = re.compile(r"samples/(?:formal|repeat|control|pilot)/[a-z0-9]+-[MC][fu]?\.jsonl\.gz")
 EXTRA = re.compile(r"window/(?:formal/longer|control/steady)-[MC]f\.jsonl\.gz")
 TIMING = re.compile(r"tolerance/(?:quick|default)-[MC](?:0|15)\.json")
 SERVICES = ("service", "service-v2.6.7", "service-v2.7.0")
 OBSERVATIONS = {f"{folder}/{name}" for folder in SERVICES for name in ("activity", "soak.jsonl")}
-PINNED_WORKER = "161a7d66f063293aca253db12355a15018e76aac51a29fea1ab405b6c4811049"
+PINNED_WORKER = selection_followup.PLAIN_WORKER
 EXTENDED = "6d51d9ad5cc1c93f6f5718c3e153bdd03b2266644026835347621bf57fc451e5"
 
 
@@ -31,13 +32,13 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def audit_build(data, extended):
+def audit_build(data, worker):
     required = {"profiles.py", "tests/smoke.py", "tests/experiment_lab.py", "tests/experiment.py"}
     optional = {"readiness_switch_ns", "before_readiness_sha256"}
     audit.require(set(data) in (required, required | optional)
                   and (not optional.intersection(data) or type(data["readiness_switch_ns"]) is int)
                   and all(audit.HASH.fullmatch(v) for k, v in data.items() if k != "readiness_switch_ns")
-                  and data["tests/experiment_lab.py"] == (EXTENDED if extended else PINNED_WORKER),
+                  and data["tests/experiment_lab.py"] == worker,
                   "unrecognized provenance")
 
 
@@ -48,19 +49,19 @@ def copy_inputs(source, root, prefix=""):
         name = prefix + path.name
         audit.require(not path.is_symlink() and path.resolve() == path.absolute(), "linked input")
         if path.is_dir():
-            audit.require(name in {"samples", "window", "tolerance", *SERVICES} or
-                          re.fullmatch("(?:samples|window)/(?:formal|control|pilot|repeat|provenance)", name),
+            audit.require(name in {"samples", "window", "http", "https", "tolerance", *SERVICES} or
+                          re.fullmatch("(?:samples|window|https?)/(?:formal|control|pilot|repeat|provenance)", name),
                           "unexpected subdirectory")
             copy_inputs(path, root, name+"/")
             continue
         audit.require(path.is_file() and path.stat().st_nlink == 1, "not a standalone file")
+        worker = {"window": EXTENDED, "https": selection_followup.TLS_WORKER}.get(name.split("/")[0], PINNED_WORKER)
         if BUILD.fullmatch(name):
-            audit_build(json.loads(path.read_bytes()), name.startswith("window/"))
-        elif SAMPLES.fullmatch(name) or EXTRA.fullmatch(name):
+            audit_build(json.loads(path.read_bytes()), worker)
+        elif SAMPLES.fullmatch(name) or EXTRA.fullmatch(name) or HEALTH.fullmatch(name):
             # No gzip comments, paths, timestamps or trailing incomplete attempts.
             with path.open("rb") as f:
                 audit.require(f.read(8) == b"\x1f\x8b\x08\x00\0\0\0\0", "unexpected gzip header")
-            worker = EXTENDED if EXTRA.fullmatch(name) else PINNED_WORKER
             for record in ex.records(path):
                 if record["event"] == "environment":
                     audit.require(record["worker_sha256"] == worker, "unexpected timed worker")

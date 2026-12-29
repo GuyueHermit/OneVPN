@@ -12,3 +12,4 @@
 *.sha256 text eol=lf
 *.txt text eol=lf
 tests/results/**/*.json text eol=lf
+*.diff text eol=lf

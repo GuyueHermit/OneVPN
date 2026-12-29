@@ -1,0 +1,84 @@
+--- a/tests/experiment_lab.py
++++ b/tests/experiment_lab.py
+@@ -107,6 +107,24 @@
+                 measured_loss_pct=round(100*(1-len(samples)/sent), 3))
+
+
++class HealthServer(http.server.ThreadingHTTPServer):
++    def finish_request(self, request, client_address):
++        request.settimeout(6)
++        with self.context.wrap_socket(request, server_side=True) as tls:
++            super().finish_request(tls, client_address)
++
++
++def health_context(root):
++    ext = ("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
++           "subjectAltName=IP:" + smoke.TARGET + "\n")
++    (root / "health.ext").write_text(ext, encoding="ascii")
++    command(smoke.OPENSSL, "x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key",
++            "-set_serial", "6", "-days", "1", "-extfile", "health.ext", "-out", "health.pem")
++    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++    context.load_cert_chain(root / "health.pem", root / "key.pem")
++    return context
++
++
+ class Origin(http.server.BaseHTTPRequestHandler):
+     protocol_version = "HTTP/1.1"
+
+@@ -115,6 +133,9 @@
+
+     def do_GET(self):
+         health = self.path.endswith("/generate_204")
++        if health != isinstance(self.connection, ssl.SSLSocket):
++            self.send_error(400)
++            return
+         self.send_response(503 if health and self.server.broken else 204)
+         self.send_header("X-Route", self.server.route)
+         self.send_header("Content-Length", "0")
+@@ -178,6 +199,8 @@
+
+         def start(*cmd):
+             env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root))
++            if STAGE == "client":
++                env["SSL_CERT_FILE"] = str(root / "root.pem")
+             proc = subprocess.Popen(cmd, env=env, cwd=root, stdout=self.log, stderr=self.log)
+             stack.callback(stop, proc)
+             self.clients.append(proc)
+@@ -214,12 +237,18 @@
+         if self.calibration["measured_rtt_ms"] < .7 * item["rtt_ms"]:
+             raise ValueError("calibration")
+         STAGE = "transport"
++        if item["fault"] not in ("steady", "disconnect") or item["policy"] != "fallback" or self.interval != 30:
++            raise ValueError("HTTPS companion covers only the default fallback pair")
++        health_tls = health_context(root)
++        used.add(443)
+         dst = smoke.pick(used)
+         host = "route.onevpn.test" if item["fault"] == "dns" else smoke.TARGET
+         self.url, self.destination = f"http://{host}:{dst}", (host, dst)
+         for name, inbound in incoming.items():
+             origin = self.servers[name] = listen(stack, http.server.ThreadingHTTPServer, Origin)
+             origin.route, origin.probes = name, self.probes
++            health = listen(stack, HealthServer, Origin)
++            health.route, health.probes, health.context = name, self.probes, health_tls
+             delivery = {"ip_cidr": [smoke.TARGET + "/32"], "port": [dst], "action": "route",
+                         "outbound": "direct", "override_address": IP, "override_port": origin.server_port}
+             conf = dict(server, inbounds=[inbound])
+@@ -230,7 +259,8 @@
+                 conf["route"] = {"default_domain_resolver": "lab", "rules": [
+                     {"action": "resolve", "strategy": "ipv4_only"}, delivery, {"action": "reject"}]}
+             else:
+-                conf["route"] = dict(server["route"], rules=[delivery, *server["route"]["rules"]])
++                check = dict(delivery, port=[443], override_port=health.server_port)
++                conf["route"] = dict(server["route"], rules=[delivery, check, *server["route"]["rules"]])
+             (root / (name + ".json")).write_text(json.dumps(conf), encoding="utf-8")
+             start(smoke.SB, "run", "-c", name + ".json")
+         smoke.wait_ready(ports["reality"], self.clients)
+@@ -246,7 +276,7 @@
+         group = next(g for g in doc["proxy-groups"] if g["type"] == item["policy"])
+         if group != design.settings()[item["policy"]] or "DIRECT" in group["proxies"]:
+             raise ValueError("group")
+-        group.update(interval=self.interval, url=self.url + "/generate_204")
++        group.update(interval=self.interval, url="https://" + smoke.TARGET + "/generate_204")
+         self.mixed = smoke.pick(used)
+         self.api, self.secret = smoke.pick(used), secrets.token_hex(24)
+         self.group = group
