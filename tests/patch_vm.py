@@ -168,7 +168,7 @@ def issue(tls=False):
             sock.bind(("0.0.0.0", 80))
             sock.listen()
         seen = stack.enter_context(authority(host))
-        command = ["onevpn", "install", "--mode", "recommended", "--host", host,
+        command = [str(svc.CLI), "install", "--mode", "recommended", "--host", host,
                    "--egress", "ipv4", "--accept-tos", "--ufw", *CACHE]
         quiet = stack.enter_context(open(os.devnull, "w"))
         with patch.object(sys, "argv", command), contextlib.redirect_stdout(quiet):
@@ -177,6 +177,42 @@ def issue(tls=False):
         fw.verify()
         cli("check")
         print("PASS isolated ACME validation via UFW", seen[0], flush=True)
+        if tls:
+            # B05. A process occupying :80 must stay up until its owner releases it.
+            initial, account = app.read_state()
+            assert initial["challenge"] == "tls" and initial["ports"]["web"] != 443
+            previous = fixture.snapshot()
+            before = rules()
+            move = command + ["--port", "web=443"]
+            assert "两个端口" in run(*move, "--plan", ok=False)
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+            sock.close()
+            assert "TLS-ALPN-01" in run(*command, "--plan")
+            plan = run(*move, "--plan")
+            assert all(word in plan for word in ("HTTP-01", "TCP 80", "网页端口 TCP 443", "重新导入"))
+            assert account["token"] not in plan and before == rules()
+            check(previous)
+            def failed(*unused):
+                assert fw.owned(rules(), "80/tcp", json.loads(d.JOURNAL.read_text())["challenge"]["80/tcp"])
+                raise RuntimeError("synthetic challenge refusal")
+            with patch.object(sys, "argv", move), contextlib.redirect_stdout(quiet), \
+                    patch.object(app.certs, "obtain", failed):
+                try:
+                    app.main()
+                except RuntimeError as exc:
+                    assert str(exc) == "synthetic challenge refusal"
+                else:
+                    raise AssertionError("failed verification must not commit")
+            assert before == rules()
+            check(previous)
+            with patch.object(sys, "argv", move), contextlib.redirect_stdout(quiet):
+                app.main()
+            current, kept = app.read_state()
+            assert current["ports"]["web"] == 443 and "challenge" not in current
+            assert seen == ["443/tcp", "80/tcp"] and kept == account
+            assert not fw.matches(rules(), str(initial["ports"]["web"]) + "/tcp")
+            check()
+            print("PASS TLS-ALPN-01 to HTTP-01 preview, refusal, rollback and move to TCP 443", flush=True)
     cli("uninstall")
     assert "OneVPN-" not in str(rules()) and "lab-manual" in str(rules())
 

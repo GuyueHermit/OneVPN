@@ -114,7 +114,7 @@ def check_policy(conn, original):
     print("PASS policy changes, same socket and core, unchanged retry, original main and phone restored", flush=True)
 
 
-def transfer(policy=False):
+def transfer(policy=False, sweep=False):
     """The netns has only one connected route. No public DNS, probes or traffic."""
     check()
     cfg, cred = app.read_state()
@@ -149,13 +149,22 @@ def transfer(policy=False):
                     assert node["hop-interval"] == 30
                     if label == "phone":
                         # Exclude the fixed port to make accidental direct success impossible.
-                        node.update({"ports": span, "hop-interval": 5})
+                        node.update({"ports": span, "hop-interval": 30 if sweep else 5})
                 if node["type"] in ("hysteria2", "tuic", "http"):
                     node["fingerprint"] = fingerprint
                 node.update(server=HOST, name=label+"-"+str(len(nodes)))
                 nodes.append(node)
                 listeners.append({"name": "test-"+str(len(nodes)), "type": "mixed", "listen": CLIENT,
                                   "port": 15000+len(nodes), "proxy": node["name"]})
+        if sweep:
+            # B02. A working primary or lucky hop must not mask a hole in the range.
+            hy2 = next(n for n in nodes if n["type"] == "hysteria2")
+            for port in (hy2["port"], *range(lo, hi+1)):
+                fixed = dict(hy2, name="fixed-" + str(port), port=port)
+                del fixed["ports"], fixed["hop-interval"]
+                nodes.append(fixed)
+                listeners.append(dict(name="test-" + str(len(nodes)), type="mixed", listen=CLIENT,
+                                      port=15000 + len(nodes), proxy=fixed["name"]))
         settings = {"proxies": nodes, "listeners": listeners, "rules": ["MATCH,REJECT"],
                     "tls": {"custom-certifactes": [Path("/root/lab.crt").read_text()]}}
         Path(tmp, "config.yaml").write_text(yaml.safe_dump(settings))
@@ -166,17 +175,26 @@ def transfer(policy=False):
         for _ in range(50):
             assert mihomo.poll() is None, "Mihomo rejected config"
             try:
-                socket.create_connection((CLIENT, 15001), timeout=.1).close()
+                for listener in listeners:
+                    with socket.create_connection((CLIENT, listener["port"]), timeout=.5) as sock:
+                        sock.sendall(b"\x05\x01\x00")
+                        if sock.recv(2, socket.MSG_WAITALL) != b"\x05\x00":
+                            raise ConnectionError("SOCKS not ready")
                 break
             except OSError:
                 time.sleep(.1)
+        else:
+            raise RuntimeError("not all mixed listeners ready")
+        # The mixed socket opens while the provider is still being initialized.
+        # Never retry a data request, including the first one after reboot.
+        time.sleep(.5)
         for node, listener in zip(nodes, listeners):
             conn = http.client.HTTPConnection(CLIENT, listener["port"], timeout=6)
             conn.set_tunnel(TARGET, httpd.server_port)
             with contextlib.closing(conn):
                 hopping = node["name"].startswith("phone-") and node["type"] == "hysteria2"
                 first = None
-                for i in range(13 if hopping else 1):
+                for i in range(2 * node["hop-interval"] + 3 if hopping else 1):
                     if i:
                         time.sleep(1)
                     conn.request("GET", "/")
@@ -255,4 +273,6 @@ if __name__ == "__main__":
     elif sys.argv[2:] == ["devices"]:
         devices()
     else:
-        transfer(policy=sys.argv[2:] == ["policy"])
+        if sys.argv[2:] not in ([], ["policy"], ["sweep"]):
+            sys.exit("unknown network test")
+        transfer(policy=sys.argv[2:] == ["policy"], sweep=sys.argv[2:] == ["sweep"])
