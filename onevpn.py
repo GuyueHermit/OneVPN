@@ -22,6 +22,7 @@ import tempfile
 import bbr
 import certs
 import deployment
+import downloads
 import exposure
 import kernel
 import performance
@@ -89,6 +90,10 @@ def parser():
     boot = cmds.add_parser("kernel", help="BBRv3 预检、安装、启动确认和回退")
     boot.add_argument("operation", choices=("plan", "install", "confirm", "status", "rollback"))
     deploy.add_argument("--cache", help="从指定目录读取已下载的三个官方 tar.gz 包")
+    mirror = cmds.add_parser("cache", help="管理门户按需下载的客户端安装包，不影响离线安装目录")
+    mirror.add_argument("operation", choices=("status", "quota", "clean"), nargs="?", default="status")
+    mirror.add_argument("mib", type=int, nargs="?", help="quota 的总预算，单位 MiB，默认为 1024")
+    mirror.add_argument("--plan", action="store_true", help="只读预览配额和清理范围")
     deploy.add_argument("--plan", action="store_true", help="只读预检，已知阻断条件返回非零退出码。请用 root 核对升级")
     udp = deploy.add_mutually_exclusive_group()
     udp.add_argument("--udp-tuning", action="store_true", help="显式尝试提高不足的 UDP Socket 上限")
@@ -846,6 +851,48 @@ def firewall(cfg, ports):
     return exposure.plan(cfg, ports, add=True)
 
 
+def cache_command(args):
+    if args.mib is not None and args.operation != "quota":
+        raise ValueError("仅 cache quota 接受 MiB 参数。")
+    root = downloads.directory()
+    quota = downloads.limit()
+    content = downloads.inventory(root, external=True)
+    print(f"安装包缓存  配额 {quota >> 20} MiB  占用 {content['used']} 字节（含待写 {content['reserved']}，旧读者 {content['detached']}）")
+    if content["busy"]:
+        print("尚有请求正在处理，占用为最近快照，清理需等传输结束。")
+    keep = quota
+    if args.mib is not None:
+        body = downloads.quota_text(args.mib)
+        keep = args.mib << 20
+        print(f"目标配额 {args.mib} MiB。")
+    elif args.operation == "clean":
+        keep = 0
+    scan = args.operation == "clean" or args.mib is not None
+    proposed = 0
+    for row in content["files"]:
+        victim = scan and content["used"] - proposed > keep
+        if victim:
+            proposed += row["size"]
+        print("拟清理" if victim else "保留", row["path"].name, row["version"], row["size"], "字节")
+    for key, row in sorted(content["usage"].items()):
+        print(key, "命中", row["hits"], "回退", row["fallbacks"], "失败", row["failures"],
+              "最近异常", downloads.REASONS[row["reason"]])
+    if not scan:
+        return
+    if args.plan:
+        print("预览可释放", proposed, "字节。不会更改配置或删除文件。")
+        return
+    if args.mib is not None:
+        # Serialize a quota reduction with the server's space reservation and open readers.
+        with downloads.lease(root, exclusive=True) if root.exists() else contextlib.nullcontext():
+            if keep != quota:
+                deployment.atomic(downloads.QUOTA, body, 0o644, exclusive=not downloads.QUOTA.exists())
+            released = downloads.trim(root, keep, external=True)
+    else:
+        released = downloads.clean(root)
+    print(f"已清理 {released} 字节，保留其他应用文件及缓存使用统计。")
+
+
 def uninstall():
     kernel.check_uninstall()
     check_owned()
@@ -1098,6 +1145,8 @@ def install_plan(args, previous, limited=False, credentials=None):
 
 def execute_command(args, resources):
     binaries = BIN
+    if args.action == "cache":
+        return cache_command(args)
     if args.action in ("performance", "diagnose"):
         inspect_performance(args)
         return
@@ -1285,6 +1334,7 @@ def main():
         parser().print_help()
         return
     if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
+            or (args.action == "cache" and (args.plan or args.operation != "clean" and args.mib is None))
             or (args.action == "subscription" and (args.plan or not policy_requested(args)))
             or (args.action == "performance" and (args.plan or args.operation == "status"))
             or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):

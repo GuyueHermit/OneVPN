@@ -222,7 +222,9 @@ class Cache(unittest.TestCase):
 
     def test_single_version_and_stale_partial(self):
         self.get()
-        (self.root / "windows.part").write_bytes(b"interrupted")
+        # A partial file carries the same bounded metadata as an installed cache.
+        # Arbitrary files with the same suffix belong to the administrator.
+        (self.root / "windows.part").write_bytes((self.root / "windows.pkg").read_bytes()[:-2])
         self.data, self.version = b"MZlatest", "1.10.0"
         d.CHECKS.clear()
         self.assertEqual(self.get(), ("1.10.0", "verified", self.data))

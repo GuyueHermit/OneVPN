@@ -1,7 +1,9 @@
 """On-demand client mirror. Only Caddy can delegate requests to this Unix socket."""
+import contextlib
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler
+import io
 import json
 import math
 import os
@@ -10,9 +12,12 @@ import re
 import shutil
 import socket
 import socketserver
+import stat
 import struct
+import tempfile
 import threading
 import time
+import weakref
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -67,6 +72,15 @@ for arch, cpu in (("amd64", "x64"), ("arm64", "aarch64")):
 # Only these six fixed OneClash assets can use the alternate download route.
 OFFICIAL = {k + "-github": k for k, (repo, _, _) in CLIENTS.items() if repo == ONECLASH}
 ROOT = Path("/var/cache/onevpn-download")
+QUOTA = Path("/opt/onevpn/download-quota")
+BUDGET = 1 << 30
+INDEX = ".onevpn-cache-v1.json"
+PERSIST = False
+USAGE = {}
+INFLIGHT = {}
+READERS = weakref.WeakSet()
+REASONS = {"disk": "磁盘余量不足", "quota": "配额不足或缓存正在使用",
+           "source": "上游不可用或未通过校验", "local": "缓存文件异常", "": "无"}
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
 RESERVE = 128 << 20
@@ -75,7 +89,7 @@ TTL = 300
 LOCKS = {k: threading.Lock() for k in CLIENTS}
 CHECKS = {}
 VERIFIED = {}
-SPACE_LOCK = threading.Lock()
+SPACE_LOCK = threading.RLock()
 RESERVED = 0
 RELEASE_LOCK = threading.Lock()
 RELEASE_INFO = {}
@@ -210,8 +224,283 @@ def signature(f):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 
+def quota_text(mib):
+    if type(mib) is not int or not 1 <= mib <= 65536:
+        raise ValueError("下载配额应为 1 到 65536 MiB。")
+    return f"# OneVPN download quota (MiB)\n{mib}\n"
+
+
+def regular(path):
+    try:
+        s = path.lstat()
+        return stat.S_ISREG(s.st_mode) and s.st_nlink == 1
+    except FileNotFoundError:
+        return False
+
+
+def limit():
+    if not QUOTA.is_symlink() and not QUOTA.exists():
+        return BUDGET
+    if regular(QUOTA) and QUOTA.stat().st_size <= 64:
+        raw = QUOTA.read_text(encoding="ascii")
+        if re.fullmatch(r"# OneVPN download quota \(MiB\)\n[1-9]\d{0,4}\n", raw):
+            n = int(raw.splitlines()[-1])
+            if quota_text(n) == raw:
+                return n << 20
+    raise ValueError("下载配额文件不属于 OneVPN 或已损坏，已停止写入。")
+
+
+def directory():
+    """Admin view of systemd DynamicUser's CacheDirectory, without following arbitrary links."""
+    private = ROOT.parent / "private" / ROOT.name
+    if ROOT.parent.is_symlink() or private.parent.is_symlink() or private.is_symlink():
+        raise ValueError("下载缓存路径被重定向，已停止。")
+    if ROOT.is_symlink():
+        if os.readlink(ROOT) not in (str(private), "private/" + ROOT.name):
+            raise ValueError("下载缓存链接与 systemd 目录不符。")
+        return private
+    if ROOT.exists() and private.exists():
+        raise ValueError("存在两份缓存目录，请先核对归属。")
+    return private if private.exists() else ROOT
+
+
+@contextlib.contextmanager
+def lease(root, exclusive=False):
+    # All HTTP transfers hold a shared directory lock until sendfile closes the fd.
+    # An administrator can never clean a partially sent version, even from another process.
+    if exclusive and (INFLIGHT or any(not f.closed for f in READERS) or any(l.locked() for l in LOCKS.values())):
+        raise BlockingIOError("下载正在进行，请稍后重试。")
+    if os.name != "posix":
+        yield
+        return
+    import fcntl
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BlockingIOError("缓存正忙，请稍后重试。") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+class Reader(io.BufferedReader):
+    def __init__(self, path, guard):
+        super().__init__(io.FileIO(path, "rb"))
+        self.guard = guard
+        with SPACE_LOCK:
+            READERS.add(self)
+
+    def close(self):
+        with SPACE_LOCK:
+            if not self.closed:
+                try:
+                    detached = os.fstat(self.fileno()).st_nlink == 0
+                    super().close()
+                    READERS.discard(self)
+                    if detached:
+                        save_index()
+                finally:
+                    self.guard.close()
+
+
+def active():
+    result = {}
+    for reader in list(READERS):
+        if not reader.closed:
+            s = os.fstat(reader.fileno())
+            result[s.st_dev, s.st_ino] = s.st_size if not s.st_nlink else 0
+    return result
+
+
+def metadata(path, key):
+    """Read only the bounded header here. The download path still rechecks the entire body."""
+    if not regular(path):
+        return None
+    try:
+        with path.open("rb") as f:
+            stamp = signature(f)
+            info = tuple(json.loads(f.read(HEADER)))
+            validate(info, key if CLIENTS[key][0] == PARTY else None)
+            return info[0], stamp
+    except (ValueError, TypeError, RecursionError, FileNotFoundError):
+        return None
+
+
+def index(root):
+    path = root / INDEX
+    if not regular(path) or path.stat().st_size > 32768:
+        return {}
+    try:
+        data = json.loads(path.read_bytes())
+        if data["format"] != "OneVPN-cache-1" or not isinstance(data["usage"], dict):
+            return {}
+        for key, row in data["usage"].items():
+            if key not in CLIENTS or set(row) != {"hits", "fallbacks", "failures", "reason", "used"}:
+                return {}
+            if row["reason"] not in REASONS or not all(type(row[k]) is int and 0 <= row[k] < 2**64
+                                                      for k in row if k != "reason"):
+                return {}
+        if not all(type(v) is int and 0 <= v < 2**40 for v in [data["detached"], *data["pending"].values()]):
+            return {}
+        if not data["pending"].keys() <= CLIENTS.keys():
+            return {}
+        return data
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
+def save_index():
+    if not PERSIST:
+        return
+    # Statistics are best effort and never determine authenticity.
+    path = ROOT / INDEX
+    try:
+        if (path.is_symlink() or path.exists()) and not index(ROOT):
+            return
+        fd, name = tempfile.mkstemp(dir=ROOT, prefix=INDEX + ".")
+        tmp = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as f:
+                json.dump(dict(format="OneVPN-cache-1", usage=USAGE, pending=INFLIGHT,
+                               detached=sum(active().values())), f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def note(key, hit, fallback, failed, reason=""):
+    with SPACE_LOCK:
+        row = USAGE.setdefault(key, dict(hits=0, fallbacks=0, failures=0, used=0, reason=""))
+        row["hits"] += int(hit)
+        row["fallbacks"] += int(fallback)
+        row["failures"] += int(failed)
+        if not failed:
+            # Filesystems with coarse clocks and clock corrections must not reorder hits.
+            row["used"] = max(time.time_ns(), max(r["used"] for r in USAGE.values()) + 1)
+        if reason or not (failed or fallback):
+            row["reason"] = reason
+        save_index()
+
+
+def inventory(root, external=False, locked=False):
+    with SPACE_LOCK:
+        live = active()
+        saved = index(root) if external else {}
+        usage = saved.get("usage", {}) if external else USAGE
+        pending = dict(INFLIGHT)
+        detached = sum(live.values())
+        busy = bool(live or pending)
+        if external and root.exists() and not locked:
+            try:
+                with lease(root, exclusive=True):
+                    pass
+            except BlockingIOError:
+                busy = True
+                pending = saved.get("pending", {})
+                detached = saved.get("detached", 0)
+        files = []
+        if root.exists():
+            for key in CLIENTS:
+                for ext in (".part", ".pkg"):
+                    path = root / (key + ext)
+                    item = metadata(path, key)
+                    if not item:
+                        continue
+                    version, stamp = item
+                    files.append(dict(key=key, path=path, version=version, size=stamp[2], stamp=stamp,
+                                      used=usage.get(key, {}).get("used", stamp[3]) if ext == ".pkg" else 0,
+                                      busy=stamp[:2] in live or LOCKS[key].locked() or key in pending))
+                    if ext == ".part" and key in pending:
+                        pending[key] = max(0, pending[key] - stamp[2])
+        used = sum(row["size"] for row in files) + sum(pending.values()) + detached
+        return dict(used=used, reserved=sum(pending.values()), detached=detached, busy=busy,
+                    files=sorted(files, key=lambda r: r["used"]), usage=usage)
+
+
+def discard(row):
+    key, path = row["key"], row["path"]
+    if metadata(path, key) != (row["version"], row["stamp"]):
+        raise OSError("缓存对象发生变化，已停止清理。")
+    path.unlink()
+    if path.suffix == ".pkg":
+        VERIFIED.pop(key, None)
+        CHECKS.pop(key, None)
+    return row["size"]
+
+
+def trim(root, keep, external=False):
+    with SPACE_LOCK:
+        contents = inventory(root, external=external, locked=True)
+        saved = 0
+        for row in contents["files"]:
+            if contents["used"] - saved <= keep:
+                break
+            saved += discard(row)
+        return saved
+
+
+def clean(root):
+    if not root.exists():
+        return 0
+    with lease(root, exclusive=True):
+        return trim(root, 0)
+
+
+def start_cache():
+    with lease(ROOT, exclusive=True):
+        USAGE.update(index(ROOT).get("usage", {}))
+        for path in ROOT.glob(INDEX + ".*"):
+            if re.fullmatch(re.escape(INDEX) + r"\.[a-z0-9_]{8}", path.name) and regular(path):
+                path.unlink()
+        for row in inventory(ROOT)["files"]:
+            if row["path"].suffix == ".part":
+                discard(row)
+        save_index()
+
+
+class NoSpace(OSError):
+    pass
+
+
+def reserve(key, charge):
+    global RESERVED
+    if shutil.disk_usage(ROOT).free < RESERVED + charge + RESERVE:
+        raise NoSpace("disk")
+    contents = inventory(ROOT)
+    need = contents["used"] + charge - limit()
+    victims = [r for r in contents["files"] if r["key"] != key and not r["busy"]]
+    if need > sum(r["size"] for r in victims):
+        raise NoSpace("quota")
+    with contextlib.ExitStack() as locks:
+        chosen = []
+        for row in victims:
+            if need <= 0:
+                break
+            lock = LOCKS[row["key"]]
+            if not lock.acquire(False):
+                continue
+            locks.callback(lock.release)
+            chosen.append(row)
+            need -= row["size"]
+        if need > 0:
+            raise NoSpace("quota")
+        for row in chosen:
+            discard(row)
+    RESERVED += charge
+    INFLIGHT[key] = charge
+    save_index()
+
+
 def cached(path, key):
     try:
+        if not regular(path):
+            return None
         with path.open("rb") as f:
             stamp = signature(f)
             if VERIFIED.get(key, (None,))[0] == stamp:
@@ -227,7 +516,25 @@ def cached(path, key):
         return None
 
 
+def begin_part(path, info):
+    # If killed while waiting for the network, leave a recognizable header,
+    # never an unidentifiable empty .part that might also be the user's file.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=INDEX + ".")
+    staging = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(json.dumps(info).encode().ljust(HEADER))
+            out.flush()
+            os.fsync(out.fileno())
+        if path.exists() or path.is_symlink():
+            raise FileExistsError("cache part changed")
+        os.replace(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
 def replace(path, key, info):
+    validate(info, key)
     url = asset_url(key, info[0])
     # Metadata and bytes share a single atomic commit. Existing readers keep their old fd.
     tmp = path.with_suffix(".part")
@@ -236,17 +543,26 @@ def replace(path, key, info):
     global RESERVED
     charge = info[2] + HEADER
     with SPACE_LOCK:
-        if shutil.disk_usage(ROOT).free < RESERVED + charge + RESERVE:
-            raise OSError("low disk space")
-        RESERVED += charge
+        if path.is_symlink() or path.exists() and not metadata(path, key):
+            raise OSError("unrecognized cache object")
+        if tmp.is_symlink() or tmp.exists() and not metadata(tmp, key):
+            raise OSError("unrecognized cache part")
+        tmp.unlink(missing_ok=True)
+        reserve(key, charge)
+    created = False
     try:
-        with tmp.open("xb") as out:
-            out.write(json.dumps(info).encode().ljust(HEADER))
+        begin_part(tmp, info)
+        created = True
+        with tmp.open("ab") as out:
             with fetch(url) as response:
                 check_stream(response, key, info, out)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(tmp, path)
+        with SPACE_LOCK:
+            os.replace(tmp, path)
+            created = False
+            RESERVED -= INFLIGHT.pop(key)
+            save_index()
         if os.name == "posix":
             fd = os.open(ROOT, os.O_RDONLY)
             try:
@@ -255,14 +571,20 @@ def replace(path, key, info):
                 os.close(fd)
     finally:
         with SPACE_LOCK:
-            RESERVED -= charge
-        tmp.unlink(missing_ok=True)
+            if key in INFLIGHT:
+                RESERVED -= INFLIGHT.pop(key)
+                if created:
+                    tmp.unlink(missing_ok=True)
+                save_index()
 
 
 def acquire(key, refresh=True, resume=None):
     path = ROOT / (key + ".pkg")
-    with LOCKS[key]:
+    with LOCKS[key], contextlib.ExitStack() as guards:
+        guards.enter_context(lease(ROOT))
         old = cached(path, key)
+        previous = old
+        reason = ""
         until, status = CHECKS.get(key, (0, "cached"))
         # Resume the exact verified object even when a long download crosses
         # a metadata refresh boundary. An unmatched If-Range still gets a full response.
@@ -270,23 +592,27 @@ def acquire(key, refresh=True, resume=None):
             refresh = False
         if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
             try:
-                path.with_suffix(".part").unlink(missing_ok=True)
                 info = current(key)
                 if old and validate(info, key) < validate(old, key):
                     raise ValueError("refusing downgrade")
                 if old != info:
                     replace(path, key, info)
                 status = "verified"
-            except FETCH_ERRORS:
+            except FETCH_ERRORS as exc:
                 status = "fallback"
+                reason = str(exc) if isinstance(exc, NoSpace) else "source"
             CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
             old = cached(path, key)
         if not old:
+            note(key, False, False, True, reason)
             raise OSError("no verified download")
-        file = path.open("rb")
+        file = Reader(path, guards)
         if signature(file) != VERIFIED[key][0]:
             file.close()
+            note(key, False, False, True, "local")
             raise OSError("cache changed")
+        file.guard = guards.pop_all()
+        note(key, previous == old, status == "fallback", False, reason)
         return file, old, status
 
 
@@ -338,7 +664,9 @@ class Handler(BaseHTTPRequestHandler):
             resume = self.headers.get("If-Range") if self.headers.get("Range") else None
             file, (version, digest, size), status = acquire(key, self.command == "GET", resume)
         except OSError:
-            body = "暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。".encode()
+            reason = USAGE.get(key, {}).get("reason")
+            detail = REASONS[reason] + "。" if reason in ("disk", "quota") else ""
+            body = (detail + "暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。").encode()
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -382,6 +710,24 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
+def web_user(uid, runtime=Path("/run/onevpn-web")):
+    """Match the peer with systemd's private RuntimeDirectory, including minimal images without nss-systemd."""
+    import pwd
+    try:
+        entry = runtime.lstat()
+        if (uid == 0 or uid != entry.st_uid or not stat.S_ISDIR(entry.st_mode)
+                or stat.S_IMODE(entry.st_mode) != 0o700):
+            return False
+        try:
+            return uid == pwd.getpwnam("onevpn-web").pw_uid
+        except KeyError:
+            # /run is root-owned. systemd creates this directory before starting Caddy
+            # and removes it before releasing the dynamic UID. Do not follow symlinks.
+            return True
+    except OSError:
+        return False
+
+
 class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
     slots = threading.BoundedSemaphore(6)
 
@@ -400,12 +746,8 @@ class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
         self.idle = threading.active_count() == 1
 
     def verify_request(self, conn, address):
-        import pwd
         _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        try:
-            return uid == pwd.getpwnam("onevpn-web").pw_uid
-        except KeyError:
-            return False
+        return web_user(uid)
 
     def process_request(self, conn, address):
         if not self.slots.acquire(False):
@@ -429,8 +771,8 @@ class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
 if __name__ == "__main__":
     if os.getenv("LISTEN_PID") != str(os.getpid()) or os.getenv("LISTEN_FDS") != "1":
         raise SystemExit("systemd socket required")
-    for platform in CLIENTS:
-        (ROOT / (platform + ".part")).unlink(missing_ok=True)
+    PERSIST = True
+    start_cache()
     with socket.socket(fileno=3) as listener:
         server = Server(listener.getsockname(), Handler)
         server.socket = listener
