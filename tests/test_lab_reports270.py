@@ -131,3 +131,15 @@ class Series(unittest.TestCase):
         with zipfile.ZipFile(a) as z:
             self.assertEqual(z.namelist(), ["samples/provenance/test.json"])
             self.assertEqual(json.loads(z.read(z.namelist()[0])), meta)
+        for version in ("2.6.7", "2.7.0"):
+            folder = target / f"service-v{version}"
+            folder.mkdir()
+            (folder/"activity").touch()
+            (folder/"soak.jsonl").touch()
+        copy = self.root/"paired"
+        lab_archive.copy_inputs(target, copy)
+        self.assertTrue((copy/"service-v2.6.7/activity").is_file())
+        self.assertTrue((copy/"service-v2.7.0/soak.jsonl").is_file())
+        (folder/"credentials.json").touch()
+        with self.assertRaises(ValueError):
+            lab_archive.copy_inputs(target, self.root/"private")

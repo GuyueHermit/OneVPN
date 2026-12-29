@@ -21,6 +21,8 @@ BUILD = re.compile(r"(?:samples|window)/provenance/[a-z]{2,12}\.json")
 SAMPLES = re.compile(r"samples/(?:formal|repeat|control|pilot)/[a-z0-9]+-[MC][fu]?\.jsonl\.gz")
 EXTRA = re.compile(r"window/(?:formal/longer|control/steady)-[MC]f\.jsonl\.gz")
 TIMING = re.compile(r"tolerance/(?:quick|default)-[MC](?:0|15)\.json")
+SERVICES = ("service", "service-v2.6.7", "service-v2.7.0")
+OBSERVATIONS = {f"{folder}/{name}" for folder in SERVICES for name in ("activity", "soak.jsonl")}
 PINNED_WORKER = "161a7d66f063293aca253db12355a15018e76aac51a29fea1ab405b6c4811049"
 EXTENDED = "6d51d9ad5cc1c93f6f5718c3e153bdd03b2266644026835347621bf57fc451e5"
 
@@ -46,7 +48,7 @@ def copy_inputs(source, root, prefix=""):
         name = prefix + path.name
         audit.require(not path.is_symlink() and path.resolve() == path.absolute(), "linked input")
         if path.is_dir():
-            audit.require(name in {"samples", "window", "service", "tolerance"} or
+            audit.require(name in {"samples", "window", "tolerance", *SERVICES} or
                           re.fullmatch("(?:samples|window)/(?:formal|control|pilot|repeat|provenance)", name),
                           "unexpected subdirectory")
             copy_inputs(path, root, name+"/")
@@ -63,7 +65,7 @@ def copy_inputs(source, root, prefix=""):
                 if record["event"] == "environment":
                     audit.require(record["worker_sha256"] == worker, "unexpected timed worker")
         else:
-            audit.require(TIMING.fullmatch(name) or name in ("service/soak.jsonl", "service/activity"),
+            audit.require(TIMING.fullmatch(name) or name in OBSERVATIONS,
                           "unexpected file")
         target = root / name
         target.parent.mkdir(exist_ok=True, parents=True)
@@ -92,7 +94,8 @@ def build(source, target):
         copy_inputs(source, raw)
         audit.report(raw/"samples", results/"selection")
         selection_followup.report(raw, results/"followup")
-        soak_report.report(raw/"service", results/"service")
+        for folder in SERVICES:
+            soak_report.report(raw/folder, results/folder)
         lab_charts.charts(results/"selection/groups.csv", raw/"service", root/"figures")
         subprocess.run([sys.executable, "-B", Path(ex.__file__), "manifest",
                         "--output", root/"manifest.jsonl.gz"], check=True)
