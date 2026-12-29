@@ -103,11 +103,51 @@ def wilson(errors, n):
 
 
 def records(path):
-    if path.exists():
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    yield json.loads(line)
+    op = gzip.open if path.suffix == ".gz" else open
+    with op(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
+
+
+def recover_tail(path):
+    """Handle power loss during the last write. Never skip a damaged complete line."""
+    with path.open("r+b") as stream:
+        end = stream.seek(0, os.SEEK_END)
+        if not end:
+            return
+        cursor = end
+        while cursor:
+            start = max(0, cursor - 65536)
+            stream.seek(start)
+            split = stream.read(cursor - start).rfind(b"\n")
+            if split >= 0:
+                cursor = start + split + 1
+                break
+            cursor = start
+        if cursor == end:
+            return
+        stream.seek(cursor)
+        tail = stream.read()
+        try:
+            json.loads(tail)
+        except (ValueError, UnicodeError):
+            # Preserve the exact torn bytes under a separate name before resuming.
+            copy = path.with_name(path.name + ".partial-" + str(time.time_ns()))
+            with copy.open("xb") as f:
+                f.write(tail)
+                f.flush()
+                os.fsync(f.fileno())
+            stream.truncate(cursor)
+        else:
+            stream.write(b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def finished(rows, config, retry=False):
+    return {r["id"] for r in rows if r.get("event") == "result" and r["config"] == config
+            and r["outcome"] != "blocked" and (not retry or r["outcome"] == "ok")}
 
 
 def append(path, obj):
@@ -173,13 +213,16 @@ def run(args):
         raise ValueError("--disposable-qemu required")
     guard()
     env = environment(args.seed)
-    done = set()
-    for row in records(args.output):
-        if row.get("event") != "result" or row["config"] != env["config"]:
-            continue
-        if args.retry_failures and row["outcome"] != "ok":
-            continue
-        done.add(row["id"])
+    import fcntl
+    with args.output.open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        recover_tail(args.output)
+        return run_locked(args, env)
+
+
+def run_locked(args, env):
+    history = itertools.chain.from_iterable(records(path) for path in (args.output, *(args.input or ())))
+    done = finished(history, env["config"], args.retry_failures)
     append(args.output, dict(event="environment", **env))
     taken = failures = 0
     for i, item in enumerate(plan(args.suite, args.seed)):
@@ -214,30 +257,55 @@ def aggregate(rows):
         if row["event"] != "result":
             continue
         key = (row["config"], row["id"].rsplit("-n", 1)[0])
-        grouped.setdefault(key, []).append(row)
+        # Do not hold every request, decision and /proc sample in memory.
+        compact = {k: v for k, v in row.items() if k not in ("requests", "decisions", "probes", "resources")}
+        grouped.setdefault(key, []).append(compact)
     for (config, name), items in sorted(grouped.items()):
         # The first non-blocked observation per ID is the primary analysis.
         unique = {}
-        for r in items:
+        for r in sorted(items, key=lambda v: v["attempt"]):
             if r["outcome"] != "blocked":
                 unique.setdefault(r["id"], r)
         data = list(unique.values())
         n = len(data)
         failures = sum(r["outcome"] != "ok" for r in data)
         bounds = wilson(failures, n)
-        result = dict(config=config, group=name, attempts=len(items), n=n, failures=failures,
+        example = items[0]
+        params = {k: example[k] for k in ("engine", "policy", "rtt_ms", "loss_pct", "jitter_ms", "fault", "interval_s")}
+        phases = [sum(int(r["phase"] * 3) == i for r in data) for i in range(3)]
+        result = dict(config=config, group=name, **params, attempts=len(items), n=n, failures=failures,
                       blocked=sum(r["outcome"] == "blocked" for r in items),
                       timeouts=sum(r["outcome"] == "timeout" for r in data),
                       failure_pct=round(100*failures/n, 2) if n else None, failure_95pct=bounds,
-                      pilot=n < N)
+                      pilot=n < N, planned_early=phases[0], planned_middle=phases[1], planned_late=phases[2])
+        alternate = example["fault"] in FAULTS + ("tcp", "udp")
+        fallback = example["policy"] == "fallback"
+        result["no_alternate"] = sum(r.get("recovery_ms") is None for r in data) if alternate else None
+        result["no_sustained"] = sum(r.get("sustained_ms") is None for r in data) if alternate else None
+        result["no_first_return"] = sum(r.get("failback_ms") is None for r in data) if fallback else None
+        result["not_preferred_at_end"] = sum(r.get("reason") == "no_priority_return" for r in data) if fallback else None
         for q in (50, 95, 99):
-            result[f"p{q}_ms"] = percentile([r.get("recovery_ms") for r in data], q / 100)
+            for field, prefix, enabled in (("recovery_ms", "", alternate), ("sustained_ms", "sustained_", alternate),
+                                           ("failback_ms", "first_return_", fallback)):
+                values = [r.get(field) for r in data] if enabled else []
+                result[f"{prefix}p{q}_ms"] = percentile(values, q / 100)
         for field in ("false_switches", "oscillations", "fault_switches", "longest_failed_run", "long_interrupted",
                       "probe_count", "probe_bytes", "cpu_s", "peak_rss_mib", "wall_s", "measured_rtt_ms",
-                      "measured_loss_pct", "measured_jitter_ms", "sustained_ms", "failback_ms",
-                      "delay_samples", "outside_tolerance"):
+                      "measured_loss_pct", "measured_jitter_ms", "delay_samples", "outside_tolerance"):
             values = [r[field] for r in data if r.get(field) is not None]
             result[field] = round(sum(values)/len(values), 3) if values else None
+            if field in ("false_switches", "oscillations", "fault_switches", "probe_bytes", "probe_count",
+                         "long_interrupted", "delay_samples", "outside_tolerance"):
+                result[field + "_total"] = sum(values) if values else None
+            if field == "longest_failed_run":
+                result["max_failed_run"] = max(values, default=None)
+        result["long_n"] = sum(r.get("long_interrupted") is not None for r in data)
+        result["measured_n"] = sum("cutoff_ms" in r for r in data)
+        for field, suffix, factor in (("cpu_s", "cpu_pct_one_core", 100), ("probe_count", "probes_per_min", 60),
+                                      ("probe_bytes", "probe_bytes_per_min", 60)):
+            values = [factor*r[field] / (r["injection_since_start_s"] + r["cutoff_ms"]/1000)
+                      for r in data if field in r and r.get("cutoff_ms")]
+            result[suffix] = round(sum(values)/len(values), 3) if values else None
         yield result
 
 
@@ -262,7 +330,11 @@ def main():
     args = cli.parse_args()
     if not 0 <= args.shard < args.shards or args.limit is not None and args.limit < 1:
         cli.error("invalid shard or limit")
+    if args.input and any(p.resolve() == args.output.resolve() or not p.is_file() for p in args.input):
+        cli.error("provide existing inputs different from --output")
     if args.operation == "run":
+        if args.output.suffix == ".gz":
+            cli.error("run writes plain append-only JSONL")
         return run(args)
     if args.operation == "manifest":
         with args.output.open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", filename="", mtime=0) as out:
@@ -273,7 +345,7 @@ def main():
                 out.write((json.dumps(item, separators=(",", ":")) + "\n").encode())
         print(n, "trials", hashlib.sha256(args.output.read_bytes()).hexdigest())
         return 0
-    if not args.input or any(not path.is_file() for path in args.input):
+    if not args.input:
         cli.error("report requires existing --input files")
     with args.output.open("w", encoding="utf-8", newline="") as out:
         writer = None
