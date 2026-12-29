@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+import launcher
+
 ROOT = Path(__file__).resolve().parents[1]
 PY = (sys.executable, "-B")
 BROWSERS = ("chromium", "firefox", "webkit")
@@ -24,8 +26,8 @@ STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 def cases(args):
     if args.group == "fast":
         for script in ("install.sh", "bootstrap.sh", "OneVPN.sh"):
-            yield script, ("bash", "-n", script), 15, ("bash",)
-        yield "bundle", (*PY, "tests/verify.py", "bundle"), 60, ("bash", "yaml")
+            yield script, (launcher.shell(), "-n", script), 15, ("bash",)
+        yield "bundle", (*PY, "tests/verify.py", "bundle"), 90, ("bash", "yaml")
         yield "offline", (*PY, "-m", "unittest", "discover", "-s", "tests", "-v"), 600, ("yaml", "openssl")
     elif args.group == "browser":
         for script in ("portal_browser", "portal_transfer", "portal_cache"):
@@ -63,6 +65,8 @@ def cases(args):
 
 
 def missing(req):
+    if req == "bash":
+        return not launcher.shell()
     if req == "loopback":
         import socket
         return sys.platform != "linux" or {n for _, n in socket.if_nameindex()} != {"lo"}
@@ -88,7 +92,9 @@ def distribution():
         def get(*cmd):
             return subprocess.check_output(cmd, timeout=20).strip()
         version = get(*PY, "onevpn.py", "--version")
-        if not version or get("bash", "install.sh", "--version") != version:
+        installed = subprocess.check_output([launcher.shell(), "install.sh", "--version"], timeout=20,
+                                            env=launcher.environment(Path(folder))).strip()
+        if not version or installed != version:
             raise ValueError("version mismatch")
         subprocess.run([*PY, "tests/launcher.py"], check=True, timeout=30)
         # A developer can still use fast on a dirty tree or a source ZIP.
@@ -128,6 +134,8 @@ def main():
         item = {"id": name, "status": "not_run"}
         report["cases"].append(item)
         try:
+            if os.name == "nt" and name == "bundle":
+                item["environment"] = "Git Bash with Python interpreter mapping for --version"
             absent = next((dep for dep in deps if missing(dep)), None)
             if absent:
                 item.update(status="blocked", reason=absent)

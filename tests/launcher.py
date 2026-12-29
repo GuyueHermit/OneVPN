@@ -4,14 +4,40 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
-
-import onevpn
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def shell():
+    # Windows CreateProcess can resolve the WSL launcher in System32 before
+    # looking at PATH. Choose the Git Bash executable explicitly for these tests.
+    preferred = os.environ.get("ONEVPN_TEST_BASH")
+    if preferred or os.name != "nt":
+        return shutil.which(preferred or "bash")
+    git = shutil.which("git")
+    if git:
+        candidate = Path(git).resolve().parents[1] / "bin/bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def environment(root):
+    env = dict(os.environ)
+    env.pop("BASH_ENV", None)
+    if os.name == "nt":
+        # Only the Windows --version test maps the absolute interpreter name.
+        # Run the real Python modules extracted by the unmodified installer.
+        init = root / "test-bash-env"
+        init.write_bytes(b'function /usr/bin/python3() { "$ONEVPN_TEST_PYTHON" "$@"; }\n')
+        env.update(BASH_ENV=init.as_posix(), ONEVPN_TEST_PYTHON=Path(sys.executable).as_posix())
+    return env
+
+
 def test():
+    import onevpn
     src = ROOT / "OneVPN.sh"
     checksum = hashlib.sha256(src.read_bytes()).hexdigest()
     version = onevpn.VERSION
@@ -23,7 +49,7 @@ def test():
         root = Path(tmp)
         shutil.copyfile(ROOT / "install.sh", root / "install.sh")
         fake = root / "curl"
-        fake.write_text("""#!/usr/bin/env bash
+        fake.write_bytes(b"""#!/usr/bin/env bash
 set -eu
 url="${@: -3:1}"
 printf '%s\\n' "$url" >> called
@@ -42,10 +68,14 @@ esac
             called.write_text("")
             if mode == "local":
                 shutil.copyfile(src, root / src.name)
-            env = dict(os.environ, MODE=mode, MIRROR=mirror, ORIGINAL=str(src),
-                       PATH=str(root) + os.pathsep + os.environ["PATH"])
-            p = subprocess.run(["bash", "install.sh", "--version"], cwd=root, env=env,
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            env = dict(environment(root), MODE=mode, MIRROR=mirror, ORIGINAL=src.as_posix())
+            # Check resolution *inside* the shell before the very first curl.
+            # Git Bash prepends its own directories on Windows startup.
+            script = ('export PATH="$PWD:$PATH"\n'
+                      'test "$(command -v curl)" = "$PWD/curl" || exit 90\n'
+                      'source ./install.sh')
+            p = subprocess.run([shell(), "-c", script, "launcher", "--version"], cwd=root, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             assert called.read_text().splitlines() == expected and not (root / "executed").exists()
             if mode in ("corrupt", "offline"):
                 assert p.returncode and version not in p.stdout
