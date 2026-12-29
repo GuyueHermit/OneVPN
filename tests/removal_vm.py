@@ -39,7 +39,7 @@ def fail(stage):
 
     def partial(path, stamp):
         unlink(path, stamp)
-        if stage == "files" and path.parent == svc.APP:
+        if (stage == "files" and path.parent == svc.APP) or (stage == "after-cli" and path == svc.CLI):
             os.kill(os.getpid(), signal.SIGKILL)
 
     with patch.object(removal, "step", interrupt), patch.object(removal, "remove", partial), \
@@ -54,8 +54,8 @@ def kill(stage):
         print("Failed at", stage, "return", proc.returncode, "error type",
               proc.stderr.decode(errors="ignore").splitlines()[-1].partition(":")[0][:48] if proc.stderr else "")
         raise AssertionError("uninstall checkpoint")
-    assert removal.pending()["step"] == stage
-    assert svc.CLI.is_file()
+    assert removal.pending()["step"] == ("files" if stage == "after-cli" else stage)
+    assert svc.CLI.is_file() == (stage != "after-cli")
     assert "lab-ssh" in str(rules()) and "lab-manual" in str(rules())
     print("PASS SIGKILL", stage, flush=True)
 
@@ -139,6 +139,26 @@ def finish(reboot):
     print("PASS retry, external files, kernel settings, identity and reinstallation", flush=True)
 
 
+def terminal():
+    # In the final gap, service, policy and file cleanup is already complete.
+    # The standalone bundle must still be able to finish the progress record.
+    check()
+    assert not removal.pending() and not MARK.exists()
+    before = preserved()
+    docs = identity.profiles()
+    kill("after-cli")
+    assert not svc.CLI.exists() and not any((svc.UNITS / n).exists() for n in svc.service_files())
+    assert not fw.load(svc.LIVE) and not fw.nft_present()
+    assert not any((svc.APP / n).exists() for n in app.MODULES)
+    assert before == preserved()
+    install()
+    assert not removal.pending() and svc.CLI.is_file()
+    assert before == preserved() and docs == identity.profiles()
+    check()
+    identity.verify([identity.hy2(nodes) for nodes in docs.values()])
+    print("PASS final progress record completed by standalone installer after CLI removal")
+
+
 if __name__ == "__main__":
     safety()
     args = sys.argv[2:]
@@ -150,7 +170,9 @@ if __name__ == "__main__":
         print("Reboot the disposable guest, then run check-boot")
     elif args == ["check-boot"]:
         finish(True)
-    elif len(args) == 2 and args[0] == "kill" and args[1] in removal.STEPS:
+    elif args == ["terminal"]:
+        terminal()
+    elif len(args) == 2 and args[0] == "kill" and args[1] in (*removal.STEPS, "after-cli"):
         fail(args[1])
     else:
-        sys.exit("usage: --disposable-qemu [stage-boot|check-boot]")
+        sys.exit("usage: --disposable-qemu [stage-boot|check-boot|terminal]")
