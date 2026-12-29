@@ -91,6 +91,29 @@ class Quota(unittest.TestCase):
         self.assertEqual(d.clean(self.root), 2*self.charge)
         self.assertEqual(d.clean(self.root), 0)
 
+    def test_staging_cleanup_keeps_dated_backups_and_unrelated_files(self):
+        with patch.object(d, "PERSIST", True):
+            self.get(0)
+            index = (self.root / d.INDEX).read_bytes()
+            part = json.dumps(self.meta("")).encode().ljust(d.HEADER)
+            def create(suffix, data):
+                file = self.root / (d.INDEX + suffix)
+                file.write_bytes(data)
+                return file
+            backup = create(".20261229", index)
+            private = create(".tmp.index.abcdefgh", b"administrator file")
+            unknown = create(".tmp.windows.abcdefgh", b"unrelated".ljust(d.HEADER))
+            foreign = create(".tmp.other.abcdefgh", part)
+            staged_index = create(".tmp.index.0123abcd", index)
+            staged_header = create(".tmp.windows.0123abcd", part)
+            d.start_cache()
+            self.assertTrue(backup.exists())
+            self.assertEqual(backup.read_bytes(), index)
+            self.assertEqual(private.read_bytes(), b"administrator file")
+            self.assertEqual(unknown.read_bytes(), b"unrelated".ljust(d.HEADER))
+            self.assertEqual(foreign.read_bytes(), part)
+            self.assertFalse(staged_index.exists() or staged_header.exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX unlinked open files")
     def test_unlinked_old_reader_counts_until_close(self):
         f, _, _ = d.acquire(self.keys[0])

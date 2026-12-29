@@ -91,7 +91,7 @@ def test(cfg, tokens):
 
 
 def main():
-    if (sys.argv[1:] != ["--disposable-qemu"] or os.geteuid() or
+    if (sys.argv[1:] not in (["--disposable-qemu"], ["--disposable-qemu", "--pressure"]) or os.geteuid() or
             "QEMU" not in Path("/sys/class/dmi/id/sys_vendor").read_text()
             or not Path("/root/ca.crt").is_file()):
         sys.exit("Only for disposable OneVPN QEMU guests")
@@ -112,7 +112,8 @@ def main():
         subprocess.run(["systemctl", *args], check=True, timeout=45)
 
     assert not drop.exists() and not entry.exists()
-    assert not list(downloads.ROOT.glob("*.pkg")), "use an empty disposable fixture"
+    assert not list(downloads.directory().glob("*")), "use an empty disposable fixture"
+    pressure = "--pressure" in sys.argv
     payload = """import io, runpy, urllib.request
 responses = %r
 class Fake:
@@ -122,6 +123,9 @@ class Fake:
 urllib.request.build_opener = lambda *args: Fake()
 runpy.run_path('/opt/onevpn/downloads.py', run_name='__main__')
 """ % manifest()
+    if pressure:
+        import portal_pressure
+        payload = portal_pressure.payload()
     drop.mkdir()
     try:
         entry.write_text(payload)
@@ -129,19 +133,22 @@ runpy.run_path('/opt/onevpn/downloads.py', run_name='__main__')
         override.write_text(f"[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I -B {entry}\n")
         ctl("daemon-reload")
         ctl("stop", unit)
-        test(cfg, tokens)
-        def cache(*args):
-            return subprocess.check_output(["onevpn", "cache", *args], timeout=15, text=True)
-        snapshot = downloads.inventory(downloads.directory(), external=True)
-        assert len(snapshot["files"]) == len(downloads.CLIENTS)
-        assert all(snapshot["usage"][key]["hits"] >= 3 for key in downloads.CLIENTS)
-        assert str(snapshot["used"]) in cache("status")
-        assert str(snapshot["used"]) in cache("clean", "--plan")
-        assert len(list(downloads.ROOT.glob("*.pkg"))) == len(downloads.CLIENTS)
-        assert str(snapshot["used"]) in cache("clean")
-        assert "已清理 0 字节" in cache("clean")
-        assert not list(downloads.ROOT.glob("*.pkg"))
-        print("PASS systemd DynamicUser cache accounting, preview and idempotent clean")
+        if pressure:
+            portal_pressure.check(cfg, tokens, ctl)
+        else:
+            test(cfg, tokens)
+            def cache(*args):
+                return subprocess.check_output(["onevpn", "cache", *args], timeout=15, text=True)
+            snapshot = downloads.inventory(downloads.directory(), external=True)
+            assert len(snapshot["files"]) == len(downloads.CLIENTS)
+            assert all(snapshot["usage"][key]["hits"] >= 3 for key in downloads.CLIENTS)
+            assert str(snapshot["used"]) in cache("status")
+            assert str(snapshot["used"]) in cache("clean", "--plan")
+            assert len(list(downloads.ROOT.glob("*.pkg"))) == len(downloads.CLIENTS)
+            assert str(snapshot["used"]) in cache("clean")
+            assert "已清理 0 字节" in cache("clean")
+            assert not list(downloads.ROOT.glob("*.pkg"))
+            print("PASS systemd DynamicUser cache accounting, preview and idempotent clean")
     finally:
         override.unlink(missing_ok=True)
         drop.rmdir()

@@ -75,6 +75,7 @@ ROOT = Path("/var/cache/onevpn-download")
 QUOTA = Path("/opt/onevpn/download-quota")
 BUDGET = 1 << 30
 INDEX = ".onevpn-cache-v1.json"
+STAGING = INDEX + ".tmp."
 PERSIST = False
 USAGE = {}
 INFLIGHT = {}
@@ -329,12 +330,16 @@ def metadata(path, key):
 
 
 def index(root):
-    path = root / INDEX
+    return read_index(root / INDEX)
+
+
+def read_index(path):
     if not regular(path) or path.stat().st_size > 32768:
         return {}
     try:
         data = json.loads(path.read_bytes())
-        if data["format"] != "OneVPN-cache-1" or not isinstance(data["usage"], dict):
+        if (not isinstance(data, dict) or set(data) != {"format", "usage", "pending", "detached"}
+                or data["format"] != "OneVPN-cache-1" or not isinstance(data["usage"], dict)):
             return {}
         for key, row in data["usage"].items():
             if key not in CLIENTS or set(row) != {"hits", "fallbacks", "failures", "reason", "used"}:
@@ -359,7 +364,7 @@ def save_index():
     try:
         if (path.is_symlink() or path.exists()) and not index(ROOT):
             return
-        fd, name = tempfile.mkstemp(dir=ROOT, prefix=INDEX + ".")
+        fd, name = tempfile.mkstemp(dir=ROOT, prefix=STAGING + "index.")
         tmp = Path(name)
         try:
             with os.fdopen(fd, "w", encoding="ascii") as f:
@@ -455,8 +460,15 @@ def clean(root):
 def start_cache():
     with lease(ROOT, exclusive=True):
         USAGE.update(index(ROOT).get("usage", {}))
-        for path in ROOT.glob(INDEX + ".*"):
-            if re.fullmatch(re.escape(INDEX) + r"\.[a-z0-9_]{8}", path.name) and regular(path):
+        # A dated backup of the index also has an eight-character suffix.
+        # Reclaim only our staging namespace with a complete, recognized header.
+        for path in ROOT.glob(STAGING + "*"):
+            match = re.fullmatch(r"([a-z0-9-]+)\.[a-z0-9_]{8}", path.name[len(STAGING):])
+            if not match or not regular(path):
+                continue
+            key = match[1]
+            if ((key == "index" and read_index(path)) or
+                    (key in CLIENTS and path.stat().st_size == HEADER and metadata(path, key))):
                 path.unlink()
         for row in inventory(ROOT)["files"]:
             if row["path"].suffix == ".part":
@@ -519,7 +531,7 @@ def cached(path, key):
 def begin_part(path, info):
     # If killed while waiting for the network, leave a recognizable header,
     # never an unidentifiable empty .part that might also be the user's file.
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=INDEX + ".")
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=STAGING + path.stem + ".")
     staging = Path(name)
     try:
         with os.fdopen(fd, "wb") as out:
