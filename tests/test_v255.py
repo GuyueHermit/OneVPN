@@ -164,10 +164,14 @@ class Subscription(Local):
     def test_unchanged_preview_and_drift_cannot_switch(self):
         apply = self.mock(app, "activate")
         running = self.mock(svc, "running_matches", return_value=True)
-        app.subscription(args("subscription", "--ads", "on"), self.cfg, self.cred)
         files = self.files()
-        for name in ("web.json", "server.json"):
-            (self.live / name).write_bytes(files[name].encode())
+        for name, body in files.items():
+            (self.live / name).write_bytes(body.encode())
+        self.mock(svc, "active", return_value=True)
+        health = self.mock(svc, "health")
+        self.mock(svc, "verify_web")
+        app.subscription(args("subscription", "--ads", "on"), self.cfg, self.cred)
+        health.assert_called_once()
         app.subscription(args("subscription", "--ads", "off", "--plan"), self.cfg, self.cred)
         self.assertIn("只重启订阅服务", self.out.getvalue())
         running.return_value = False

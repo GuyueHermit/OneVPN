@@ -166,32 +166,75 @@ def active(unit):
     return ctl("is-active", "--quiet", unit, check=False).returncode == 0
 
 
-def running_matches(unit, candidate, binaries):
-    """Reuse only a running stock unit with the same executable and loaded credential.
+PROC = Path("/proc")
+RUNTIME_ISSUES = {"unit": "服务定义被改动或尚未重新加载", "binary": "运行程序与磁盘版本不同",
+                  "credential": "运行中加载的凭据与目标配置不同", "disk": "磁盘配置与候选配置不同",
+                  "inactive": "服务未运行", "changed": "核对期间进程发生变化",
+                  "access": "无法访问服务或进程凭据", "match": "程序、服务定义和加载的配置一致"}
 
-    Files under 'current' alone do not tell us what systemd gave the process.
-    Unavailable /proc views and custom units take the normal restart path.
-    """
+
+def runtime_state(unit, candidate=None, binaries=None):
+    """Use stable systemd snapshots on both sides of the process credential read."""
     program, document = ("caddy", "web.json") if unit == WEB else ("sing-box", "server.json")
-    try:
-        if not (candidate / document).is_file() or not (LIVE / document).is_file():
-            return False
+    candidate, binaries = candidate or LIVE, binaries or BIN
+
+    def snapshot():
         info = subprocess.check_output(["systemctl", "show", unit, "-p",
-                                        "MainPID,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload"],
-                                       text=True, timeout=10)
-        fields = dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
-        pid = fields.get("MainPID", "")
-        if (not pid.isdigit() or pid == "0" or fields.get("ActiveState") != "active" or
-                fields.get("NeedDaemonReload") != "no" or fields.get("DropInPaths", "") or
-                fields.get("FragmentPath") != str(UNITS / unit) or
-                (UNITS / unit).read_text(encoding="utf-8") != service(unit)):
-            return False
-        proc = Path("/proc", pid)
-        loaded = proc / "root/run/credentials" / unit / document
-        return ((proc / "exe").samefile(binaries / program) and
-                loaded.read_bytes() == (candidate / document).read_bytes() == (LIVE / document).read_bytes())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+                                        "MainPID,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload,InvocationID"],
+                                       text=True, timeout=5, stderr=subprocess.DEVNULL)
+        return dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
+
+    for _ in range(2):
+        try:
+            fields = snapshot()
+            pid = fields.get("MainPID", "")
+            if not pid.isdigit() or not fields.get("ActiveState"):
+                return "unknown", "access"
+            if pid == "0" or fields["ActiveState"] != "active":
+                result = ("stopped", "inactive")
+            elif (fields.get("NeedDaemonReload") != "no" or fields.get("DropInPaths")
+                  or fields.get("FragmentPath") != str(UNITS / unit) or (UNITS / unit).is_symlink()
+                  or (UNITS / unit).read_text(encoding="utf-8") != service(unit)):
+                result = ("stale", "unit")
+            else:
+                proc = PROC / pid
+                loaded = proc / "root/run/credentials" / unit / document
+                expected = (candidate / document).read_bytes()
+                if not (proc / "exe").samefile(binaries / program):
+                    result = ("stale", "binary")
+                elif expected != (LIVE / document).read_bytes():
+                    result = ("stale", "disk")
+                elif loaded.read_bytes() != expected:
+                    result = ("stale", "credential")
+                else:
+                    result = ("ok", "match")
+            if snapshot() == fields:
+                return result
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "unknown", "access"
+    return "unknown", "changed"
+
+
+def running_matches(unit, candidate, binaries):
+    return runtime_state(unit, candidate, binaries)[0] == "ok"
+
+
+def assert_loaded(strict=True):
+    for unit in (CORE, WEB):
+        status, reason = runtime_state(unit)
+        if status == "ok":
+            continue
+        message = unit + " " + RUNTIME_ISSUES[reason]
+        if status == "unknown":
+            message += "。请在主机以 root 核对 /proc 权限后执行 sudo onevpn check。"
+            if not strict:
+                print("未能完整核验：" + message)
+                continue
+        else:
+            message += "。请核对服务定义和程序版本，修复后执行 sudo onevpn restart。"
+        raise RuntimeError(message)
 
 
 def proc_ports():
@@ -354,9 +397,13 @@ def preflight(settings, previous, fixed=(), credentials=None):
         # ACME validation happens before OneVPN services are switched. The
         # challenge socket must be free even if OneVPN currently owns it.
         choices = (443, 80) if settings.get("challenge") == "tls" else (80, 443)
-        challenge = next((port for port in choices if free("tcp", port, allow_own=False)), None)
+        required = {ports[n] for n in fixed if n != "naive" and "tcp" in transports(n)}
+        if "naive" in fixed:
+            required.add(settings["naive_port"])
+        challenge = next((port for port in choices if port not in required
+                          and free("tcp", port, allow_own=False)), None)
         if challenge is None:
-            raise RuntimeError("自动签发需要 TCP 80 或 TCP 443，两个端口当前均不可用。"
+            raise RuntimeError("自动签发需要 TCP 80 或 TCP 443，两个端口均已占用或与指定监听冲突。"
                                "请释放其中一个或用 --cert 和 --key 提供已有证书。现有服务未被停止。")
         if challenge == 443:
             settings["challenge"] = "tls"
@@ -478,7 +525,7 @@ def verify_naive(settings, docs):
     raise RuntimeError("NaiveProxy 监听与主订阅的 HTTPS / QUIC 节点不一致。")
 
 
-def health(settings, token, directory=LIVE, seconds=15, retired=()):
+def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True):
     deadline = time.monotonic() + seconds
     docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
     for name in ("shadowrocket.txt", "shadowrocket.conf"):
@@ -508,11 +555,13 @@ def health(settings, token, directory=LIVE, seconds=15, retired=()):
             if stale:
                 raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
             verify_web(settings, token, docs, leaf=leaf)
-            return
+            break
         except (OSError, RuntimeError, http.client.HTTPException):
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.5)
+    if directory == LIVE:
+        assert_loaded(strict=strict)
 
 
 def validate(directory, binaries=BIN):

@@ -188,7 +188,20 @@ def challenge(rules):
             clear()
 
 
-def prepare(candidate, files, udp, *, web_only=False):
+def listener_layout(folder):
+    """Compare both declared ports and actual rendered listeners before a content change."""
+    import profiles
+    settings = json.loads((folder / "state.json").read_bytes())["settings"]
+    server = json.loads((folder / "server.json").read_bytes())
+    web = json.loads((folder / "web.json").read_bytes())
+    keys = ("type", "tag", "network", "listen", "listen_port", "system")
+    listeners = [[{k: item[k] for k in keys if k in item} for item in server.get(kind, [])]
+                 for kind in ("inbounds", "endpoints")]
+    sites = {name: (s.get("listen"), s.get("protocols")) for name, s in web["apps"]["http"]["servers"].items()}
+    return profiles.bindings(settings), settings.get("hy2_hop"), listeners, sites
+
+
+def prepare(candidate, files, udp, *, web_only=False, content_only=False):
     guard_owned()
     early = JOURNAL.exists()
     if early:
@@ -228,17 +241,22 @@ def prepare(candidate, files, udp, *, web_only=False):
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
     import exposure
     target_network = exposure.load(candidate)
-    network = [exposure.current_network(LIVE, target_network), target_network]
+    if content_only or web_only:
+        if (early or not log["old"] or files or udp or exposure.load(LIVE) != target_network
+                or listener_layout(LIVE) != listener_layout(candidate)):
+            raise RuntimeError("监听或防火墙目标已变，不能只更新凭据或订阅，请先预览完整升级。")
+        log["drift"] = exposure.drift(target_network)
+        exposure.report_drift(log["drift"])
+    else:
+        network = [exposure.current_network(LIVE, target_network), target_network]
+        if any(network):
+            log["network"] = network
     if early:
         lines = exposure.ufw_state()
         for key, tag in challenge_rules.items():
             if network[1].get("ufw", {}).get(key) != tag or not exposure.owned(lines, key, tag):
                 raise RuntimeError("证书验证规则与部署目标不一致。")
             network[0].get("ufw", {}).pop(key, None)
-    if web_only and network[0] != network[1]:
-        raise RuntimeError("防火墙状态变化，不能只更新订阅。")
-    if any(network) and not web_only:
-        log["network"] = network
     sync(candidate)
     if early:
         sync(DATA)
@@ -267,7 +285,10 @@ def restored_check():
     cfg, cred = onevpn.read_state()
     services.validate(LIVE)
     try:
-        services.health(cfg, cred["token"])
+        if hasattr(services, "assert_loaded"):
+            services.health(cfg, cred["token"], strict=False)
+        else:
+            services.health(cfg, cred["token"])
     except ssl.SSLCertVerificationError as exc:
         if exc.verify_code == 10:  # X509_V_ERR_CERT_HAS_EXPIRED
             return EXPIRED
@@ -316,7 +337,10 @@ def stage_certificate(candidate):
     cfg, cred = onevpn.read_state()
     pem = onevpn.live_pem()
     verify_chain(cfg["host"], pem["certificate"], expired=True)
-    exposure.verify()
+    if hasattr(exposure, "drift"):
+        exposure.report_drift(exposure.drift(exposure.load(LIVE)))
+    else:
+        exposure.verify()
     original = profiles.render(cfg, cred, pem["certificate"], pem["key"])
     other = {"state.json", "ufw.json", "hop.json"}
     if any(p.name not in other and p.name not in original for p in LIVE.iterdir()):
@@ -382,9 +406,11 @@ def repair_certificate(log):
 
 def rollback(repair_tls=False):
     log = json.loads(JOURNAL.read_text())
+    import exposure
     if "challenge" in log:
-        import exposure
         exposure.allow_diff(log["challenge"], {})
+        exposure.verify_restored({}, {"ufw": log["challenge"]})
+        exposure.reconcile_hop()
         close()
         print("已撤销本次证书验证的临时放行。", file=sys.stderr)
         return
@@ -422,10 +448,13 @@ def rollback(repair_tls=False):
         import performance
         performance.undo(log["udp"], log.get("udp_id"))
     if log.get("network"):
-        import exposure
         exposure.transition(*reversed(log["network"]), restoring=True)
     if not repaired:
         switch_to(DATA / log["old"] if log["old"] else None)
+    if log.get("network"):
+        exposure.verify_restored(*log["network"])
+    elif log.get("old") and (log.get("web_only") or "drift" in log):
+        exposure.reconcile_hop()
     ctl("daemon-reload")
     if restart:
         units = UNITS[:1] if log.get("web_only") and not repaired else UNITS
@@ -440,9 +469,6 @@ def rollback(repair_tls=False):
                 switch_to(DATA / log["old"])
             repair_certificate(log)
             repaired = True
-        if log.get("network"):
-            import exposure
-            exposure.verify()
     close()
     print("已恢复上一套程序及配置，旧版健康检查通过。" if restart else "已撤销本次部署。", file=sys.stderr)
     return TLS_REPAIRED if repaired else True

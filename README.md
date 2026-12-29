@@ -1,12 +1,12 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.6.7 正式版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.6.7) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
+[**v2.7.0 候选版**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.7.0) · [更新记录](TESTING.md) · [进阶设置](docs/advanced.md)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
 **Windows 和 Android 推荐 [OneClash](https://github.com/GuyueHermit/OneClash/releases/latest)。** 可以直接在订阅页下载安装包并导入。「稳定优先」优先使用 Naive HTTPS 和 Naive QUIC。 iPhone 与 iPad 推荐 [Clash 1.0.22](https://apps.apple.com/app/id6794257189) 或更新版本。macOS 和 Linux 推荐 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 或更新版本。使用 Mihomo 的客户端请先确认内核达到 [1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。旧内核可能拒绝整份配置，升级服务器前请先更新客户端。
 
-**已经在用 OneClash？** 服务器升级后，在「订阅管理」找到 OneVPN，点「更新订阅」。v2.6.7 为规则模式下的 YouTube、Fast.com、Pinterest 等网站减少一次分流用的 DNS 查询。无需删除订阅或重新安装客户端。
+**已经在用 OneClash？** 服务器升级后，在「订阅管理」找到 OneVPN，点「更新订阅」。v2.7.0 为规则模式下的 YouTube、Fast.com、Pinterest 等网站减少一次分流用的 DNS 查询。无需删除订阅或重新安装客户端。
 
 **已经拿到链接？** 直接跳到[第三步，下载客户端或导入订阅](#第三步-在电脑或手机上导入订阅)。
 

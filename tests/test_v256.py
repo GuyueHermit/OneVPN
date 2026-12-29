@@ -115,7 +115,14 @@ class Hy2Client(Local):
         self.assertEqual(identity, self.cred)
         self.assertEqual(candidate, dict(self.cfg, hy2_client="fixed"))
         self.assertEqual(docs["server.json"], self.files()["server.json"])
+        with self.assertRaisesRegex(RuntimeError, "磁盘配置"):
+            app.subscription(switch, candidate, self.cred)
+        for name, body in docs.items():
+            (self.live / name).write_bytes(body.encode())
+        health = self.mock(svc, "health")
+        self.mock(svc, "verify_web")
         app.subscription(switch, candidate, self.cred)
+        health.assert_called_once()
         self.assertEqual(apply.call_count, 1)
         self.assertEqual((self.cfg, self.cred), before)
 

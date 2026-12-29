@@ -147,6 +147,11 @@ def allow_diff(before, after, *, restoring=False):
 def current_network(folder, target):
     """Only roll back rules we actually found, never stale ownership records."""
     data = load(folder)
+    if data.get("hop"):
+        if not nft_present():
+            del data["hop"]
+        elif not nft_owned(data["hop"]):
+            raise RuntimeError("同名 nft 表已修改，保留现状。")
     if data.get("ufw"):
         lines = ufw_state()
         for key, tag in data["ufw"].items():
@@ -154,6 +159,60 @@ def current_network(folder, target):
                 raise RuntimeError("预检后 UFW 规则已变化，请重新核对 " + key)
         data["ufw"] = {k: v for k, v in data["ufw"].items() if owned(lines, k, v)}
     return data
+
+
+def drift(data):
+    """Observation only. Absence, conflict and lack of access have distinct meanings."""
+    issues = {}
+    if data.get("hop"):
+        try:
+            if not nft_present():
+                issues["hop"] = "missing"
+            elif not nft_owned(data["hop"]):
+                issues["hop"] = "conflict"
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            issues["hop"] = "unknown"
+    if data.get("ufw"):
+        try:
+            lines = ufw_state()
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            issues["ufw"] = "unknown"
+        else:
+            for key, tag in data["ufw"].items():
+                if not owned(lines, key, tag):
+                    issues["ufw:" + key] = "conflict" if matches(lines, key) else "missing"
+    return issues
+
+
+def report_drift(issues):
+    if any(k.startswith("ufw") for k in issues):
+        print("已有 UFW 规则存在差异或无法核实。保留原规则，请核对 ufw status 和 ufw show added，"
+              "确认缺失后可用 sudo onevpn install --plan --ufw 预览修复。")
+    if "hop" in issues:
+        print("HY2 跳跃规则缺失、冲突或无法核实。请检查 nft list table inet onevpn_hy2。")
+
+
+def reconcile_hop():
+    """The boot oneshot can be skipped while any deployment journal exists."""
+    hop = load(LIVE).get("hop")
+    if hop:
+        redirect(None, hop)
+
+
+def verify_restored(before, after):
+    """Verify the actual pre-transaction rules, including removal of new grants."""
+    if drift(before):
+        raise RuntimeError("回滚前实际存在的 UFW 或 HY2 规则未能恢复，请核对归属后重试。")
+    added = {k: tag for k, tag in after.get("ufw", {}).items() if before.get("ufw", {}).get(k) != tag}
+    if added:
+        lines = ufw_state()
+        # Even an extra external rule on the same port must not hide our own grant.
+        for key, tag in added.items():
+            if any(owned([line], key, tag) for line in lines):
+                raise RuntimeError("本次新增的 UFW 规则仍然存在，请核对 ufw show added 后重试。")
+    if not before.get("hop") and after.get("hop") and nft_present():
+        raise RuntimeError("回滚后仍有同名 nft 表，请核对跳跃规则。")
+    report_drift(drift(load(LIVE)))
 
 
 def plan(cfg, ports, add=False, preview=False, interactive=False):

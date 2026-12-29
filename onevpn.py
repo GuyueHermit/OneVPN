@@ -32,7 +32,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.6.7"
+VERSION = "v2.7.0"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
@@ -467,6 +467,12 @@ def check_params(args, old):
         cfg.pop("cert", None)
         cfg.pop("key", None)
     fixed = fixed_ports(args)
+    # The saved ACME choice is a preference. A requested TCP listener has
+    # priority, but preflight must still find a genuinely free challenge port.
+    if cfg.get("challenge") == "tls" and any(
+            cfg.get("naive_port") == 443 if n == "naive" else
+            cfg["ports"][n] == 443 and "tcp" in p.transports(n) for n in fixed):
+        cfg.pop("challenge")
     p.bindings(cfg, svc.pending_nodes(cfg, old, fixed) | svc.random_nodes(cfg, old, fixed))
     if not args.plan or args.host:
         cfg["host"] = p.clean_host(args.host or cfg.get("host") or ask_address())
@@ -563,6 +569,20 @@ def policy_install(args):
                                 for name in MODULES)
 
 
+def unchanged(cfg, cred, files):
+    """A no-op requires a matching renderer, disk, live credentials and useful services."""
+    if not all((LIVE / name).is_file() and not (LIVE / name).is_symlink()
+               and (LIVE / name).read_bytes() == body.encode("utf-8") for name, body in files.items()):
+        raise RuntimeError("磁盘配置与当前版本不符，请先预览并执行完整升级。")
+    for unit in (CORE, WEB, TIMER, svc.DOWNLOAD_SOCKET):
+        if not svc.active(unit):
+            raise RuntimeError(f"{unit} 未运行，请执行 sudo onevpn check 并修复服务。")
+    svc.health(cfg, cred["token"], seconds=3)
+    if cred.get("devices"):
+        verify_devices(cfg, cred)
+    exposure.report_drift(exposure.drift(exposure.load(LIVE)))
+
+
 def subscription(args, previous, cred):
     cfg = copy.deepcopy(previous)
     set_policy(args, cfg)
@@ -576,6 +596,9 @@ def subscription(args, previous, cred):
     if args.plan:
         show_capacity(cfg, cred)
     if cfg == previous:
+        if not args.plan:
+            pem = live_pem()
+            unchanged(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]))
         print("订阅策略未变，无需重启。")
         return
     pem = live_pem()
@@ -589,7 +612,6 @@ def subscription(args, previous, cred):
         return
     if not svc.active(CORE) or not svc.active(TIMER):
         raise RuntimeError("代理核心或证书定时器未运行，请先执行 sudo onevpn check。")
-    exposure.verify()
     activate(cfg, cred, files, web_only=True)
     print("已更新订阅策略，代理核心未重启。请在使用主链接和独立链接的设备上刷新订阅。")
 
@@ -757,7 +779,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
                      and svc.active(svc.DOWNLOAD_SOCKET))
         if install:
             print("候选程序及配置校验通过，正在准备更新…", flush=True)
-        log = deployment.prepare(candidate, install_files(binaries) if install else [], udp, web_only=web_only)
+        log = deployment.prepare(candidate, install_files(binaries) if install else [], udp,
+                                 web_only=web_only, content_only=not install)
         changed = {Path(item["target"]) for item in log.get("files", ())}
         reuse_core = reuse_core and not changed.intersection({BIN / "sing-box", UNITS / CORE})
         reuse_web = reuse_web and not changed.intersection({BIN / "caddy", UNITS / WEB, APP / "downloads.py",
@@ -778,7 +801,7 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             if reuse_web:
                 print("订阅服务及运行配置一致，保留 HTTPS 进程。")
             print("正在自检本机端口和 HTTPS 订阅…", flush=True)
-        svc.health(cfg, cred["token"], retired=retired)
+        svc.health(cfg, cred["token"], retired=retired, strict=False)
         if cred.get("devices"):
             verify_devices(cfg, cred)
         if install:
@@ -791,7 +814,12 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
                 raise RuntimeError(f"{unit} 未运行。")
             if install:
                 svc.ctl("is-enabled", "--quiet", unit)
-        exposure.verify()
+        if "drift" in log:
+            issues = exposure.drift(exposure.load(LIVE))
+            if any(log["drift"].get(k) != v for k, v in issues.items()):
+                raise RuntimeError("更新期间受管网络规则发生新的变化，请检查 UFW 和 HY2 跳跃规则。")
+        else:
+            exposure.verify()
         deployment.close()
     except BaseException:
         if not deployment.recover():
@@ -881,6 +909,37 @@ def show_hop_changes(previous, cfg):
             print("请在客户端刷新订阅、确认其他服务也不需要后再撤销旧范围。")
 
 
+def migration_notice(previous, cfg):
+    """Subscription endpoints and embedded node endpoints have different lifetimes."""
+    if not previous:
+        return "首次安装后请导入主订阅或独立设备订阅。"
+    messages = []
+    moved = previous["host"] != cfg["host"] or previous["ports"]["web"] != cfg["ports"]["web"]
+    if moved:
+        messages.append("订阅地址已变更。主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名，"
+                        "在各客户端用新链接重新导入，旧 Beta 地址也需更新。")
+    elif previous.get("naive_port") and not cfg.get("naive_port"):
+        messages.append("旧 Beta 的 mihomo-naive.yaml 已停用，请重新导入 clash.yaml。主订阅及设备订阅刷新即可。")
+    elif previous.get("naive_port"):
+        messages.append("旧 Beta 的 mihomo-naive.yaml 仍指向主订阅，原链接可继续使用。")
+    if (not previous.get("naive_port") and p.COMPAT.intersection(previous["nodes"])
+            and (cfg.get("naive_port") or not p.COMPAT.intersection(cfg["nodes"]))):
+        messages.append("原 compat.yaml 将停用，请使用支持当前节点的客户端重新导入 clash.yaml。")
+    if "hy2" in previous["nodes"] and "hy2" not in cfg["nodes"]:
+        messages.append("原 mihomo-bdp.yaml 将停用，请重新导入 clash.yaml。")
+    if not moved:
+        messages.append("订阅地址及设置未变，无需重新导入。" if cfg == previous else
+                        "仍提供的主订阅和独立设备链接保持不变，刷新即可。")
+    for node, filename in (("wg", "wg.conf"), ("ovpn", "client.ovpn")):
+        if node in previous["nodes"] and node not in cfg["nodes"]:
+            messages.append(filename + " 将停用，请改用其他节点。")
+        elif node in cfg["nodes"] and (node not in previous["nodes"] or previous["host"] != cfg["host"]
+                or previous["ports"][node] != cfg["ports"][node]
+                or previous.get("egress", "dual") != cfg.get("egress", "dual")):
+            messages.append("使用原生配置的设备请重新导入 " + filename + "。")
+    return "\n".join(messages)
+
+
 def changes(args, previous, cfg, protected=()):
     before = set(p.protocols(previous)) if previous else set()
     after = set(p.protocols(cfg))
@@ -888,6 +947,11 @@ def changes(args, previous, cfg, protected=()):
     new_ports = set(svc.ports_for(cfg))
     if previous:
         print("当前", mode_summary(before), "、".join(p.protocols(previous)))
+        print(migration_notice(previous, cfg))
+    if not cfg.get("cert"):
+        mode = "TLS-ALPN-01，需放行 TCP 443" if cfg.get("challenge") == "tls" else "HTTP-01，需放行 TCP 80"
+        changed = previous and (previous.get("cert") or previous.get("challenge") != cfg.get("challenge"))
+        print(("证书验证方式将变更为 " if changed else "证书验证 ") + mode + f" 入站。网页端口 TCP {cfg['ports']['web']}。")
     for label, names in (("新增", after-before), ("保留", after & before), ("停用", before-after)):
         print(label + "协议", "、".join(k for k in p.PROTOCOLS if k in names) or "无")
     old_usage = old_ports | {("udp", n) for n in hop_ports(previous)}
@@ -1105,9 +1169,13 @@ def execute_command(args, resources):
             print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
             return
         check_egress(args.family)
-        cfg["egress"] = args.family
+        cfg = dict(previous, egress=args.family)
         pem = live_pem()
         files = p.render(cfg, cred, pem["certificate"], pem["key"])
+        if args.family == previous.get("egress", "dual"):
+            unchanged(cfg, cred, files)
+            print("代理出口及运行配置未变，无需重启。")
+            return
         activate(cfg, cred, files)
         print("代理出口  " + p.EGRESS[args.family] + "。请刷新订阅或重新导入原生配置。")
     elif op == "url":
@@ -1178,7 +1246,7 @@ def execute_command(args, resources):
         if op == "install":
             files.update(network_docs)
         if op == "renew" and all((LIVE / name).is_file() and
-                                 (LIVE / name).read_text(encoding="utf-8") == body
+                                 (LIVE / name).read_bytes() == body.encode("utf-8")
                                  for name, body in files.items()):
             # A repeated expired file or a stale running process is not a successful check.
             svc.health(cfg, cred["token"], seconds=3)
@@ -1199,10 +1267,8 @@ def execute_command(args, resources):
             if unused:
                 print("OneVPN 已不再使用  " + svc.format_ports(unused))
                 print("请核对云安全组和主机防火墙，确认其他服务也不需要后再移除旧放行规则。")
-            if previous and previous["ports"]["web"] != cfg["ports"]["web"]:
-                print("订阅端口已变更，客户端请重新导入下方新地址。")
             if previous:
-                print("请在所有设备刷新订阅，使新的节点配置和自动检查范围生效。")
+                print(migration_notice(previous, cfg))
         if op != "renew":
             urls(cfg, cred)
         if op == "install" and not args.no_bbr:
