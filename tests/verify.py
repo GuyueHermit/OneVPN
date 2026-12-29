@@ -57,7 +57,9 @@ def cases(args):
         yield args.case, (*PY, f"tests/{args.case}_vm.py", "--disposable-qemu", *args.operation), timeout, ("yaml",)
     elif args.group == "long":
         yield "experiment", (*PY, "tests/experiment.py", "run", *args.operation), None, (
-            "MIHOMO", "CONCORD", "yaml")
+            "MIHOMO", "CONCORD", "SB", "CADDY", "yaml", "openssl", "tc", "ip", "unshare")
+    elif args.group == "upstream":
+        yield "upstream", (*PY, "tests/upstream.py", *args.operation), 7200, ()
 
 
 def missing(req):
@@ -89,17 +91,26 @@ def distribution():
         if not version or get("bash", "install.sh", "--version") != version:
             raise ValueError("version mismatch")
         subprocess.run([*PY, "tests/launcher.py"], check=True, timeout=30)
+        # A developer can still use fast on a dirty tree or a source ZIP.
+        # The CI checkout must additionally reproduce all four committed assets.
+        if os.environ.get("GITHUB_ACTIONS"):
+            for trial in ("a", "b"):
+                subprocess.run([*PY, "tools/distribution.py", "--output", Path(folder, trial)],
+                               check=True, timeout=30)
+            for name in ("install.sh", "OneVPN.sh", "OneVPN.zip", "SHA256SUMS"):
+                if Path(folder, "a", name).read_bytes() != Path(folder, "b", name).read_bytes():
+                    raise ValueError("release artifact mismatch")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("group", choices=("fast", "browser", "engine", "vm", "long", "bundle"))
+    ap.add_argument("group", choices=("fast", "browser", "engine", "vm", "long", "bundle", "upstream"))
     ap.add_argument("--json", type=Path, help="write redacted gate summary")
     ap.add_argument("--disposable-qemu", action="store_true")
     ap.add_argument("--case", choices=VM_CASES)
     args, rest = ap.parse_known_args()
-    if rest and (rest[0] != "--" or args.group not in ("vm", "long")):
-        ap.error("pass test arguments after -- for vm or long")
+    if rest and (rest[0] != "--" or args.group not in ("vm", "long", "upstream")):
+        ap.error("pass test arguments after -- for vm, long or upstream")
     args.operation = rest[1:]
     os.chdir(ROOT)
     os.environ.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")

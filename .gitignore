@@ -19,3 +19,4 @@ tests/results/**/*.jsonl
 tests/results/**/burst.txt
 *.ok
 *.err
+/dist/
