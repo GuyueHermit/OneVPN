@@ -11,10 +11,9 @@ import ssl
 import subprocess as sp
 import tempfile
 import threading
-import time
 
 import yaml
-from network_vm import Echo, fetch
+from network_vm import Echo, fetch, ready
 from deployment_vm import app, require_lab
 
 
@@ -64,15 +63,7 @@ def sessions(entries, ipv6=False):
                           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(engine.wait, timeout=8)
         stack.callback(engine.terminate)
-        for _ in range(100):
-            assert engine.poll() is None, "Mihomo rejected isolated config"
-            try:
-                socket.create_connection(("127.0.0.1", listeners[-1]["port"]), timeout=.1).close()
-                break
-            except OSError:
-                time.sleep(.05)
-        else:
-            raise RuntimeError("client not ready")
+        ready(engine, listeners)
         connections = []
         for listener in listeners:
             conn = http.client.HTTPConnection("127.0.0.1", listener["port"], timeout=5)
@@ -91,11 +82,12 @@ def verify(allow, reject=()):
     def probe(conn):
         try:
             return send(conn)
-        except (OSError, http.client.HTTPException):
-            return False
+        except (OSError, http.client.HTTPException) as exc:
+            return type(exc).__name__
     with sessions(entries) as connections, concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         outcomes = list(pool.map(probe, connections))
-    mismatch = [f"{i}/{node['type']}" for i, node in enumerate(entries) if outcomes[i] != (i < len(allow))]
+    mismatch = [f"{i}/{node['type']}/{outcomes[i]}" for i, node in enumerate(entries)
+                if (outcomes[i] is True) != (i < len(allow))]
     assert not mismatch, mismatch
 
 

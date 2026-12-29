@@ -39,6 +39,16 @@ class Origin(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Direct(http.server.ThreadingHTTPServer):
+    """A reachable direct-control target. Even a TCP connect counts as a bypass."""
+    route = "direct"
+
+    def get_request(self):
+        request = super().get_request()
+        self.contact.set()
+        return request
+
+
 def main(root, stack, render=None):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     log = stack.enter_context((root / "engines.log").open("wb"))
@@ -77,6 +87,12 @@ def main(root, stack, render=None):
     entries["naive-quic"] = dict(naive, network="udp")
     processes = {}
     target_port = smoke.pick(used)
+    direct = Direct((IP, 0), Origin)
+    direct.contact = threading.Event()
+    used.add(direct.server_port)
+    threading.Thread(target=direct.serve_forever, args=(.05,), daemon=True).start()
+    stack.callback(direct.server_close)
+    stack.callback(direct.shutdown)
 
     def up(name):
         assert name not in processes
@@ -95,7 +111,8 @@ def main(root, stack, render=None):
         stack.callback(receiver.shutdown)
         local = {"ip_cidr": [TARGET + "/32"], "port": [target_port], "action": "route",
                  "outbound": "direct", "override_address": IP, "override_port": receiver.server_port}
-        route = dict(server["route"], rules=[local, *server["route"]["rules"]])
+        via_node = dict(local, ip_cidr=[IP + "/32"], port=[direct.server_port])
+        route = dict(server["route"], rules=[local, via_node, *server["route"]["rules"]])
         (root / (name + ".json")).write_text(json.dumps(dict(server, route=route, inbounds=[entry])),
                                            encoding="utf-8")
         up(name)
@@ -117,8 +134,12 @@ def main(root, stack, render=None):
         group["url"] = f"http://{TARGET}:{target_port}/generate_204"
         if "--quick" in sys.argv:
             group["interval"] = 3
-    mixed = smoke.pick(used)
+    mixed, fast, control = (smoke.pick(used) for _ in range(3))
+    # Independent control listeners do not change the generated selection groups.
+    listeners = [dict(name=name, type="mixed", port=port, listen=IP, proxy=proxy)
+                 for name, port, proxy in (("fast", fast, groups[2]["name"]), ("control", control, "DIRECT"))]
     test = {"proxies": doc["proxies"], "proxy-groups": groups, "mixed-port": mixed,
+            "listeners": listeners,
             "bind-address": IP, "allow-lan": False, "rules": ["MATCH,OneVPN"],
             "tls": {"custom-certifactes": [ca]}, "log-level": "warning"}
     (root / "client.yaml").write_text(p.yaml_text(test), encoding="utf-8")
@@ -148,8 +169,29 @@ def main(root, stack, render=None):
             time.sleep(.8)
         raise AssertionError((expected, last))
 
+    def attempt(port):
+        conn = http.client.HTTPConnection(IP, port, timeout=4)
+        try:
+            conn.request("GET", f"http://{IP}:{direct.server_port}/control", headers={"Connection": "close"})
+            response = conn.getresponse()
+            if response.status == 204:
+                return response.getheader("X-Route")
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+
     # Probe both transports independently, including failback and a UDP outage.
     observe("naive-https")
+    # Positive controls run with every candidate reachable. The separate lazy
+    # URL-test group may still remember a recently stopped UDP candidate later.
+    assert attempt(control) == "direct" and direct.contact.is_set()
+    direct.contact.clear()
+    for name, port in (("fallback", mixed), ("url-test", fast)):
+        selected = attempt(port)
+        assert selected in processes, name
+        assert not direct.contact.is_set()
+    print("PASS direct control and both proxy groups reached distinct origins")
     down("naive-https")
     observe("naive-quic")
     down("naive-quic")
@@ -167,6 +209,19 @@ def main(root, stack, render=None):
     down("naive-quic")
     down("hy2")
     observe("naive-https")
+
+    for name in list(processes):
+        down(name)
+    until = time.monotonic() + 8
+    while True:
+        for port in (mixed, fast):
+            assert attempt(port) is None
+            assert client.poll() is None and caddy.poll() is None
+        assert not direct.contact.wait(.5)
+        if time.monotonic() >= until:
+            break
+    assert attempt(control) == "direct" and direct.contact.is_set()
+    print("PASS both automatic groups failed closed with every proxy unavailable, direct controls reachable")
 
 
 if __name__ == "__main__":

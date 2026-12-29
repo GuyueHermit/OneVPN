@@ -11,13 +11,19 @@ from unittest.mock import patch
 from patch_vm import safety, run, enable, rules, app, svc, fw, check, cli
 from deployment_vm import d, perf
 import removal
+import identity_vm as identity
 
 MARK = Path("/root/onevpn-uninstall-test.json")
 FOREIGN = Path("/var/cache/private/onevpn-download/admin.txt")
 
 
 def preserved():
-    return dict(state=hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest(),
+    # An identical reinstall can reinsert optional settings in a different order.
+    # Hash every nested field canonically and check the original bytes separately
+    # until the new install actually writes a fresh state document.
+    raw = (svc.LIVE / "state.json").read_bytes()
+    state = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode()
+    return dict(state=hashlib.sha256(state).hexdigest(),
                 cert=hashlib.sha256(Path("/root/lab.crt").read_bytes()).hexdigest(),
                 kernel=app.bbr.current(), udp=perf.limits())
 
@@ -83,7 +89,9 @@ def begin():
     finally:
         module.write_bytes(old)
     print("PASS administrator changes protected", flush=True)
-    MARK.write_text(json.dumps(dict(before=preserved(), boot=app.kernel.boot_id())))
+    identity.verify([identity.hy2(nodes) for nodes in identity.profiles().values()])
+    MARK.write_text(json.dumps(dict(before=preserved(), boot=app.kernel.boot_id(),
+                                    exact=hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest())))
     cli("performance", "apply")
     # Trigger the real socket on HEAD, which must not fetch a remote installer.
     cfg, cred = app.read_state()
@@ -119,10 +127,14 @@ def finish(reboot):
     assert "OneVPN-" not in str(rules()) and "lab-ssh" in str(rules()) and "lab-manual" in str(rules())
     assert FOREIGN.read_text() == "preserve"
     FOREIGN.unlink()
+    assert hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest() == before["exact"]
     assert preserved() == before["before"]
     install()
     assert preserved() == before["before"]
     check()
+    identities = identity.profiles()
+    identity.verify([identity.hy2(nodes) for nodes in identities.values()])
+    print("PASS reinstalled with", len(identities), "original subscriptions and real HY2 requests")
     MARK.unlink()
     print("PASS retry, external files, kernel settings, identity and reinstallation", flush=True)
 

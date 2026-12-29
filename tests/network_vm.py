@@ -56,6 +56,25 @@ class Echo(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def ready(mihomo, listeners):
+    for _ in range(50):
+        assert mihomo.poll() is None, "Mihomo rejected config"
+        try:
+            for listener in listeners:
+                with socket.create_connection((listener["listen"], listener["port"]), timeout=.5) as sock:
+                    sock.sendall(b"\x05\x01\x00")
+                    if sock.recv(2, socket.MSG_WAITALL) != b"\x05\x00":
+                        raise ConnectionError("SOCKS not ready")
+            break
+        except OSError:
+            time.sleep(.1)
+    else:
+        raise RuntimeError("not all mixed listeners ready")
+    # The mixed socket opens while the provider is still being initialized.
+    # Never retry a data request, including the first one after reboot.
+    time.sleep(.5)
+
+
 def check_policy(conn, original):
     """Keep sending on one TCP connection while Caddy changes underneath it."""
     cfg, cred = original
@@ -172,22 +191,7 @@ def transfer(policy=False, sweep=False):
                           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(mihomo.wait, timeout=6)
         stack.callback(mihomo.terminate)
-        for _ in range(50):
-            assert mihomo.poll() is None, "Mihomo rejected config"
-            try:
-                for listener in listeners:
-                    with socket.create_connection((CLIENT, listener["port"]), timeout=.5) as sock:
-                        sock.sendall(b"\x05\x01\x00")
-                        if sock.recv(2, socket.MSG_WAITALL) != b"\x05\x00":
-                            raise ConnectionError("SOCKS not ready")
-                break
-            except OSError:
-                time.sleep(.1)
-        else:
-            raise RuntimeError("not all mixed listeners ready")
-        # The mixed socket opens while the provider is still being initialized.
-        # Never retry a data request, including the first one after reboot.
-        time.sleep(.5)
+        ready(mihomo, listeners)
         for node, listener in zip(nodes, listeners):
             conn = http.client.HTTPConnection(CLIENT, listener["port"], timeout=6)
             conn.set_tunnel(TARGET, httpd.server_port)
