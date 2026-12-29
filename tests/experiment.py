@@ -1,0 +1,289 @@
+"""Resumable O05 experiment planner and runner. No wall-clock acceleration."""
+import argparse
+import csv
+import gzip
+import hashlib
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import onevpn
+import profiles as p
+
+ENGINES = ("MIHOMO", "CONCORD")
+POLICIES = ("fallback", "url-test")
+RTT = (30, 100, 200, 300)
+LOSS = (0, 0.5, 1, 3, 5)
+JITTER = (0, 20, 50)
+FAULTS = ("disconnect", "loss", "throttle", "dns")
+CONTROLS = ("steady", "tcp", "udp", "all", "vps", "probe")
+INTERVALS = (10, 15, 20, 30, 45, 60)
+N = 30
+DESIGN = 3
+# Pre-registered limits. Never change production defaults from a pilot run.
+LIMITS = {"failure_increase_pp": 1, "false_switch_increase_per_trial": 0.05,
+          "probe_byte_increase_pct": 25, "cpu_increase_pct": 10, "rss_increase_pct": 10,
+          "p95_improvement_pct": 15}
+TOTAL = len(RTT) * len(LOSS) * len(JITTER) * len(FAULTS) * len(INTERVALS) * N * 4
+
+
+def settings():
+    keys = [*p.RECOMMENDED, *p.NAIVE_NAMES]
+    names = [p.NAIVE_NAMES[k] if k in p.NAIVE_NAMES else p.NODES[k][2] for k in keys]
+    doc = p.base_profile([{"name": n} for n in names], inline=True)
+    return {g["type"]: g for g in doc["proxy-groups"][1:]}
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def case(engine, policy, rtt, loss, jitter, fault, interval, repeat, seed):
+    ident = f"{engine.lower()}-{policy}-r{rtt}-l{loss}-j{jitter}-{fault}-i{interval}-n{repeat:02d}"
+    # Matched phase across intervals and engines, stratified in each block of three.
+    phase_key = [seed, rtt, loss, jitter, fault, repeat]
+    sub_seed = int(digest(phase_key)[:12], 16)
+    phase = (repeat % 3 + random.Random(sub_seed).random()) / 3
+    return dict(id=ident, engine=engine, policy=policy, rtt_ms=rtt, loss_pct=loss, jitter_ms=jitter,
+                fault=fault, interval_s=interval, repeat=repeat, seed=sub_seed, phase=round(phase, 8))
+
+
+def plan(suite, seed):
+    groups = settings()
+    networks = list(itertools.product(RTT, LOSS, JITTER))
+    typical = [(100, 0.5, 20), (30, 0, 0), (300, 5, 50), (200, 1, 20)]
+    networks = typical + [row for row in networks if row not in typical]
+    if suite == "pilot":
+        for rep, (rtt, loss, jitter), fault, policy, engine in itertools.product(
+                range(3), typical, FAULTS + CONTROLS, POLICIES, ENGINES):
+            yield case(engine, policy, rtt, loss, jitter, fault, groups[policy]["interval"], rep, seed)
+        return
+    if suite == "controls":
+        for rep, network, fault, policy, engine in itertools.product(
+                range(N), typical, CONTROLS, POLICIES, ENGINES):
+            yield case(engine, policy, *network, fault, groups[policy]["interval"], rep, seed)
+        return
+    # Interleave matched defaults and alternatives, rotating the starting interval.
+    for network, fault, rep in itertools.product(networks, FAULTS, range(N)):
+        offset = rep % len(INTERVALS)
+        for interval, policy, engine in itertools.product(
+                INTERVALS[offset:] + INTERVALS[:offset], POLICIES, ENGINES):
+            yield case(engine, policy, *network, fault, interval, rep, seed)
+
+
+def percentile(values, level):
+    """Nearest rank, including nonrecoveries at +infinity (reported as null)."""
+    if not values:
+        return None
+    ranked = sorted(float("inf") if x is None else x for x in values)
+    value = ranked[max(0, math.ceil(len(values) * level) - 1)]
+    return value if math.isfinite(value) else None
+
+
+def wilson(errors, n):
+    if not n:
+        return None
+    p0, z = errors / n, 1.95996398454
+    scale = 1 + z*z/n
+    center = (p0 + z*z/(2*n)) / scale
+    radius = z * math.sqrt(p0*(1-p0)/n + z*z/(4*n*n)) / scale
+    return [round(100 * max(0, center-radius), 2), round(100 * min(1, center+radius), 2)]
+
+
+def records(path):
+    if path.exists():
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    yield json.loads(line)
+
+
+def append(path, obj):
+    # A crash leaves a separate "start" event. Never overwrite earlier failures.
+    with path.open("a", encoding="utf-8", newline="\n") as out:
+        out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def environment(seed):
+    groups = settings()
+    binary = {}
+    for name in (*ENGINES, "SB", "CADDY"):
+        path = shutil.which(os.environ.get(name, ""))
+        if not path:
+            raise ValueError("missing " + name)
+        binary[name] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    info = dict(design=DESIGN, version=onevpn.VERSION, profile_digest=digest(groups), groups=groups,
+                binaries=binary, seed=seed, limits=LIMITS, kernel=platform.release(), arch=platform.machine(),
+                worker_sha256=hashlib.sha256((ROOT / "tests/experiment_lab.py").read_bytes()).hexdigest(),
+                python=platform.python_version(), cpus=os.cpu_count(), formal_trials=TOTAL)
+    info["config"] = digest(info)
+    return info
+
+
+def guard():
+    if (sys.platform != "linux" or os.geteuid() != 0 or os.uname().nodename != "onevpn-lab"
+            or "QEMU" not in Path("/sys/class/dmi/id/sys_vendor").read_text()
+            or not Path("/root/lab.crt").is_file() or os.environ.get("GITHUB_ACTIONS")):
+        raise ValueError("requires a disposable onevpn-lab QEMU guest")
+    for tool in ("tc", "unshare", "ip", "openssl"):
+        if not shutil.which(tool):
+            raise ValueError("missing " + tool)
+
+
+def trial(item):
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory() as tmp:
+        result = Path(tmp) / "measurement.json"
+        cmd = ["unshare", "--net", "--", sys.executable, "-B", str(ROOT / "tests/experiment_lab.py"),
+               json.dumps(item), str(result)]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, cwd=tmp)
+        try:
+            proc.wait(timeout=150 + 8 * item["interval_s"])
+            if result.is_file():
+                data = json.loads(result.read_bytes())
+            else:
+                data = dict(outcome="blocked", reason="worker_start")
+        except subprocess.TimeoutExpired:
+            data = dict(outcome="timeout", reason="worker_deadline")
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        data["wall_s"] = round(time.monotonic()-start, 3)
+        return data
+
+
+def run(args):
+    if not args.disposable_qemu:
+        raise ValueError("--disposable-qemu required")
+    guard()
+    env = environment(args.seed)
+    done = set()
+    for row in records(args.output):
+        if row.get("event") != "result" or row["config"] != env["config"]:
+            continue
+        if args.retry_failures and row["outcome"] != "ok":
+            continue
+        done.add(row["id"])
+    append(args.output, dict(event="environment", **env))
+    taken = failures = 0
+    for i, item in enumerate(plan(args.suite, args.seed)):
+        if item["id"] in done or args.id and item["id"] not in args.id:
+            continue
+        if i % args.shards != args.shard or args.engine and item["engine"] != args.engine:
+            continue
+        if args.policy and item["policy"] != args.policy or args.fault and item["fault"] != args.fault:
+            continue
+        if args.interval and item["interval_s"] != args.interval:
+            continue
+        if args.network and args.network != f"{item['rtt_ms']},{item['loss_pct']},{item['jitter_ms']}":
+            continue
+        tag = dict(**item, config=env["config"], version=env["version"], attempt=time.time_ns())
+        append(args.output, dict(event="start", **tag))
+        data = trial(item)
+        append(args.output, dict(event="result", **tag, **data))
+        print(item["id"], data["outcome"], data.get("reason", ""), data["wall_s"], flush=True)
+        taken += 1
+        failures += int(data["outcome"] != "ok")
+        if data["outcome"] == "blocked" or args.limit and taken >= args.limit:
+            break
+    if not taken:
+        print("No pending matches. Verify case ID, selection and existing results.")
+        return 2
+    return int(bool(failures))
+
+
+def aggregate(rows):
+    grouped = {}
+    for row in rows:
+        if row["event"] != "result":
+            continue
+        key = (row["config"], row["id"].rsplit("-n", 1)[0])
+        grouped.setdefault(key, []).append(row)
+    for (config, name), items in sorted(grouped.items()):
+        # The first non-blocked observation per ID is the primary analysis.
+        unique = {}
+        for r in items:
+            if r["outcome"] != "blocked":
+                unique.setdefault(r["id"], r)
+        data = list(unique.values())
+        n = len(data)
+        failures = sum(r["outcome"] != "ok" for r in data)
+        bounds = wilson(failures, n)
+        result = dict(config=config, group=name, attempts=len(items), n=n, failures=failures,
+                      blocked=sum(r["outcome"] == "blocked" for r in items),
+                      timeouts=sum(r["outcome"] == "timeout" for r in data),
+                      failure_pct=round(100*failures/n, 2) if n else None, failure_95pct=bounds,
+                      pilot=n < N)
+        for q in (50, 95, 99):
+            result[f"p{q}_ms"] = percentile([r.get("recovery_ms") for r in data], q / 100)
+        for field in ("false_switches", "oscillations", "fault_switches", "longest_failed_run", "long_interrupted",
+                      "probe_count", "probe_bytes", "cpu_s", "peak_rss_mib", "wall_s", "measured_rtt_ms",
+                      "measured_loss_pct", "measured_jitter_ms", "sustained_ms", "failback_ms",
+                      "delay_samples", "outside_tolerance"):
+            values = [r[field] for r in data if r.get(field) is not None]
+            result[field] = round(sum(values)/len(values), 3) if values else None
+        yield result
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("operation", choices=("manifest", "run", "report"))
+    cli.add_argument("--output", required=True, type=Path)
+    cli.add_argument("--input", type=Path, nargs="+")
+    cli.add_argument("--suite", choices=("formal", "pilot", "controls"), default="formal")
+    cli.add_argument("--limit", type=int)
+    cli.add_argument("--seed", type=int, default=270)
+    cli.add_argument("--engine", choices=ENGINES)
+    cli.add_argument("--policy", choices=POLICIES)
+    cli.add_argument("--fault", choices=FAULTS + CONTROLS)
+    cli.add_argument("--network", help="RTT,loss,jitter e.g. 100,0.5,20")
+    cli.add_argument("--interval", type=int, choices=INTERVALS)
+    cli.add_argument("--id", action="append")
+    cli.add_argument("--shards", type=int, default=1)
+    cli.add_argument("--shard", type=int, default=0)
+    cli.add_argument("--retry-failures", action="store_true")
+    cli.add_argument("--disposable-qemu", action="store_true")
+    args = cli.parse_args()
+    if not 0 <= args.shard < args.shards or args.limit is not None and args.limit < 1:
+        cli.error("invalid shard or limit")
+    if args.operation == "run":
+        return run(args)
+    if args.operation == "manifest":
+        with args.output.open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", filename="", mtime=0) as out:
+            info = dict(event="design", version=onevpn.VERSION, groups=settings(), seed=args.seed,
+                        design=DESIGN, limits=LIMITS, suite=args.suite)
+            out.write((json.dumps(info) + "\n").encode())
+            for n, item in enumerate(plan(args.suite, args.seed), 1):
+                out.write((json.dumps(item, separators=(",", ":")) + "\n").encode())
+        print(n, "trials", hashlib.sha256(args.output.read_bytes()).hexdigest())
+        return 0
+    if not args.input or any(not path.is_file() for path in args.input):
+        cli.error("report requires existing --input files")
+    with args.output.open("w", encoding="utf-8", newline="") as out:
+        writer = None
+        for row in aggregate(itertools.chain.from_iterable(records(p) for p in args.input)):
+            if writer is None:
+                writer = csv.DictWriter(out, fieldnames=list(row))
+                writer.writeheader()
+            writer.writerow(row)
+    return 0 if writer else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
