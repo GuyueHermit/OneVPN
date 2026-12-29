@@ -248,6 +248,7 @@ class Tests(unittest.TestCase):
     def test_single_stack_resolvers_and_literal_addresses(self):
         for family in ("dual", "ipv4", "ipv6"):
             cfg = dict(self.cfg, egress=family)
+            cfg.pop("client_ipv6", None)  # Legacy installations follow the VPS.
             files = profiles.render(cfg, self.cred, "crt", "key")
             server = json.loads(files["server.json"])
             rules = server["route"]["rules"]

@@ -40,7 +40,8 @@ MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", 
            "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "removal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
-POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client")
+POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client",
+               "client_ipv6")
 
 
 def parser():
@@ -66,6 +67,8 @@ def parser():
         target.add_argument("--health-check", metavar="default|off|all|列表",
                             help="订阅后台检查。default 只测推荐协议，off 仅手选，all 测可用节点，或指定 reality,hy2 等")
         target.add_argument("--probe", choices=p.CHECK_URLS, help="自动组检测网址，默认 google")
+        target.add_argument("--client-ipv6", choices=p.CLIENT_IPV6,
+                            help="客户端 IPv6 策略。新装 auto，旧用户保持原行为，legacy 恢复跟随 VPS 出口")
         target.add_argument("--hy2-client", choices=("auto", "fixed"),
                             help="Clash 的 HY2 端口。auto 跟随服务端跳跃设置，fixed 只用主端口。保留服务端规则")
         target.add_argument("--ads", choices=("on", "off"), help="订阅广告过滤，默认开启")
@@ -391,6 +394,10 @@ def allow_domain(value):
 
 
 def set_policy(args, cfg):
+    if args.client_ipv6 == "legacy":
+        cfg.pop("client_ipv6", None)
+    elif args.client_ipv6:
+        cfg["client_ipv6"] = args.client_ipv6
     if args.health_check is not None:
         policy = args.health_check.strip().lower()
         if policy == "default":
@@ -433,7 +440,7 @@ def set_policy(args, cfg):
 
 
 def check_params(args, old):
-    cfg = copy.deepcopy(old or {"ports": p.PORTS})
+    cfg = copy.deepcopy(old or {"ports": p.PORTS, "client_ipv6": "auto"})
     for legacy in ("web_h3", "naive", "naive_port"):
         cfg.pop(legacy, None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
@@ -507,7 +514,21 @@ def show_hy2_client(cfg):
         print("Clash HY2  跟随服务端（auto），当前仅使用主端口")
 
 
+def show_client_policy(cfg):
+    choice = cfg.get("client_ipv6", "legacy")
+    print(f"客户端 IPv6  {choice}  {p.CLIENT_IPV6[choice]}。")
+    if choice == "legacy":
+        print("可用 sudo onevpn subscription --client-ipv6 auto --plan 预览独立设置。")
+    if choice == "auto":
+        print("独立内核若无法自动设置 IPv6 Fake-IP 地址池，可选 dual。")
+    if choice == "ipv4":
+        print("纯 IPv6 网络下，OneClash 可能为保持连接覆盖此设置。")
+    if set(cfg["nodes"]) & {"wg", "ovpn"}:
+        print("原生 WireGuard 和 OpenVPN 配置仍按 VPS 出口使用全隧道。")
+
+
 def show_checks(cfg):
+    show_client_policy(cfg)
     show_hy2_client(cfg)
     keys = p.checked_nodes(p.protocols(cfg), cfg.get("health_check", "default"))
     if keys:
@@ -593,6 +614,7 @@ def unchanged(cfg, cred, files):
 def subscription(args, previous, cred):
     cfg = copy.deepcopy(previous)
     set_policy(args, cfg)
+    print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
     show_checks(cfg)
     if not policy_requested(args) and not args.plan:
         return
@@ -602,6 +624,7 @@ def subscription(args, previous, cred):
         raise RuntimeError("检测到旧版监听设置，请先使用新安装包执行完整升级。")
     if args.plan:
         show_capacity(cfg, cred)
+        print(migration_notice(previous, cfg))
     if cfg == previous:
         if not args.plan:
             pem = live_pem()
@@ -1211,6 +1234,7 @@ def execute_command(args, resources):
         if args.family is None:
             network_status()
             print("当前代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
+            show_client_policy(cfg)
             return
         check_egress(args.family)
         cfg = dict(previous, egress=args.family)
@@ -1231,6 +1255,7 @@ def execute_command(args, resources):
             svc.ctl("restart", WEB, CORE)
         print(f"{cfg['host']}  ·  {mode_summary(p.protocols(cfg))}")
         print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
+        show_client_policy(cfg)
         kernel.status()
         print(svc.port_summary(cfg))
         show_hy2_client(cfg)

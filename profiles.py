@@ -54,6 +54,11 @@ PROXY_DNS = ["1.1.1.1", "8.8.8.8"]
 PROXY_DNS6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
 EGRESS = {"dual": "IPv4 + IPv6", "ipv4": "仅 IPv4（禁用 IPv6 出口）",
           "ipv6": "仅 IPv6（禁用 IPv4 出口）"}
+CLIENT_IPV6 = {"auto": "自动，交给客户端按本地网络决定 IPv6 和 Fake-IP 地址池",
+               "ipv4": "仅 IPv4，关闭订阅的全局 IPv6 和 DNS AAAA",
+               "dual": "双栈，启用 IPv6、DNS AAAA 和 IPv6 Fake-IP 地址池",
+               "legacy": "沿用旧版，跟随 VPS 出口"}
+FAKE6 = "fdfe:dcba:9876::1/64"
 
 
 def resolvers(family):
@@ -436,7 +441,9 @@ def cn_ruleset(name, source, behavior):
             "interval": 86400, "proxy": "OneVPN"}
 
 
-def split_dns(inline=True, family="dual"):
+def split_dns(inline=True, family="dual", client="legacy"):
+    if client not in CLIENT_IPV6:
+        raise ValueError("未知的客户端 IPv6 策略。")
     local = ["+." + domain for domain in LAN_SUFFIXES]
     overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
@@ -452,11 +459,17 @@ def split_dns(inline=True, family="dual"):
             policy.update(dict.fromkeys(domains, servers))
     policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
-    return {"enable": True, "ipv6": family != "ipv4", "enhanced-mode": "fake-ip",
-            "fake-ip-filter": local,
-            "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
-            "proxy-server-nameserver": CN_DOH,
-            "nameserver-policy": policy, "nameserver": overseas}
+    enabled = family != "ipv4" if client == "legacy" else client != "ipv4"
+    dns = {"enable": True, "ipv6": enabled, "enhanced-mode": "fake-ip", "fake-ip-filter": local,
+           "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
+           "proxy-server-nameserver": CN_DOH, "nameserver-policy": policy, "nameserver": overseas}
+    if client != "legacy":
+        # A v4-only bootstrap list cannot start an IPv6-only client. This resolver
+        # only bootstraps DoH hosts. Foreign destinations still use #OneVPN.
+        dns["default-nameserver"] = ["system"]
+    if client == "dual":
+        dns["fake-ip-range6"] = FAKE6
+    return dns
 
 
 def priority_rules(inline=False, *, legacy=False, policy=None):
@@ -546,9 +559,9 @@ def base_profile(nodes, *, inline, family="dual", health_check="default", prefix
              "proxies": [available[k] for k in ordered]},
             {**common, "name": fast, "type": "url-test", "interval": 60, "tolerance": 15,
              "proxies": [available[k] for k in checked]}])
+    dns = split_dns(inline=inline, family=family, client=(policy or {}).get("client_ipv6", "legacy"))
     return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "dns": split_dns(inline=inline, family=family),
-            "ipv6": family != "ipv4"}
+            "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": dns["ipv6"]}
 
 
 def profile(nodes, family="dual", health_check="default", *, policy=None):
