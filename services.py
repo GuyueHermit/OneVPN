@@ -37,6 +37,7 @@ def service(which):
     return f"""{MARKER}
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
+ConditionPathExists=!{DATA}/removal.json
 After=network-online.target{" " + DOWNLOAD_SOCKET if web else " " + WEB + " onevpn-hop.service"}
 Wants=network-online.target{" " + DOWNLOAD_SOCKET if web else " onevpn-hop.service"}
 
@@ -78,6 +79,7 @@ def service_files():
             DOWNLOAD_SOCKET: f"""{MARKER}
 [Unit]
 Description=OneVPN client downloads (local socket)
+ConditionPathExists=!{DATA}/removal.json
 PartOf={WEB}
 StopWhenUnneeded=yes
 
@@ -89,6 +91,7 @@ RemoveOnStop=yes
             DOWNLOAD_SERVICE: f"""{MARKER}
 [Unit]
 Description=OneVPN verified client downloads
+ConditionPathExists=!{DATA}/removal.json
 BindsTo={DOWNLOAD_SOCKET}
 After={DOWNLOAD_SOCKET}
 
@@ -120,6 +123,7 @@ Description=Restore optional OneVPN Hysteria 2 UDP redirects
 After=network-online.target nftables.service ufw.service
 ConditionPathExists={LIVE}/hop.json
 ConditionPathExists=!{DATA}/.transaction/pending.json
+ConditionPathExists=!{DATA}/removal.json
 
 [Service]
 Type=oneshot
@@ -132,6 +136,7 @@ UMask=0077
 """, RENEW: f"""{MARKER}
 [Unit]
 Description=Check OneVPN TLS certificate and activate renewed certificate
+ConditionPathExists=!{DATA}/removal.json
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=3h
@@ -147,6 +152,7 @@ UMask=0077
 """, TIMER: f"""{MARKER}
 [Unit]
 Description=Check OneVPN certificates every six hours
+ConditionPathExists=!{DATA}/removal.json
 
 [Timer]
 OnCalendar=*-*-* 00,06,12,18:00:00

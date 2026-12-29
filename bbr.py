@@ -80,15 +80,17 @@ def enable():
     print(f"TCP 拥塞控制  {current()}")
 
 
-def uninstall():
+def uninstall(strict=False):
     """Leave pre-existing and subsequently edited settings in the administrator's hands."""
     try:
         if _owned(SYSCTL, SYSCTL_TEXT):
-            SYSCTL.unlink()
             if current() == "bbr":
                 _set("cubic")
                 print("已恢复安装前的 TCP 拥塞控制 cubic。")
+            SYSCTL.unlink()
         if _owned(MODULE, MODULE_TEXT):
             MODULE.unlink()
     except OSError as exc:
         print(f"请检查系统 TCP 拥塞控制配置。{exc}", file=sys.stderr)
+        if strict:
+            raise

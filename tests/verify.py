@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PY = (sys.executable, "-B")
 BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
-            "portal", "egress", "udp", "changes")
+            "portal", "egress", "udp", "changes", "removal")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 

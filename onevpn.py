@@ -5,6 +5,7 @@ import contextlib
 import copy
 from dataclasses import dataclass
 import errno
+import hashlib
 import ipaddress
 import json
 import os
@@ -28,6 +29,7 @@ import kernel
 import performance
 import profiles as p
 import release
+import removal
 import renewal
 import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
@@ -35,7 +37,7 @@ from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "v2.7.0"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "removal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
 POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client")
@@ -696,6 +698,9 @@ def device(args, cfg, cred):
 
 
 def check_owned():
+    for path in (BIN, APP / "assets", DATA / "managed.json", DATA / "lock", APP / ".onevpn", DATA / ".onevpn"):
+        if path.is_symlink():
+            raise RuntimeError(f"拒绝操作被重定向的路径 {path}。")
     for path in (CLI, *(UNITS / name for name in svc.service_files())):
         if path.is_symlink() or (path.exists() and MARKER not in path.read_text(encoding="utf-8")[:100]):
             raise RuntimeError(f"发现非本项目的同名文件 {path}，不会覆盖。")
@@ -714,7 +719,7 @@ def setup_dirs():
             (root / ".onevpn").touch(mode=0o600, exist_ok=False)
 
 
-def managed_files():
+def managed_files(programs=()):
     wrapper = f'#!/bin/sh\n{MARKER}\nexec /usr/bin/python3 -EsB {APP}/onevpn.py "$@"\n'
     external = [(CLI, wrapper, 0o755)] + [(UNITS / n, body, 0o644) for n, body in svc.service_files().items()]
     manifest = DATA / "managed.json"
@@ -722,7 +727,13 @@ def managed_files():
     for path, body, mode in external:
         if path.is_symlink() or (path.exists() and path.read_text(encoding="utf-8") != known.get(str(path), body)):
             raise RuntimeError(f"受管文件已定制，请先备份并核对 {path}。")
-    return external + [(manifest, json.dumps({str(path): body for path, body, _ in external}), 0o600)]
+    contents = {str(path): body for path, body, _ in external}
+    if programs:
+        contents["_programs"] = {
+            str(path): deployment.fingerprint(source) if isinstance(source, Path) else
+            [hashlib.sha256(source.encode("utf-8") if isinstance(source, str) else source).hexdigest(), mode]
+            for path, source, mode in programs}
+    return external + [(manifest, json.dumps(contents), 0o600)]
 
 
 def install_files(binaries):
@@ -738,7 +749,7 @@ def install_files(binaries):
         code = (SOURCE / name).read_text(encoding="utf-8")
         compile(code, name, "exec")
         files.append((APP / name, code, 0o644))
-    return files + managed_files()
+    return files + managed_files(files)
 
 
 def read_state():
@@ -894,28 +905,8 @@ def cache_command(args):
 
 
 def uninstall():
-    kernel.check_uninstall()
     check_owned()
-    managed_files()
-    exposure.transition(exposure.load(LIVE), {})
-    for name in ("hop.json", "ufw.json"):
-        (LIVE / name).unlink(missing_ok=True)
-    performance.restore()
-    svc.ctl("disable", "--now", TIMER, CORE, WEB)
-    svc.ctl("stop", RENEW, check=False)
-    svc.ctl("stop", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE)
-    svc.ctl("clean", "--what=cache", svc.DOWNLOAD_SERVICE)
-    for name in svc.service_files():
-        (UNITS / name).unlink(missing_ok=True)
-    svc.ctl("daemon-reload")
-    bbr.uninstall()
-    CLI.unlink(missing_ok=True)
-    for name in MODULES:
-        (APP / name).unlink(missing_ok=True)
-    for name in release.PACKAGES:
-        (BIN / name).unlink(missing_ok=True)
-        (BIN / (name + ".sha256")).unlink(missing_ok=True)
-    print(f"服务已移除，密钥和证书保留在 {DATA}。请检查云安全组和防火墙的旧规则。")
+    removal.run(MODULES, managed_files)
 
 
 def previous_ports(previous):
@@ -1151,15 +1142,16 @@ def execute_command(args, resources):
         inspect_performance(args)
         return
     op = args.action
+    if op == "uninstall":
+        return uninstall()
     if op == "status":
         performance.notice()
+        if removal.pending():
+            print(removal.remaining(removal.pending()))
     limited = op == "install" and args.plan and (not sys.platform.startswith("linux") or os.geteuid() != 0)
     previous, cred = (None, None) if limited else read_state()
     if op == "kernel":
         kernel.command(args.operation, previous is not None)
-        return
-    if op == "uninstall":
-        uninstall()
         return
     if previous and (op == "subscription" or (op == "install" and policy_install(args))):
         return subscription(args, previous, cred)
@@ -1357,6 +1349,12 @@ def main():
             # Re-import the current release after waiting for a concurrent update.
             lock.close()
             os.execv(sys.executable, [sys.executable, "-EsB", *sys.argv])
+        deleting = removal.pending()
+        if deleting and args.action != "uninstall":
+            if deleting["step"] == "files" and not CLI.exists() and args.action == "install":
+                removal.finish(deleting)
+            else:
+                raise RuntimeError(removal.remaining(deleting))
         tracking = renewal.track(DATA, read_state) if args.action == "renew" else contextlib.nullcontext()
         with tracking:
             recovered = deployment.recover(repair_tls=args.action in ("renew", "install"))

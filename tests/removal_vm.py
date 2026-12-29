@@ -1,0 +1,144 @@
+"""B11. Only in a disposable onevpn.test fixture with local certs and a managed HY2 range."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from unittest.mock import patch
+
+from patch_vm import safety, run, enable, rules, app, svc, fw, check, cli
+from deployment_vm import d, perf
+import removal
+
+MARK = Path("/root/onevpn-uninstall-test.json")
+FOREIGN = Path("/var/cache/private/onevpn-download/admin.txt")
+
+
+def preserved():
+    return dict(state=hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest(),
+                cert=hashlib.sha256(Path("/root/lab.crt").read_bytes()).hexdigest(),
+                kernel=app.bbr.current(), udp=perf.limits())
+
+
+def fail(stage):
+    actual = removal.step
+    unlink = removal.remove
+
+    def interrupt(log):
+        actual(log)
+        if log["step"] == stage:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    def partial(path, stamp):
+        unlink(path, stamp)
+        if stage == "files" and path.parent == svc.APP:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    with patch.object(removal, "step", interrupt), patch.object(removal, "remove", partial), \
+            patch.object(sys, "argv", ["onevpn", "uninstall"]):
+        app.main()
+
+
+def kill(stage):
+    proc = subprocess.run([sys.executable, "-B", __file__, "--disposable-qemu", "kill", stage],
+                          capture_output=True, timeout=120)
+    if proc.returncode != -signal.SIGKILL:
+        print("Failed at", stage, "return", proc.returncode, "error type",
+              proc.stderr.decode(errors="ignore").splitlines()[-1].partition(":")[0][:48] if proc.stderr else "")
+        raise AssertionError("uninstall checkpoint")
+    assert removal.pending()["step"] == stage
+    assert svc.CLI.is_file()
+    assert "lab-ssh" in str(rules()) and "lab-manual" in str(rules())
+    print("PASS SIGKILL", stage, flush=True)
+
+
+def install():
+    run("bash", "OneVPN.sh", "--host", "onevpn.test", "--cert", "/root/lab.crt", "--key", "/root/lab.key",
+        "--no-bbr", "--cache", "/root/cache", "--ufw", "--hy2-hop", "23000-23007", "--egress", "ipv4")
+
+
+def begin():
+    assert not removal.pending() and not MARK.exists() and not FOREIGN.exists()
+    enable()
+    install()
+    check()
+    hop = fw.load(svc.LIVE)["hop"]
+    assert fw.nft_owned(hop)
+    run("ufw", "--force", "disable")
+    try:
+        run("onevpn", "uninstall", ok=False)
+        assert all(svc.active(n) for n in (svc.CORE, svc.WEB, svc.DOWNLOAD_SOCKET, svc.TIMER))
+        assert not removal.pending() and fw.nft_owned(hop)
+    finally:
+        run("ufw", "--force", "enable")
+    print("PASS UFW unavailable before nft removal", flush=True)
+    module = svc.APP / "release.py"
+    old = module.read_bytes()
+    try:
+        module.write_bytes(old + b"\n# administrator note\n")
+        run("onevpn", "uninstall", ok=False)
+        assert not removal.pending() and fw.nft_owned(hop) and "OneVPN-" in str(rules())
+    finally:
+        module.write_bytes(old)
+    print("PASS administrator changes protected", flush=True)
+    MARK.write_text(json.dumps(dict(before=preserved(), boot=app.kernel.boot_id())))
+    cli("performance", "apply")
+    # Trigger the real socket on HEAD, which must not fetch a remote installer.
+    cfg, cred = app.read_state()
+    import http.client
+    connection = http.client.HTTPSConnection("onevpn.test", cfg["ports"]["web"], timeout=8)
+    connection.request("HEAD", "/s/" + cred["token"] + "/windows")
+    assert connection.getresponse().status in (200, 503)
+    connection.close()
+    FOREIGN.write_text("preserve")
+    kill("ufw")
+    assert fw.nft_owned(hop) and "OneVPN-" not in str(rules())
+    assert "uninstall" in run("onevpn", "rotate-link", ok=False)
+    kill("hop")
+    assert not fw.nft_present()
+
+
+def finish(reboot):
+    before = json.loads(MARK.read_text())
+    if reboot:
+        assert before["boot"] != app.kernel.boot_id()
+        assert not fw.nft_present()
+        assert all(not svc.active(unit) for unit in (svc.WEB, svc.CORE, svc.TIMER, svc.DOWNLOAD_SOCKET))
+        print("PASS reboot during uninstall", flush=True)
+    for stage in ("stop", "settings", "cache", "units", "files"):
+        kill(stage)
+    assert "uninstall" in run("onevpn", "check", ok=False)
+    cli("uninstall")
+    assert not svc.CLI.exists() and not removal.JOURNAL.exists()
+    assert not any((svc.UNITS / n).exists() for n in svc.service_files())
+    assert not any((svc.APP / n).exists() for n in app.MODULES)
+    assert not Path("/run/onevpn-download.sock").exists()
+    assert not fw.load(svc.LIVE) and not fw.nft_present()
+    assert "OneVPN-" not in str(rules()) and "lab-ssh" in str(rules()) and "lab-manual" in str(rules())
+    assert FOREIGN.read_text() == "preserve"
+    FOREIGN.unlink()
+    assert preserved() == before["before"]
+    install()
+    assert preserved() == before["before"]
+    check()
+    MARK.unlink()
+    print("PASS retry, external files, kernel settings, identity and reinstallation", flush=True)
+
+
+if __name__ == "__main__":
+    safety()
+    args = sys.argv[2:]
+    if not args:
+        begin()
+        finish(False)
+    elif args == ["stage-boot"]:
+        begin()
+        print("Reboot the disposable guest, then run check-boot")
+    elif args == ["check-boot"]:
+        finish(True)
+    elif len(args) == 2 and args[0] == "kill" and args[1] in removal.STEPS:
+        fail(args[1])
+    else:
+        sys.exit("usage: --disposable-qemu [stage-boot|check-boot]")

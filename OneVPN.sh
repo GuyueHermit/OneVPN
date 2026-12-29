@@ -62,7 +62,7 @@ if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>
 fi
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(mktemp -d /tmp/onevpn.XXXXXXXX)
-trap 'rm -f -- "$src/portal.py" "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/downloads.py" "$src/renewal.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
+trap 'rm -f -- "$src/portal.py" "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/downloads.py" "$src/renewal.py" "$src/removal.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
 cat > "$src/portal.py" <<'ONEVPN_PORTAL_END'
 """Private, self-contained client picker. Merely opening it makes no third-party request."""
 import base64
@@ -2295,6 +2295,7 @@ def service(which):
     return f"""{MARKER}
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
+ConditionPathExists=!{DATA}/removal.json
 After=network-online.target{" " + DOWNLOAD_SOCKET if web else " " + WEB + " onevpn-hop.service"}
 Wants=network-online.target{" " + DOWNLOAD_SOCKET if web else " onevpn-hop.service"}
 
@@ -2336,6 +2337,7 @@ def service_files():
             DOWNLOAD_SOCKET: f"""{MARKER}
 [Unit]
 Description=OneVPN client downloads (local socket)
+ConditionPathExists=!{DATA}/removal.json
 PartOf={WEB}
 StopWhenUnneeded=yes
 
@@ -2347,6 +2349,7 @@ RemoveOnStop=yes
             DOWNLOAD_SERVICE: f"""{MARKER}
 [Unit]
 Description=OneVPN verified client downloads
+ConditionPathExists=!{DATA}/removal.json
 BindsTo={DOWNLOAD_SOCKET}
 After={DOWNLOAD_SOCKET}
 
@@ -2378,6 +2381,7 @@ Description=Restore optional OneVPN Hysteria 2 UDP redirects
 After=network-online.target nftables.service ufw.service
 ConditionPathExists={LIVE}/hop.json
 ConditionPathExists=!{DATA}/.transaction/pending.json
+ConditionPathExists=!{DATA}/removal.json
 
 [Service]
 Type=oneshot
@@ -2390,6 +2394,7 @@ UMask=0077
 """, RENEW: f"""{MARKER}
 [Unit]
 Description=Check OneVPN TLS certificate and activate renewed certificate
+ConditionPathExists=!{DATA}/removal.json
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=3h
@@ -2405,6 +2410,7 @@ UMask=0077
 """, TIMER: f"""{MARKER}
 [Unit]
 Description=Check OneVPN certificates every six hours
+ConditionPathExists=!{DATA}/removal.json
 
 [Timer]
 OnCalendar=*-*-* 00,06,12,18:00:00
@@ -3078,18 +3084,20 @@ def enable():
     print(f"TCP 拥塞控制  {current()}")
 
 
-def uninstall():
+def uninstall(strict=False):
     """Leave pre-existing and subsequently edited settings in the administrator's hands."""
     try:
         if _owned(SYSCTL, SYSCTL_TEXT):
-            SYSCTL.unlink()
             if current() == "bbr":
                 _set("cubic")
                 print("已恢复安装前的 TCP 拥塞控制 cubic。")
+            SYSCTL.unlink()
         if _owned(MODULE, MODULE_TEXT):
             MODULE.unlink()
     except OSError as exc:
         print(f"请检查系统 TCP 拥塞控制配置。{exc}", file=sys.stderr)
+        if strict:
+            raise
 ONEVPN_BBR_END
 cat > "$src/kernel.py" <<'ONEVPN_KERNEL_END'
 """Optional BBRv3 kernel on BIOS/GRUB virtio guests. Never replace the distro kernel."""
@@ -6163,6 +6171,310 @@ def report(data, cfg, expires, unit, *, timer=None):
         print("证书临近到期，请检查外部续签工具。" if external else "证书临近到期，请关注下次自动续期结果。")
     return ""
 ONEVPN_RENEWAL_END
+cat > "$src/removal.py" <<'ONEVPN_REMOVAL_END'
+#!/usr/bin/python3 -I
+# OneVPN managed file
+"""Resumable uninstall. This file also becomes the final, stdlib-only CLI."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+DATA = Path("/var/lib/onevpn")
+APP = Path("/opt/onevpn")
+CLI = Path("/usr/local/sbin/onevpn")
+UNITS = Path("/etc/systemd/system")
+JOURNAL = DATA / "removal.json"
+STEPS = {"ufw": "UFW 规则", "hop": "HY2 转发", "stop": "服务与定时器",
+         "settings": "系统参数", "cache": "安装包缓存", "units": "服务文件", "files": "程序与命令"}
+
+
+def fingerprint(path):
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError(f"卸载拒绝重定向路径 {path}。")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise ValueError(f"卸载目标不是普通文件 {path}。")
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return [h.hexdigest(), path.stat().st_mode & 0o7777]
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def remove(path, stamp):
+    before = fingerprint(path)
+    if before is not None:
+        if before != stamp:
+            raise RuntimeError(f"卸载期间 {path} 被修改，已保留。请备份并核对后重试。")
+        path.unlink()
+        sync(path.parent)
+
+
+def pending():
+    if JOURNAL.is_symlink() or DATA.is_symlink():
+        raise ValueError("卸载记录或数据目录被重定向。")
+    if not JOURNAL.exists():
+        return None
+    log = json.loads(JOURNAL.read_text(encoding="utf-8"))
+    if (not isinstance(log, dict) or log.get("schema") != 1 or log.get("step") not in STEPS
+            or not re.fullmatch(r"set-[a-z0-9_]{8}", str(log.get("set", "")))):
+        raise ValueError("卸载记录损坏，请核对备份。")
+    return log
+
+
+def remaining(log):
+    steps = list(STEPS)
+    todo = "、".join(STEPS[k] for k in steps[steps.index(log["step"]):])
+    return f"未完成的卸载步骤为 {todo}。排除问题后执行 sudo onevpn uninstall 继续。"
+
+
+def program(path):
+    return ((path.parent == APP and (path.suffix == ".py" or path.name == "download-quota"))
+            or (path.parent == APP / "bin" and re.fullmatch(r"(caddy|sing-box|lego)(\.sha256)?", path.name))
+            or (path.parent == APP / "assets" and re.fullmatch(r"[0-9a-f]{64}\.(css|js|png|webp|svg|avif)", path.name)))
+
+
+def finish(log):
+    """No installed imports here. The CLI is removed only after every other object."""
+    if log["step"] != "files" or APP.is_symlink() or DATA.is_symlink():
+        raise RuntimeError("无法确认卸载收尾条件。")
+    if fingerprint(CLI) not in (log["helper"], None):
+        raise RuntimeError("命令入口已被替换，已停止收尾。")
+    for name, stamp in log["programs"].items():
+        path = Path(name)
+        if not program(path):
+            raise ValueError("卸载清单中存在未知路径。")
+        remove(path, stamp)
+    remove(CLI, log["helper"])
+    JOURNAL.unlink()
+    sync(DATA)
+    print(f"服务和命令已移除，密钥和证书保留在 {DATA}。请核对云安全组和手工放行的端口。")
+
+
+def standalone():
+    import fcntl
+    if (Path(__file__) != CLI or sys.argv[1:] != ["uninstall"] or os.geteuid() != 0
+            or DATA.is_symlink() or (DATA / "lock").is_symlink()):
+        raise RuntimeError("卸载尚未完成，请执行 sudo onevpn uninstall。")
+    with (DATA / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        log = pending()
+        if log:
+            finish(log)
+
+
+def inspect_units(names):
+    for name in names:
+        probe = subprocess.run(["systemctl", "show", name, "-p",
+                                "LoadState,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload"],
+                               text=True, timeout=8, capture_output=True)
+        info = dict(line.split("=", 1) for line in probe.stdout.splitlines() if "=" in line)
+        path = UNITS / name
+        if (not path.exists() and info.get("LoadState") == "not-found"
+                and info.get("ActiveState") == "inactive" and not info.get("DropInPaths")):
+            continue
+        if (probe.returncode or info.get("LoadState") != "loaded" or info.get("DropInPaths")
+                or info.get("FragmentPath") != str(path) or info.get("NeedDaemonReload") != "no"):
+            raise RuntimeError(f"无法确认 {name} 归属或服务有自定义配置，请核对 systemctl cat 和 daemon-reload。")
+
+
+def check_cache():
+    import downloads
+    downloads.limit()
+    root = downloads.directory()
+    if root.exists():
+        with downloads.lease(root, exclusive=True):
+            owned = {row["path"] for row in downloads.inventory(root)["files"]}
+            if downloads.index(root):
+                owned.add(root / downloads.INDEX)
+            if any(p not in owned for p in root.iterdir()):
+                print("下载缓存有未确认归属的文件，将保留这些文件。")
+
+
+def check_settings():
+    import bbr
+    import performance
+    state = performance.record()
+    if state:
+        for key in performance.rollback_keys(state):
+            if performance.limits()[key] is None:
+                raise RuntimeError("无法核对 UDP 参数，请先运行 sudo onevpn performance restore --plan。")
+    for path, body in ((bbr.MODULE, bbr.MODULE_TEXT), (bbr.SYSCTL, bbr.SYSCTL_TEXT)):
+        if path.is_symlink() or path.exists() and not bbr._owned(path, body):
+            print("保留自行修改的系统文件", path)
+    if bbr._owned(bbr.SYSCTL, bbr.SYSCTL_TEXT) and bbr.current() == "未知":
+        raise RuntimeError("无法读取 TCP 拥塞控制，暂缓卸载。")
+
+
+def preflight(names):
+    import deployment
+    import downloads
+    import exposure
+    import services as svc
+    current = deployment.current()
+    if not current:
+        raise ValueError("未找到受管安装。")
+    manifest = DATA / "managed.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("缺少安装清单，无法确认文件归属。")
+    known = json.loads(manifest.read_text(encoding="utf-8"))
+    digests = known.get("_programs", {})
+    if not digests or not all(str(APP / name) in digests for name in names):
+        raise ValueError("安装清单缺少程序摘要，请先核对或完成升级。")
+    programs = {}
+    for name, expected in digests.items():
+        path = Path(name)
+        if not program(path) or fingerprint(path) not in (None, expected):
+            raise RuntimeError(f"程序文件已定制或路径异常，请备份并核对 {path}。")
+        programs[name] = expected
+    units = {}
+    for name in svc.service_files():
+        path = UNITS / name
+        if path.exists():
+            if str(path) not in known or path.read_text(encoding="utf-8") != known[str(path)]:
+                raise RuntimeError(f"服务文件 {name} 已改变。")
+            units[name] = fingerprint(path)
+    if (not CLI.exists() or CLI.read_text(encoding="utf-8") != known.get(str(CLI))
+            or not os.access(CLI, os.X_OK)):
+        raise RuntimeError("卸载命令入口不完整。")
+    inspect_units(svc.service_files())
+    check_settings()
+    check_cache()
+    if downloads.QUOTA.exists():
+        programs[str(downloads.QUOTA)] = fingerprint(downloads.QUOTA)
+    recorded = exposure.load(svc.LIVE)
+    actual = exposure.current_network(svc.LIVE, {})
+    for key, tag in recorded.get("ufw", {}).items():
+        if not re.fullmatch(r"\d{1,5}/(tcp|udp)", key) or not re.fullmatch(r"OneVPN-[a-f0-9]{16}", tag):
+            raise ValueError("防火墙记录受损，请先核对。")
+        if key == "22/tcp":
+            actual.get("ufw", {}).pop(key, None)
+        if key not in actual.get("ufw", {}):
+            print("跳过缺失、已变更或受保护的 UFW 规则", key)
+    if recorded.get("hop"):
+        exposure.nft_body(recorded["hop"])
+    exposure.redirect(recorded.get("hop"), None, preview=True)
+    refs = {name: fingerprint(DATA / current / name) for name in ("hop.json", "ufw.json")}
+    return dict(schema=1, step="ufw", programs=programs, units=units, refs=refs, set=current,
+                cli=fingerprint(CLI), helper=[fingerprint(Path(__file__))[0], 0o755],
+                rules=actual.get("ufw", {}), hop=recorded.get("hop"))
+
+
+def stop(units):
+    import kernel
+    import services as svc
+    enabled = (svc.TIMER, kernel.TIMER, svc.CORE, svc.WEB)
+    for name in enabled:
+        if name in units:
+            svc.ctl("disable", name)
+    for name in (svc.TIMER, kernel.TIMER, svc.RENEW, "onevpn-boot-check.service", svc.CORE, svc.WEB,
+                 "onevpn-hop.service", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE):
+        if name in units:
+            svc.ctl("stop", name)
+    for name in units:
+        if svc.active(name):
+            raise RuntimeError(f"{name} 仍在运行。")
+
+
+def step(log):
+    import bbr
+    import deployment
+    import downloads
+    import exposure
+    import performance
+    import services as svc
+    stage = log["step"]
+    if deployment.current() != log["set"]:
+        raise RuntimeError("卸载期间当前配置发生变化。")
+    if stage in ("ufw", "hop", "stop"):
+        inspect_units(svc.service_files())
+        for name, stamp in log["units"].items():
+            if fingerprint(UNITS / name) != stamp:
+                raise RuntimeError(f"卸载期间服务定义 {name} 发生变化。")
+    if stage == "ufw":
+        exposure.allow_diff(log["rules"], {})
+        if log["rules"]:
+            lines = exposure.ufw_state()
+            if any(exposure.owned(lines, key, tag) for key, tag in log["rules"].items()):
+                raise RuntimeError("仍有受管 UFW 放行规则。")
+    elif stage == "hop":
+        exposure.redirect(log["hop"], None)
+        if log["hop"] and exposure.nft_present():
+            raise RuntimeError("无法确认 HY2 跳跃规则已移除。")
+    elif stage == "stop":
+        stop(log["units"])
+    elif stage == "settings":
+        state = performance.record()
+        if state:
+            performance.revert(state)
+        bbr.uninstall(strict=True)
+    elif stage == "cache":
+        root = downloads.directory()
+        if root.exists():
+            with downloads.lease(root, exclusive=True):
+                downloads.trim(root, 0)
+                if downloads.index(root):
+                    (root / downloads.INDEX).unlink()
+    elif stage == "units":
+        for name, stamp in log["refs"].items():
+            if name not in ("hop.json", "ufw.json"):
+                raise ValueError("无法识别规则记录。")
+            remove(DATA / log["set"] / name, stamp)
+        for name, stamp in log["units"].items():
+            if name not in svc.service_files():
+                raise ValueError("无法识别服务记录。")
+            remove(UNITS / name, stamp)
+        svc.ctl("daemon-reload")
+    elif stage == "files":
+        if fingerprint(CLI) == log["cli"]:
+            if fingerprint(Path(__file__))[0] != log["helper"][0]:
+                raise RuntimeError("卸载程序已被替换。")
+            deployment.atomic(CLI, Path(__file__).read_text(encoding="utf-8"), 0o755)
+        finish(log)
+
+
+def run(names, verify):
+    import deployment
+    import kernel
+    kernel.check_uninstall()
+    log = pending()
+    if not log:
+        verify()
+        log = preflight(names)
+        deployment.atomic(JOURNAL, json.dumps(log), exclusive=True)
+    try:
+        sequence = list(STEPS)
+        for current in sequence[sequence.index(log["step"]):]:
+            print("卸载正在处理", STEPS[current], flush=True)
+            step(log)
+            if current == "files":
+                return
+            log = dict(log, step=sequence[sequence.index(current)+1])
+            deployment.atomic(JOURNAL, json.dumps(log))
+    except BaseException:
+        print(remaining(pending() or log), file=sys.stderr)
+        raise
+
+
+if __name__ == "__main__":
+    try:
+        standalone()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        sys.exit(f"保留卸载入口，请排查后执行 sudo onevpn uninstall。{exc}")
+ONEVPN_REMOVAL_END
 cat > "$src/onevpn.py" <<'ONEVPN_ONEVPN_END'
 #!/usr/bin/env python3
 """OneVPN command-line entry point, run via install.sh or the installed onevpn wrapper."""
@@ -6171,6 +6483,7 @@ import contextlib
 import copy
 from dataclasses import dataclass
 import errno
+import hashlib
 import ipaddress
 import json
 import os
@@ -6194,6 +6507,7 @@ import kernel
 import performance
 import profiles as p
 import release
+import removal
 import renewal
 import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
@@ -6201,7 +6515,7 @@ from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "v2.7.0"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "onevpn.py")
+           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "removal.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
 POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client")
@@ -6862,6 +7176,9 @@ def device(args, cfg, cred):
 
 
 def check_owned():
+    for path in (BIN, APP / "assets", DATA / "managed.json", DATA / "lock", APP / ".onevpn", DATA / ".onevpn"):
+        if path.is_symlink():
+            raise RuntimeError(f"拒绝操作被重定向的路径 {path}。")
     for path in (CLI, *(UNITS / name for name in svc.service_files())):
         if path.is_symlink() or (path.exists() and MARKER not in path.read_text(encoding="utf-8")[:100]):
             raise RuntimeError(f"发现非本项目的同名文件 {path}，不会覆盖。")
@@ -6880,7 +7197,7 @@ def setup_dirs():
             (root / ".onevpn").touch(mode=0o600, exist_ok=False)
 
 
-def managed_files():
+def managed_files(programs=()):
     wrapper = f'#!/bin/sh\n{MARKER}\nexec /usr/bin/python3 -EsB {APP}/onevpn.py "$@"\n'
     external = [(CLI, wrapper, 0o755)] + [(UNITS / n, body, 0o644) for n, body in svc.service_files().items()]
     manifest = DATA / "managed.json"
@@ -6888,7 +7205,13 @@ def managed_files():
     for path, body, mode in external:
         if path.is_symlink() or (path.exists() and path.read_text(encoding="utf-8") != known.get(str(path), body)):
             raise RuntimeError(f"受管文件已定制，请先备份并核对 {path}。")
-    return external + [(manifest, json.dumps({str(path): body for path, body, _ in external}), 0o600)]
+    contents = {str(path): body for path, body, _ in external}
+    if programs:
+        contents["_programs"] = {
+            str(path): deployment.fingerprint(source) if isinstance(source, Path) else
+            [hashlib.sha256(source.encode("utf-8") if isinstance(source, str) else source).hexdigest(), mode]
+            for path, source, mode in programs}
+    return external + [(manifest, json.dumps(contents), 0o600)]
 
 
 def install_files(binaries):
@@ -6904,7 +7227,7 @@ def install_files(binaries):
         code = (SOURCE / name).read_text(encoding="utf-8")
         compile(code, name, "exec")
         files.append((APP / name, code, 0o644))
-    return files + managed_files()
+    return files + managed_files(files)
 
 
 def read_state():
@@ -7060,28 +7383,8 @@ def cache_command(args):
 
 
 def uninstall():
-    kernel.check_uninstall()
     check_owned()
-    managed_files()
-    exposure.transition(exposure.load(LIVE), {})
-    for name in ("hop.json", "ufw.json"):
-        (LIVE / name).unlink(missing_ok=True)
-    performance.restore()
-    svc.ctl("disable", "--now", TIMER, CORE, WEB)
-    svc.ctl("stop", RENEW, check=False)
-    svc.ctl("stop", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE)
-    svc.ctl("clean", "--what=cache", svc.DOWNLOAD_SERVICE)
-    for name in svc.service_files():
-        (UNITS / name).unlink(missing_ok=True)
-    svc.ctl("daemon-reload")
-    bbr.uninstall()
-    CLI.unlink(missing_ok=True)
-    for name in MODULES:
-        (APP / name).unlink(missing_ok=True)
-    for name in release.PACKAGES:
-        (BIN / name).unlink(missing_ok=True)
-        (BIN / (name + ".sha256")).unlink(missing_ok=True)
-    print(f"服务已移除，密钥和证书保留在 {DATA}。请检查云安全组和防火墙的旧规则。")
+    removal.run(MODULES, managed_files)
 
 
 def previous_ports(previous):
@@ -7317,15 +7620,16 @@ def execute_command(args, resources):
         inspect_performance(args)
         return
     op = args.action
+    if op == "uninstall":
+        return uninstall()
     if op == "status":
         performance.notice()
+        if removal.pending():
+            print(removal.remaining(removal.pending()))
     limited = op == "install" and args.plan and (not sys.platform.startswith("linux") or os.geteuid() != 0)
     previous, cred = (None, None) if limited else read_state()
     if op == "kernel":
         kernel.command(args.operation, previous is not None)
-        return
-    if op == "uninstall":
-        uninstall()
         return
     if previous and (op == "subscription" or (op == "install" and policy_install(args))):
         return subscription(args, previous, cred)
@@ -7523,6 +7827,12 @@ def main():
             # Re-import the current release after waiting for a concurrent update.
             lock.close()
             os.execv(sys.executable, [sys.executable, "-EsB", *sys.argv])
+        deleting = removal.pending()
+        if deleting and args.action != "uninstall":
+            if deleting["step"] == "files" and not CLI.exists() and args.action == "install":
+                removal.finish(deleting)
+            else:
+                raise RuntimeError(removal.remaining(deleting))
         tracking = renewal.track(DATA, read_state) if args.action == "renew" else contextlib.nullcontext()
         with tracking:
             recovered = deployment.recover(repair_tls=args.action in ("renew", "install"))
