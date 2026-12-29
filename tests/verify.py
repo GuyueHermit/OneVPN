@@ -30,7 +30,10 @@ def cases(args):
     elif args.group == "browser":
         for script in ("portal_browser", "portal_transfer", "portal_cache"):
             for browser in BROWSERS:
-                yield f"{script}.{browser}", (*PY, f"tests/{script}.py", browser), 420, ("playwright", browser)
+                deps = ("playwright", browser)
+                if script == "portal_cache":
+                    deps += ("CADDY", "openssl", "yaml")
+                yield f"{script}.{browser}", (*PY, f"tests/{script}.py", browser), 420, deps
     elif args.group == "engine":
         for client in ("MIHOMO", "CONCORD"):
             flags = ["--concord"] if client == "CONCORD" else []
@@ -41,7 +44,7 @@ def cases(args):
                 if name == "routing":
                     requires += ("RULES",)
                 yield f"{name}.{client}", (*PY, f"tests/{name}.py", *flags, *extra), 420, requires
-        yield "dns_failover", (*PY, "tests/dns_failover.py"), 300, ("yaml", "openssl", "SB", "MIHOMO")
+        yield "dns_failover", (*PY, "tests/dns_failover.py"), 300, ("yaml", "openssl", "SB", "MIHOMO", "loopback")
     elif args.group == "vm":
         if not (args.disposable_qemu and sys.platform == "linux" and os.geteuid() == 0
                 and "QEMU" in Path("/sys/class/dmi/id/sys_vendor").read_text()
@@ -57,6 +60,9 @@ def cases(args):
 
 
 def missing(req):
+    if req == "loopback":
+        import socket
+        return sys.platform != "linux" or {n for _, n in socket.if_nameindex()} != {"lo"}
     if req in ("playwright", "yaml"):
         return importlib.util.find_spec(req) is None
     if req in BROWSERS:

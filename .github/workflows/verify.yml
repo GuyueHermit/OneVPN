@@ -41,11 +41,27 @@ jobs:
           /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r tests/browser-requirements.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: Install browser revisions
+      - name: Install browser revisions and pinned Caddy
         if: matrix.group == 'browser'
-        run: python -m playwright install --with-deps chromium firefox webkit
+        run: |
+          python -m playwright install --with-deps chromium firefox webkit
+          python tests/dependencies.py "$RUNNER_TEMP/fixtures" --browser-only >> "$GITHUB_ENV"
+      - name: Exercise current portal with actual browsers
+        if: matrix.group == 'browser'
+        run: python tests/verify.py browser
       - name: Verify pinned proxy binaries and offline rule fixtures
         if: matrix.group == 'engine'
-        run: python tests/dependencies.py "$RUNNER_TEMP/fixtures" >> "$GITHUB_ENV"
-      - name: Run loopback checks
-        run: python tests/verify.py "${{ matrix.group }}"
+        run: python tests/dependencies.py "$RUNNER_TEMP/fixtures"
+      - name: Run proxy and DNS checks with IPv4 and IPv6 loopback only
+        if: matrix.group == 'engine'
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" --sysctl net.ipv6.conf.lo.disable_ipv6=0 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=1g -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
+            -v "$RUNNER_TEMP/venv/lib/python3.12/site-packages:/usr/local/lib/python3.12/site-packages:ro" \
+            -v "$RUNNER_TEMP/fixtures:/bin-test:ro" \
+            -e SB=/bin-test/sing-box -e CADDY=/bin-test/caddy \
+            -e MIHOMO=/bin-test/mihomo -e CONCORD=/bin-test/concord -e RULES=/bin-test/rules \
+            python:3.12-slim-bookworm@sha256:139b4d7d7a59d354cc889099e972f4b3e1652b71ee03209024e74c76660d8ac7 \
+            python -B tests/verify.py engine

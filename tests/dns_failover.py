@@ -191,5 +191,7 @@ def main(root, stack):
 
 
 if __name__ == "__main__":
+    if {n for _, n in socket.if_nameindex()} != {"lo"}:
+        raise SystemExit("Requires an isolated network namespace with only lo")
     with tempfile.TemporaryDirectory() as path, contextlib.ExitStack() as stack:
         main(Path(path).resolve(), stack)

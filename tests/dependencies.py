@@ -46,13 +46,15 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("path", type=Path)
     cli.add_argument("--offline", action="store_true")
-    cli.add_argument("--rules-only", action="store_true")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--rules-only", action="store_true")
+    mode.add_argument("--browser-only", action="store_true")
     args = cli.parse_args()
     root = args.path.resolve()
     rules = root / "rules"
     rules.mkdir(parents=True, exist_ok=True)
     pins = Path(__file__).with_name("rules.sha256").read_text().splitlines()
-    for row in pins:
+    for row in ([] if args.browser_only else pins):
         digest, name = row.split()
         url = f"{RAW}/{GEO}/country.mmdb" if name == "country.mmdb" else f"{RAW}/{META}/geo/{RULES[name]}"
         fetch(rules, url, digest, args.offline, name)
@@ -62,7 +64,7 @@ def main():
         cli.error("binary fixture requires Linux amd64")
     cache = root / "cache"
     cache.mkdir(exist_ok=True)
-    for name in ("sing-box", "caddy"):
+    for name in (("caddy",) if args.browser_only else ("sing-box", "caddy")):
         repo, version, pattern, hashes = release.PACKAGES[name]
         url = f"https://github.com/{repo}/releases/download/v{version}/" + pattern.format(v=version, arch="amd64")
         archive = fetch(cache, url, hashes["amd64"], args.offline)
@@ -70,6 +72,9 @@ def main():
             tmp = Path(td) / name
             release.extract(archive, hashes["amd64"], name, tmp)
             os.replace(tmp, root / name)
+    if args.browser_only:
+        print("CADDY=" + str(root / "caddy"))
+        return
     with tempfile.TemporaryDirectory(dir=root) as td:
         tmp = Path(td)
         with gzip.open(fetch(cache, *MIHOMO, args.offline)) as src, (tmp / "mihomo").open("xb") as dst:
