@@ -9,7 +9,8 @@ import sys
 import yaml
 
 from deployment_vm import app, check, cli, d, require_lab, snapshot, svc
-from identity_vm import profiles, hy2, verify
+from identity_vm import profiles, verify
+from subscription_paths import RETIRED, check_links
 from network_vm import fetch, run
 from patch_vm import CACHE, safety
 import downloads
@@ -72,6 +73,35 @@ def fixture():
     return len(body)
 
 
+def exercise_version(original, revoked, revoked_token, *, legacy=None, returned=False):
+    # First verify an actually usable live credential for each protocol.
+    # A failing endpoint or a malformed profile must never prove revocation.
+    current = profiles()
+    assert original.keys() == current.keys()
+    disabled = legacy == "v2.5.6"
+    allowed = [n for entries in original.values() for n in entries
+               if not (disabled and n["type"] == "naive")]
+    assert {n["type"] for n in allowed} == {n["type"] for entries in current.values() for n in entries}
+    assert all(len(nodes) == (3 if disabled else 5) for nodes in current.values())
+    banned = [n for n in revoked if not (disabled and n["type"] == "naive")]
+    assert len(banned) == (3 if disabled else 5)
+    verify(allowed, banned)
+    assert "discard" not in app.read_state()[1]["devices"]
+    for name in ("clash.yaml", "windows", *RETIRED):
+        fetch(revoked_token, name, 404)
+    if legacy and not returned:
+        # The two actual releases had additional filenames. Do not teach the
+        # current server to serve them just to make this observation green.
+        _, identity = app.read_state()
+        for account in [identity, *identity["devices"].values()]:
+            for filename in ("shadowrocket.yaml", "clash-ads.yaml"):
+                assert yaml.safe_load(fetch(account["token"], filename))["proxies"]
+    else:
+        check_links()
+    print("PASS", app.VERSION if returned else legacy or app.VERSION, "original links and working transports", len(allowed),
+          "revoked transports rejected", len(banned), flush=True)
+
+
 def main(old, bundle):
     require_lab()
     safety()
@@ -85,11 +115,17 @@ def main(old, bundle):
     cli("subscription", "--client-ipv6", "dual")
     cli("cache", "quota", "128")
     size = fixture()
+    assert "discard" not in app.read_state()[1]["devices"]
+    cli("device", "add", "discard")
+    revoked = profiles()["discard"]
+    revoked_token = app.read_state()[1]["devices"]["discard"]["token"]
+    verify(revoked)
+    cli("device", "remove", "discard")
     baseline, cred = app.read_state()
     assert baseline["naive"] and baseline["client_ipv6"] == "dual"
     tokens = [cred["token"], *[v["token"] for v in cred["devices"].values()]]
     nodes = profiles()
-    verify([hy2(n) for n in nodes.values()])
+    exercise_version(nodes, revoked, revoked_token)
     assets = {k: d.fingerprint(portal.ROOT/k) for k in portal.ASSETS}
     public_assets(True)
     quota = d.fingerprint(downloads.QUOTA)
@@ -125,8 +161,8 @@ def main(old, bundle):
     else:
         cached(200, size)
         print("PASS", old, "cached HEAD with dynamic user in NSS", flush=True)
-    verify([hy2(n) for n in nodes.values()])
-    print("PASS", old, "HY2, common identities, endpoints, original links, inactive assets and quota",
+    exercise_version(nodes, revoked, revoked_token, legacy=old)
+    print("PASS", old, "common identities, endpoints, original links, inactive assets and quota",
           "client field", then.get("client_ipv6"), "naive identity retained", changed == cred, flush=True)
     run("bash", "OneVPN.sh", *CACHE)
     check()
@@ -139,11 +175,29 @@ def main(old, bundle):
     public_assets(True)
     cached(200, size)
     assert downloads.inventory(downloads.directory(), external=True)["used"] == size + downloads.HEADER
-    verify([hy2(n) for n in nodes.values()])
+    assert current["host"] == baseline["host"] and current["ports"]["web"] == baseline["ports"]["web"]
+    assert current["egress"] == then["egress"] == baseline["egress"]
+    exercise_version(nodes, revoked, revoked_token, legacy=old, returned=True)
+    if old == "v2.5.6":
+        # Opting into Naive again must generate new identities. Restoring an
+        # old credentials backup could undo a later device revocation.
+        assert not current.get("naive")
+        run("bash", "OneVPN.sh", *CACHE, "--mode", "recommended")
+        check()
+        reset, new = app.read_state()
+        assert reset["naive"] and without_naive(new) == changed
+        live = profiles()
+        assert all(len(group) == 5 for group in live.values())
+        lost = [n for group in nodes.values() for n in group if n["type"] == "naive"]
+        assert len(lost) == 2*len(nodes)
+        verify([n for group in live.values() for n in group], [*lost, *revoked])
+        fetch(revoked_token, "clash.yaml", 404)
+        cached(200, size)
+        print("PASS explicit re-enable with fresh Naive identities and no revived devices", flush=True)
     cli("cache", "clean")
     cli("cache", "quota", "1024")
     print("PASS re-upgrade", old, "identities and cache quota, client field", current.get("client_ipv6"),
-          "Naive", bool(current.get("naive")), flush=True)
+          "Naive before explicit re-enable", bool(current.get("naive")), flush=True)
 
 
 if __name__ == "__main__":

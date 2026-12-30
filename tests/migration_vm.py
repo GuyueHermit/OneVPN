@@ -1,4 +1,4 @@
-"""Upgrade a real v2.5.6 or v2.6.7 lab install, including a failed first attempt."""
+"""Upgrade v2.5.6, v2.6.7 or v2.7.0 in the lab, including a failed first attempt."""
 import contextlib
 import io
 import json
@@ -18,9 +18,16 @@ import portal
 
 
 def environment():
+    # Router advertisements renew independently of OneVPN. Compare each
+    # route, including the presence of a live expiry, without freezing its TTL.
+    ipv6 = json.loads(run("ip", "-j", "-6", "route"))
+    for route in ipv6:
+        if route.get("protocol") == "ra" and "expires" in route:
+            assert route["expires"] > 0
+            route["expires"] = "active"
     return (run("nft", "-nn", "list", "table", "inet", exposure.NFT),
             run("ufw", "show", "added"), perf.limits(), app.bbr.current(),
-            run("ip", "-4", "route"), run("ip", "-6", "route"))
+            run("ip", "-4", "route"), ipv6)
 
 
 def ids():
@@ -44,11 +51,97 @@ def attempt():
             raise AssertionError("failure injection missed")
 
 
+def from_270():
+    """Exercise both directions of the 2.7.0 -> candidate activation boundary."""
+    from pathlib import Path
+    import hashlib
+    import http.client
+
+    before, creds = app.read_state()
+    assert {"wg", "hy2", "https"} <= set(before["nodes"]) and before["egress"] == "ipv4"
+    assert before["hy2_hop"] and before["client_ipv6"] == "auto" and len(creds["devices"]) == 1
+    current = snapshot()
+    initial = environment()
+    tokens = [creds["token"], *[c["token"] for c in creds["devices"].values()]]
+    keys = {t: fetch(t, "clash.yaml") for t in tokens}
+    profiles_old = profiles()
+    active = [n for entries in profiles_old.values() for n in entries if n["type"] in ("wireguard", "hysteria2")]
+    assert len(active) == 4 and all(yaml.safe_load(v)["rules"][-1] == "MATCH,OneVPN" for v in keys.values())
+    verify(active)
+    native = (svc.LIVE/"wg.conf").read_bytes()
+
+    def assets():
+        files = {}
+        for f in portal.ROOT.iterdir():
+            assert not f.is_symlink() and f.is_file() and portal.valid_name(f.name)
+            files[f.name] = (d.fingerprint(f), f.stat().st_mode)
+        return files
+
+    def public(names):
+        with contextlib.closing(http.client.HTTPSConnection(before["host"], before["ports"]["web"], timeout=8)) as c:
+            for name in names:
+                c.request("GET", "/assets/"+name)
+                reply = c.getresponse()
+                body = reply.read()
+                assert reply.status == 200 and hashlib.sha256(body).hexdigest() == Path(name).stem
+                assert all(t.encode() not in body for t in tokens)
+
+    saved = assets()
+    public(saved)
+    active_assets = set(json.loads((svc.DATA/"managed.json").read_bytes())["_assets"])
+    assert active_assets <= saved.keys()
+    # This field is web-only. The installer must keep exactly the previous
+    # generation's immutable files for pages which were already open.
+    expected = dict(before, portal_previous=sorted(active_assets - portal.ASSETS.keys()))
+    command = ["bash", "OneVPN.sh", *CACHE]
+    plan = run(*command, "--plan")
+    assert all(t not in plan for t in tokens) and "刷新订阅" in plan and "无需重新导入" in plan
+    assert current == snapshot() and saved == assets()
+    attempt()
+    assert not d.JOURNAL.exists()
+    check(current)
+    assert saved == assets()
+    compared = environment()
+    assert initial == compared, [i for i, (x, y) in enumerate(zip(initial, compared)) if x != y]
+    assert "v2.7.0" in run("onevpn", "--version")
+    assert all(fetch(t, "clash.yaml") == doc for t, doc in keys.items())
+    check()
+    public(saved)
+    verify(active)
+    print("PASS v2.7.0 preview and rollback restored programs, assets, links, network, WG and HY2", flush=True)
+
+    summary = run(*command)
+    assert "刷新订阅" in summary and app.VERSION in run("onevpn", "--version")
+    check()
+    assert app.read_state() == (expected, creds)
+    assert (svc.LIVE/"wg.conf").read_bytes() == native
+    assert profiles() == profiles_old and environment() == initial
+    check_links()
+    for token in tokens:
+        rules = yaml.safe_load(fetch(token, "clash.yaml"))["rules"]
+        assert rules[-2:] == ["MATCH,OneVPN", "MATCH,REJECT"]
+        assert all(rules[i+1] == rule.rsplit(",", 1)[0] + ",REJECT"
+                   for i, rule in enumerate(rules) if rule.endswith(",OneVPN"))
+    assert assets().keys() == active_assets | portal.ASSETS.keys()
+    public(active_assets | portal.ASSETS.keys())
+    verify(active)
+    print("PASS v2.7.0 upgrade updated main and device routing, preserved native profile and credentials", flush=True)
+    first = ids()
+    updated = assets()
+    run(*command)
+    check()
+    assert first == ids() and updated == assets()
+    assert app.read_state() == (expected, creds)
+    print("PASS identical reinstall preserved service invocations, identities and assets")
+
+
 def main():
     require_lab()
     safety()
     check()
     old_version = run("onevpn", "--version").strip().split()[-1]
+    if old_version == "v2.7.0":
+        return from_270()
     assert old_version in ("v2.6.7", "v2.5.6")
     before, creds = app.read_state()
     assert before["egress"] == "ipv4" and "client_ipv6" not in before and len(creds["devices"]) == 1

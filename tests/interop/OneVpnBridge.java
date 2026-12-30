@@ -12,12 +12,17 @@ public final class OneVpnBridge {
             for (Path file : inputs) {
                 Profile profile = new Profile();
                 profile.title = "Lab";
-                profile.body = Files.readString(file);
-                for (NetworkPath path : new NetworkPath[] {NetworkPath.IPV4, NetworkPath.IPV6, NetworkPath.DUAL}) {
-                    for (boolean tunnel : new boolean[] {true, false}) {
-                        String text = Config.build(profile, new Store.State(), 0, "", tunnel, path);
-                        String suffix = path.name().toLowerCase(Locale.ROOT) + (tunnel ? ".tun" : ".local");
-                        Files.writeString(Path.of(file + ".android." + suffix), text);
+                Store.State settings = new Store.State();
+                for (String phase : new String[] {"", ".next"}) {
+                    Path current = Path.of(file + phase);
+                    if (!Files.exists(current)) break;
+                    profile.body = Files.readString(current);
+                    for (NetworkPath path : new NetworkPath[] {NetworkPath.IPV4, NetworkPath.IPV6, NetworkPath.DUAL}) {
+                        for (boolean tunnel : new boolean[] {true, false}) {
+                            String text = Config.build(profile, settings, 0, "", tunnel, path);
+                            String suffix = path.name().toLowerCase(Locale.ROOT) + (tunnel ? ".tun" : ".local");
+                            Files.writeString(Path.of(current + ".android." + suffix), text);
+                        }
                     }
                 }
             }

@@ -1,6 +1,9 @@
 """O01/O04. Import synthetic HTTPS subscriptions using the actual OneClash renderers."""
 import argparse
 import contextlib
+import html
+import re
+from urllib.parse import parse_qs, urlsplit
 import http.client
 import itertools
 import json
@@ -14,6 +17,7 @@ import time
 
 import yaml
 
+import doctor
 import failover
 import smoke
 import profiles as p
@@ -25,7 +29,7 @@ POLICY = ("auto", "ipv4", "dual")
 def download(root, port, token):
     tls = ssl.create_default_context(cafile=str(root / "root.pem"))
     with contextlib.closing(http.client.HTTPSConnection(smoke.IP, port, context=tls, timeout=6)) as conn:
-        version = os.environ.get("ONECLASH_VERSION", "1.5.0")
+        version = os.environ.get("ONECLASH_VERSION", "1.6.0")
         conn.request("GET", f"/s/{token}/clash.yaml", headers={"User-Agent": "OneClash/" + version})
         result = conn.getresponse()
         assert result.status == 200 and "no-store" in result.getheader("Cache-Control", "")
@@ -69,9 +73,9 @@ def serve(root, settings, cred, cert, key):
 def matrix(root, platform, output):
     smoke.test_certificates(root, smoke.IP)
     cert, key = [(root / path).read_text() for path in ("cert.pem", "key.pem")]
-    cred = p.credentials(smoke.IP, smoke.SB, smoke.OPENSSL, nodes=[*p.RECOMMENDED, "naive"])
+    cred = p.credentials(smoke.IP, smoke.SB, smoke.OPENSSL, nodes=[*p.RECOMMENDED, "naive", "https"])
     cred["devices"] = {"lab": p.new_device(3)}
-    p.credentials(smoke.IP, smoke.SB, smoke.OPENSSL, existing=cred, nodes=[*p.RECOMMENDED, "naive"])
+    p.credentials(smoke.IP, smoke.SB, smoke.OPENSSL, existing=cred, nodes=[*p.RECOMMENDED, "naive", "https"])
     inputs = {}
     for egress, client in itertools.product(FAMILY, POLICY):
         cfg = dict(host=smoke.IP, nodes=list(p.RECOMMENDED), ports=dict(p.PORTS, web=smoke.pick(set())),
@@ -80,8 +84,25 @@ def matrix(root, platform, output):
             path = root / f"{egress}-{client}-{i}.input"
             path.write_bytes(contents.encode())
             inputs[path] = (egress, client)
+    # Replace a previously downloaded profile in the same renderer process.
+    # Keep both identity URLs and the client paths constant, and change the
+    # proxy set, filtering policy and address pool between the two fetches.
+    changed = dict(cfg, nodes=["hy2", "https"], naive=False, ads=False, client_ipv6="ipv4")
+    changed.pop("naive_port")
+    for i, data in enumerate(serve(root, changed, cred, cert, key)):
+        path = root / f"dual-dual-{i}.input"
+        Path(str(path) + ".next").write_bytes(data.encode())
+        token = cred["token"] if i == 0 else cred["devices"]["lab"]["token"]
+        url = p.subscription_base(changed, token) + "clash.yaml"
+        body = p.import_route(changed, token)["handle"][0]["body"]
+        links = {html.unescape(raw) for raw in re.findall(r'href="(oneclash://[^"]+)"', body)}
+        assert len(links) == 1
+        link, = links
+        assert parse_qs(urlsplit(link).query) == {"name": ["OneVPN"], "url": [url]}
+        Path(str(path) + ".link").write_bytes(link.encode())
+        Path(str(path) + ".url").write_bytes(url.encode())
     bridge(root, platform)
-    count, results = 0, {}
+    count, results = 0, {"tun": {}, "local": {}}
     for path, (egress, client) in inputs.items():
         source = yaml.safe_load(path.read_text(encoding="utf-8"))
         for local, mode in itertools.product(FAMILY, ("tun", "local")):
@@ -100,15 +121,31 @@ def matrix(root, platform, output):
             assert [g["type"] for g in groups] == ["select", "fallback", "url-test"]
             for group, original in zip(groups[1:], source["proxy-groups"][1:]):
                 assert group["proxies"] == original["proxies"] and "DIRECT" not in group["proxies"]
-            if mode == "tun":
-                # The network lab only needs these fields. No body or user-specific value leaves this directory.
-                key = f"{egress}/{client}/{local}"
-                values = dict(ipv6=allow, dns_ipv6=allow, pool=pool, bootstrap=dns["default-nameserver"])
-                assert results.setdefault(key, values) == values
+            # Only anonymous resolver fields leave the temporary directory.
+            key = f"{egress}/{client}/{local}"
+            values = dict(ipv6=allow, dns_ipv6=allow, pool=pool, bootstrap=dns["default-nameserver"])
+            assert results[mode].setdefault(key, values) == values
             count += 1
-    assert count == 108 and len(results) == 27
-    output.write_text(json.dumps(results, indent=2) + "\n")
-    print("PASS", platform, count, "address policy and subscription imports")
+    assert count == 108 and all(len(values) == 27 for values in results.values())
+    updated = 0
+    for i in (0, 1):
+        path = root / f"dual-dual-{i}.input.next"
+        expected = yaml.safe_load(path.read_bytes())
+        assert expected["rules"][-2:] == ["MATCH,OneVPN", "MATCH,REJECT"]
+        for local, mode in itertools.product(FAMILY, ("tun", "local")):
+            result = read(path, platform, local, mode)
+            assert [n["name"] for n in result["proxies"]] == [n["name"] for n in expected["proxies"]]
+            assert [n["password"] for n in result["proxies"]] == [n["password"] for n in expected["proxies"]]
+            assert result["rules"][-2:] == expected["rules"][-2:]
+            assert p.AD_RULESET not in result["rule-providers"]
+            assert all(not rule.endswith(",OneVPN") or result["rules"][k+1] == rule.rsplit(",", 1)[0]+",REJECT"
+                       for k, rule in enumerate(result["rules"]))
+            assert str(result["dns"]["ipv6"]).lower() == str(local == "ipv6").lower()
+            updated += 1
+    assert updated == 12
+    output.write_text(json.dumps(results["tun"], indent=2) + "\n")
+    output.with_suffix(".local.json").write_text(json.dumps(results["local"], indent=2) + "\n")
+    print("PASS", platform, count, "imports and", updated, "profile replacements with UDP guard")
 
 
 def e2e(root, stack, platform, output):
@@ -121,13 +158,21 @@ def e2e(root, stack, platform, output):
         result = read(path, platform, "dual", "tun")
         assert len(result["proxies"]) == 5
         return result
-    failover.main(root, stack, render=imported)
+    failover.main(root, stack, render=imported, route3=args.route3)
     result = dict(schema=1, client="oneclash-" + ("windows" if platform == "win" else "android"),
                   scope="lab", transport="pass", subscription="pass", request="pass", selection="pass",
                   measured_at=int(time.time()), run_id=secrets.token_hex(8))
+    if not args.concord:
+        version = subprocess.check_output([smoke.M, "-v"], timeout=10, text=True)
+        match = re.search(r"\bMihomo Meta v([0-9]+\.[0-9]+\.[0-9]+)\b", version)
+        assert match and (not args.route3 or "OneClash-Route3" in version)
+        # Doctor accepts numeric core versions. The pinned variant is identified
+        # separately by the run manifest, digest and filename, never a free string.
+        result["core_version"] = match[1]
     if os.environ.get("ONECLASH_VERSION"):
         result["client_version"] = os.environ["ONECLASH_VERSION"]
     output.write_text(json.dumps(result, indent=2) + "\n")
+    assert doctor.read_client(output) == result
     print("PASS", platform, "Caddy HTTPS -> OneClash renderer -> real engine, proxy, fallback and return")
 
 
@@ -139,7 +184,9 @@ if __name__ == "__main__":
     parser.add_argument("platform", choices=("win", "android"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--concord", action="store_true")
+    engine = parser.add_mutually_exclusive_group()
+    engine.add_argument("--concord", action="store_true")
+    engine.add_argument("--route3", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as resources:
         if args.mode == "matrix":

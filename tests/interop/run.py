@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 REVISIONS = {
     "1.3.6": "ec873f7d20bbde8be757826a515ec4aecd7a498f",
     "1.5.0": "786cfc86b8f5c2787080f50f6c57f5e3a9b1e965",
+    "1.6.0": "b7cce22194b1294b4927ea4c87b1eb906375f170",
 }
 RESOURCE_SHA256 = {
     ".cache/mihomo/win-x64.br": "a7795d796fc476ab9164d4dd18ed7cc339863817fcc145b0803181a08e8f69d8",
@@ -38,7 +40,10 @@ def execute(stage, root, env, *cmd):
     result = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
     if result.returncode:
-        raise RuntimeError(f"{stage} failed (code {result.returncode})")
+        # Never print subprocess output containing transient credentials.
+        frames = re.findall(rb'[/\\](interop_client|failover|smoke|profiles)\.py", line ([0-9]+)', result.stdout)
+        where = ", ".join(f"{k.decode()}:{n.decode()}" for k, n in frames[-3:])
+        raise RuntimeError(f"{stage} failed (code {result.returncode}) {where}")
     print("PASS", stage, flush=True)
 
 
@@ -46,7 +51,7 @@ def desktop(root, env, args):
     for name, expected in RESOURCE_SHA256.items():
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(pinned(args.source / name, expected), target)
+        shutil.copyfile(pinned((args.resources or args.source) / name, expected), target)
     shutil.copyfile(HERE / "OneVpnBridge.cs", root / "tests/OneVpnBridge.cs")
     project = root / "tests/OneClash.Tests.csproj"
     data = project.read_text(encoding="utf-8")
@@ -83,10 +88,12 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("platform", choices=("win", "android"))
     cli.add_argument("--source", type=Path, required=True, help="read-only OneClash Git repo with the chosen tag")
-    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.5.0", help="pinned OneClash renderer")
+    cli.add_argument("--resources", type=Path, help="optional root for separate pinned Windows resources")
+    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.6.0", help="pinned OneClash renderer")
     cli.add_argument("--output", type=Path, required=True, help="new directory for anonymous JSON results")
     cli.add_argument("--nuget", type=Path, help="optional offline package feed")
     cli.add_argument("--jdk", type=Path, help="JDK 21 bin directory")
+    cli.add_argument("--bundled", type=Path, help="also test the actual v1.6.0 Windows x64 Route3 executable")
     for name in ANDROID_SHA256:
         cli.add_argument("--" + name, type=Path, help=name + " JAR")
     cli.add_argument("--quick", action="store_true", help="functional smoke only, not a timing measurement")
@@ -107,11 +114,17 @@ def main():
         with zipfile.ZipFile(archive) as src:
             src.extractall(root)
         (desktop if args.platform == "win" else mobile)(root, env, args)
-        for label, action, flags in (("policies", "matrix", []), ("mihomo", "e2e", []),
-                                     ("concord", "e2e", ["--concord"])):
+        jobs = [("policies", "matrix", []), ("mihomo", "e2e", []), ("concord", "e2e", ["--concord"])]
+        if args.bundled:
+            if args.oneclash_version != "1.6.0":
+                raise ValueError("Route3 requires OneClash 1.6.0")
+            exe = pinned(args.bundled, "34c0f94d17e4fd54a030bc0ec8396e1612b6d2c77be9d42f9af708d6351685bd")
+            jobs.insert(1, ("route3", "e2e", ["--route3"]))
+        for label, action, flags in jobs:
             if args.quick and action == "e2e":
                 flags.append("--quick")
-            execute(args.platform + "." + label, root, env, sys.executable, "-B", HERE.parent / "interop_client.py",
+            child = dict(env, MIHOMO=str(exe)) if label == "route3" else env
+            execute(args.platform + "." + label, root, child, sys.executable, "-B", HERE.parent / "interop_client.py",
                     action, args.platform, "--output", args.output / (label + ".json"), *flags)
 
 

@@ -127,7 +127,7 @@ def connect_address(address, port):
         conn.close()
 
 
-def trial(root, stack, concord, egress, local, client, policies=None, *, tun=False):
+def trial(root, stack, concord, egress, local, client, policies=None, *, tun=False, local_mode=False):
     used = set()
     requested = client
     target = pick(used)
@@ -161,13 +161,14 @@ def trial(root, stack, concord, egress, local, client, policies=None, *, tun=Fal
         # Import only validated, non-identifying resolver flags from the renderer.
         values = policies[f"{egress}/{client}/{local}"]
         on = local == "ipv6" or local == "dual" and client != "ipv4"
-        assert values == dict(ipv6=on, dns_ipv6=on, pool=on, bootstrap=["system"])
+        pool = on and (not local_mode or client == "dual")
+        assert values == dict(ipv6=on, dns_ipv6=on, pool=pool, bootstrap=["system"])
         doc["ipv6"] = values["ipv6"]
         doc["dns"].update(ipv6=values["dns_ipv6"], **{"default-nameserver": values["bootstrap"]})
         doc["dns"].pop("fake-ip-range6", None)
         if values["pool"]:
             doc["dns"]["fake-ip-range6"] = p.FAKE6
-        client = "dual" if on else "ipv4"
+        client = "dual" if pool else ("auto" if on else "ipv4")
     # Replace only the external endpoints and rule providers. Use the generated
     # LAN, domestic, final rules and the actual generated Shadowsocks client.
     doc["rules"] = [r for r in doc["rules"] if r.startswith(("DOMAIN-SUFFIX,", "IP-CIDR", "MATCH,"))]
@@ -266,10 +267,17 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--concord", action="store_true")
     cli.add_argument("--tun", action="store_true")
-    cli.add_argument("--policies", type=Path, help="anonymous output of interop_client.py matrix")
+    source = cli.add_mutually_exclusive_group()
+    source.add_argument("--policies", type=Path, help="anonymous TUN output of interop_client.py matrix")
+    source.add_argument("--local-policies", type=Path, help="local proxy policies from the same renderer run")
     cli.add_argument("--disposable-qemu", action="store_true")
     args = cli.parse_args()
-    policies = json.loads(args.policies.read_bytes()) if args.policies else None
+    if args.tun and args.local_policies:
+        cli.error("select a TUN policy file for TUN")
+    policy_file = args.policies or args.local_policies
+    policies = json.loads(policy_file.read_bytes()) if policy_file else None
+    if policy_file and (not isinstance(policies, dict) or len(policies) != 27):
+        cli.error("expected the complete anonymous OneClash matrix")
     if {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise SystemExit("address_engine requires a loopback-only namespace")
     usable = args.disposable_qemu
@@ -287,4 +295,5 @@ if __name__ == "__main__":
                 for choice in (("dual", "auto", "ipv4") if policies else ("dual", "auto", "ipv4", "legacy")):
                     print("Testing", vps, path, choice, flush=True)
                     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as resources:
-                        trial(Path(tmp), resources, args.concord, vps, path, choice, policies, tun=args.tun)
+                        trial(Path(tmp), resources, args.concord, vps, path, choice, policies,
+                              tun=args.tun, local_mode=bool(args.local_policies))

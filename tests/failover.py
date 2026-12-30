@@ -9,6 +9,7 @@ import http.client
 import http.server
 import json
 import os
+import secrets
 from pathlib import Path
 import ssl
 import subprocess
@@ -49,7 +50,45 @@ class Direct(http.server.ThreadingHTTPServer):
         return request
 
 
-def main(root, stack, render=None):
+def confirm_oneclash(api, secret, groups, held):
+    """Exercise OneClash 1.6.0's normal initial load with no saved selections."""
+    def exchange(method, data=None):
+        conn = http.client.HTTPConnection(IP, api, timeout=3)
+        try:
+            path = "/oneclash?full=1" if method == "GET" else "/oneclash"
+            headers = {"Authorization": "Bearer " + secret, "Content-Type": "application/json"}
+            conn.request(method, path, json.dumps(data) if data else None, headers=headers)
+            reply = conn.getresponse()
+            return reply.status, reply.read(1 << 20)
+        finally:
+            conn.close()
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            status, body = exchange("GET")
+            if status == 200:
+                break
+            assert status == 409
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(.15)
+    else:
+        raise RuntimeError("OneClash catalog not ready")
+    info = json.loads(body)
+    nodes, epoch = info["nodes"], info["epoch"]
+    assert type(epoch) is int and epoch > 0 and info["pending"] == 0 and "GLOBAL" in nodes
+    for group in groups:
+        listed = nodes[group["name"]]
+        assert listed["all"] == group["proxies"] and not listed.get("fixed")
+    assert nodes["OneVPN"]["now"] == groups[1]["name"]
+    # This is a brand-new synthetic profile. No previous pins to restore.
+    assert held()
+    assert exchange("POST", {"epoch": epoch}) == (204, b"")
+    print("PASS OneClash held client traffic until the current catalog was confirmed", flush=True)
+
+
+def main(root, stack, render=None, *, route3=False):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     log = stack.enter_context((root / "engines.log").open("wb"))
 
@@ -142,6 +181,9 @@ def main(root, stack, render=None):
             "listeners": listeners,
             "bind-address": IP, "allow-lan": False, "rules": ["MATCH,OneVPN"],
             "tls": {"custom-certifactes": [ca]}, "log-level": "warning"}
+    if route3:
+        api, secret = smoke.pick(used), secrets.token_hex(32)
+        test.update({"external-controller": f"{IP}:{api}", "secret": secret})
     (root / "client.yaml").write_text(p.yaml_text(test), encoding="utf-8")
     cmd = [os.environ["CONCORD"], "run"] if concord else [smoke.M]
     client = start(*cmd, "-d", str(root), "-f", "client.yaml")
@@ -181,6 +223,8 @@ def main(root, stack, render=None):
         finally:
             conn.close()
 
+    if route3:
+        confirm_oneclash(api, secret, groups, lambda: attempt(mixed) is None and not direct.contact.is_set())
     # Probe both transports independently, including failback and a UDP outage.
     observe("naive-https")
     # Positive controls run with every candidate reachable. The separate lazy
