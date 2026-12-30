@@ -21,7 +21,7 @@ BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
             "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
             "transports", "revocation", "health", "firewall", "udp_routing", "integrity", "kernel", "measurement",
-            "endurance")
+            "endurance", "priority", "application")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 
@@ -73,7 +73,13 @@ def cases(args):
         if args.case == "transports":
             needs += (("ip", "wg", "wg-quick", "openvpn") if "native" in operation
                       else ("SB", "CADDY", "MIHOMO", "CONCORD", "RULES", "openssl", "ip", "unshare"))
-        yield args.case, (*PY, f"tests/{args.case}_vm.py", *operation), timeout, needs
+        prefix = ()
+        if args.case == "application":
+            prefix = ("unshare", "--net", "--")
+            needs += ("SB", "MIHOMO", "CONCORD", "CADDY", "openssl", "ip", "tc", "unshare", "wsproto", "h11")
+        if args.case == "priority":
+            needs += ("openssl", "systemctl")
+        yield args.case, (*prefix, *PY, f"tests/{args.case}_vm.py", *operation), timeout, needs
     elif args.group == "upstream":
         yield "upstream", (*PY, "tests/upstream.py", *args.operation), 7200, ()
 
@@ -84,7 +90,7 @@ def missing(req):
     if req == "loopback":
         import socket
         return sys.platform != "linux" or {n for _, n in socket.if_nameindex()} != {"lo"}
-    if req in ("playwright", "yaml"):
+    if req in ("playwright", "yaml", "wsproto", "h11"):
         return importlib.util.find_spec(req) is None
     if req in BROWSERS:
         from playwright.sync_api import sync_playwright
