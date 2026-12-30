@@ -32,13 +32,11 @@ def inspect(repo):
 
 def rule_sources():
     for name in sorted(RULES):
-        if name == "gfw.mrs":  # A routing test fixture, not used by production profiles.
-            continue
         item = dict(rule=name, status="failed")
         try:
             with d.fetch(profiles.GEO_BASE + "/" + RULES[name]) as response:
                 data = response.read((8 << 20) + 1)
-            signature = b"payload:" if name.endswith(".yaml") else b"\x28\xb5\x2f\xfd"
+            signature = b"\x28\xb5\x2f\xfd"
             if len(data) > (8 << 20) or not data.startswith(signature):
                 raise ValueError()
             item.update(status="passed", bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
@@ -85,7 +83,7 @@ def main():
     flags = cli.add_mutually_exclusive_group()
     flags.add_argument("--route", choices=sorted(d.CLIENTS), action="append")
     flags.add_argument("--platform", choices=PLATFORMS)
-    cli.add_argument("--rules", action="store_true", help="read live MRS/YAML headers, sizes and hashes")
+    cli.add_argument("--rules", action="store_true", help="read live MRS headers, sizes and hashes")
     cli.add_argument("--directory", type=Path, action="append", default=[], help="reuse regular files by exact name")
     cli.add_argument("--fetch", action="store_true", help="verify missing packages, restricted to one platform")
     cli.add_argument("--output", type=Path, help="sanitized result JSON")

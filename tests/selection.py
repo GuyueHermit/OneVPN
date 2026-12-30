@@ -71,15 +71,13 @@ def main(folder):
                           "port": server.server_port, "type": "http"})
             servers.append(server)
 
-        mobile = "--shadowrocket" in sys.argv
-        cfg = (profiles.shadowrocket_profile(dict(zip(keys.values(), nodes)), "Test")
-               if mobile else profiles.profile(nodes))
+        cfg = profiles.profile(nodes)
         # Keep Steam rules and remove only the remote dependencies.
         del cfg["dns"]
         cfg["rule-providers"] = {k: v for k, v in cfg["rule-providers"].items() if v["type"] == "inline"}
         cfg["rule-providers"][profiles.AD_RULESET] = {
             "type": "inline", "behavior": "domain", "payload": ["ads.invalid"]}
-        cfg["rules"] = [*profiles.priority_rules(inline=not mobile), "MATCH,OneVPN"]
+        cfg["rules"] = [*profiles.priority_rules(), "MATCH,OneVPN"]
         manual, stable, fast = cfg["proxy-groups"]
         for group in (stable, fast):
             group.update(interval=1, url="http://192.0.2.1/generate_204")
@@ -120,7 +118,7 @@ def main(folder):
                         if proc.poll() is not None:
                             raise RuntimeError("Mihomo startup failed")
                         try:
-                            expected = ("Test " if mobile else "") + profiles.NODES[keys[target]][2]
+                            expected = profiles.NODES[keys[target]][2]
                             # Reading the controller alone does not activate a lazy group.
                             if (routed("192.0.2.1", target) and selected("OneVPN") == auto["name"]
                                     and selected(auto["name"]) == expected

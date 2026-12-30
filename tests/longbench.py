@@ -44,9 +44,10 @@ def configure(tmp, src, job):
     cred = p.credentials("localhost", str(SB), nodes=names)
     config, nodes = p.server_and_clients(settings, cred, cert, (tmp/"key.pem").read_text())
     exports = p.subscriptions(nodes)
-    base, bdp = [yaml.safe_load(exports[k])["proxies"] for k in ("clash.yaml", "mihomo-bdp.yaml")]
+    base = yaml.safe_load(exports["clash.yaml"])["proxies"]
     scale = {"max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
-    assert base == list(nodes.values()) and bdp == [dict(base[0], **scale), *base[1:]]
+    assert base == list(nodes.values()) and base[0]["type"] == "hysteria2"
+    bdp = [dict(base[0], **scale), *base[1:]]
     group = job["group"]
     name = job["proto"]
     node = (bdp if group in "CD" else base)[names.index(name)]

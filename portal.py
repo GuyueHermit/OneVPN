@@ -22,7 +22,7 @@ APPS = {
     "verge": ("Clash Verge Rev", "clash-verge", "", "需 Mihomo 1.19.36+"),
     "party": ("Clash Party", "clash", "", "需 Mihomo 1.19.36+"),
     "mi": ("Clash Mi", "clashmi", "6744321968", "需 Mihomo 1.19.36+"),
-    "sr": ("Shadowrocket", "shadowrocket", "932747118", "小火箭 · 使用专用配置"),
+    "sr": ("Shadowrocket", "shadowrocket", "932747118", "小火箭 · 使用通用订阅"),
     "karing": ("Karing", "karing", "6472431552", "导入节点，使用应用内分流"),
 }
 # Clients are always selectable. Architecture and packaging belong to
@@ -44,7 +44,7 @@ SYSTEMS = {
         "mi": ("android-mi-arm64", "android-mi-armv7", "", "android-mi-arm"),
         "karing": ("android-karing-arm64", "android-karing-armv7", "", "android-karing-arm"),
     }),
-    "ios": ("iOS", (), {"clash": (), "sr": (), "mi": (), "karing": ()}),
+    "ios": ("iOS", (), {"sr": (), "mi": (), "karing": ()}),
     "mac": ("macOS", (("arm64", "Apple 芯片"), ("amd64", "Intel")), {
         "fl": ("macos-fl-arm64", "macos-fl-amd64"),
         "clash": (),  # Native Mac App Store app. Supports both processor families.
@@ -87,7 +87,7 @@ def selector(key, items, label):
 
 
 def recommended(platform):
-    return {"win": "oc", "android": "oc", "ios": "clash"}.get(platform, "fl")
+    return {"win": "oc", "android": "oc", "ios": "sr"}.get(platform, "fl")
 
 
 def client(key, platform, packages, naive):
@@ -100,10 +100,8 @@ def client(key, platform, packages, naive):
                 "party": "Mihomo 内核", "mi": "Mihomo 内核"}.get(key, note)
     if key == "oc" and platform == "win":
         note = "离线安装包 · 含运行库"
-    if key == "sr" and naive:
-        note = "专用配置不含 Naive"
     if key == "sr":
-        deep = "shadowrocket://config/add/[[sr]]"
+        deep = "shadowrocket://config/add/[[raw]]"
     else:
         options = {"clash": "rules=original&amp;", "oc": "name=OneVPN&amp;"}.get(key, "")
         deep = scheme + "://install-config?" + options + "url=[[clash]]"
@@ -142,7 +140,7 @@ def client(key, platform, packages, naive):
     if key == "clash":
         intro = "安装后回到此页导入，保留订阅的原始配置。"
     if key == "sr":
-        intro = "打开客户端后导入，记得选用刚添加的配置。"
+        intro = "选中新配置，将「全局路由」设为「配置」。"
     return (f'<article data-app="{key}">'
             '<div class="step install"><h2><b>01</b>安装客户端</h2>'
             f'<div class="app-row">{mark}<div class="intro"><h3>{name}{tag}</h3>'
@@ -154,21 +152,20 @@ def client(key, platform, packages, naive):
             f'{icon("link")}一键导入 OneVPN</a><div class="copy-slot"></div></div></article>')
 
 
-def panel(key, naive, shadow):
+def panel(key, naive):
     name, arch, apps = SYSTEMS[key]
     title = {"ios": "iPhone 与 iPad", "android": "安卓"}.get(key, name)
     choices = selector("arch", arch, title + " 处理器") if arch else ""
     if key == "linux":
         choices = selector("format", LINUX_TYPES, "安装包格式") + choices
-    supported = {k: v for k, v in apps.items() if k != "sr" or shadow}
-    rows = "".join(client(app, key, values, naive) for app, values in supported.items())
+    rows = "".join(client(app, key, values, naive) for app, values in apps.items())
     switch = ""
-    if len(supported) > 1:
-        items = "".join(f'<option value="{app}">{APPS[app][0]}</option>' for app in supported)
+    if len(apps) > 1:
+        items = "".join(f'<option value="{app}">{APPS[app][0]}</option>' for app in apps)
         switch = (f'<label class="switch" hidden>切换客户端{icon("chevron")}'
                   f'<select class="apps" aria-label="切换 {title} 客户端">{items}</select></label>')
     fallback = []
-    for app, values in supported.items():
+    for app, values in apps.items():
         for i, package in enumerate(values):
             if not package:
                 continue
@@ -190,15 +187,15 @@ def panel(key, naive, shadow):
 
 
 @lru_cache(maxsize=32)
-def template(naive, shadow, stats, policy, filter_label):
+def template(naive, stats, policy, filter_label):
     """Only public layout is shared. Subscription URLs are filled per exact private route."""
     nav = "".join(f'<a id="tab-{k}" href="#{k}">{icon(k)}{v[0]}</a>' for k, v in SYSTEMS.items())
-    panels = "".join(panel(k, naive, shadow) for k in SYSTEMS)
+    panels = "".join(panel(k, naive) for k in SYSTEMS)
     repos = "".join(f'<a data-source="{k}" href="https://github.com/{repo}/releases" '
                     f'target="_blank" rel="noopener noreferrer">{APPS[k][0]}{icon("external")}</a>'
                     for k, repo in SOURCES.items())
-    caution = ('<p>此订阅包含 NaiveProxy。Windows 和 Android 推荐 OneClash，苹果端建议 Clash 1.0.22+。'
-               '其他客户端请使用 Mihomo 1.19.36+，或选择 FlClash 0.9.7+。</p>' if naive else "")
+    caution = ('<p>主订阅含 NaiveProxy。Windows 和 Android 推荐 OneClash。'
+               '使用这些节点需支持 Naive 的内核，如 Mihomo 1.19.36+ 或 FlClash 0.9.7+。</p>' if naive else "")
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -234,7 +231,7 @@ def template(naive, shadow, stats, policy, filter_label):
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
-<p>请先运行客户端，再点「一键导入 OneVPN」并允许浏览器打开应用。如仍无响应，可复制订阅链接手动添加。苹果端 Clash 请选择「原始配置」。</p>
+<p>请先运行客户端，再点「一键导入 OneVPN」并允许浏览器打开应用。如仍无响应，可复制订阅链接手动添加。</p>
 <div class="summary">{icon("nodes")}<span>{stats}</span><i></i><span>{policy}</span><i></i><span>{filter_label}</span></div>
 <div class="tools"><button id="speed" hidden>{icon("speed")}连接测速<span>2 MiB</span></button>
 <output aria-live="polite"></output><span id="protocol"></span></div></div></details></div>
@@ -246,12 +243,12 @@ def route(settings, token, base, check, common=None):
     naive = bool(settings.get("naive_port"))
     nodes = settings["nodes"]
     stats = f"{len(nodes) + int(naive)} 个协议 · {len(nodes) + 2 * int(naive)} 个节点"
-    page = template(naive, any(n != "ovpn" for n in nodes), stats, "中国大陆直连 · " + check,
+    page = template(naive, stats, "中国大陆直连 · " + check,
                     "广告过滤" if settings.get("ads", True) else "过滤已关")
     # Only the public parts enter the shared Caddy variables. Resolve each
     # private URL after splitting, and inline it only on its own exact route.
-    values = {"[[clash]]": quote(base + "clash.yaml", safe=""),
-              "[[sr]]": html.escape(base + "shadowrocket.yaml", quote=True)}
+    url = base + "clash.yaml"
+    values = {"[[clash]]": quote(url, safe=""), "[[raw]]": html.escape(url, quote=True)}
 
     def insert(piece):
         if piece in values:
@@ -261,12 +258,13 @@ def route(settings, token, base, check, common=None):
         name = common.setdefault(piece, f"ovpage{len(common)}")
         return "{http.vars." + name + "}"
 
-    body = "".join(map(insert, re.split(r"(\[\[(?:clash|sr)\]\])", page)))
+    body = "".join(map(insert, re.split(r"(\[\[(?:clash|raw)\]\])", page)))
     browser = r"(?i)^mozilla/.*(windows nt|android|iphone|ipad|ipod|macintosh|mac os x|linux|x11|cros)"
     return {
-        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml", f"/s/{token}/clash-ads.yaml"],
+        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                    "header_regexp": {"User-Agent": {"pattern": browser},
-                                     "Accept": {"pattern": "(?i)text/html"}}}],
+                                     "Accept": {"pattern": "(?i)text/html"}},
+                   "not": [{"header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}}]}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
@@ -1046,6 +1044,7 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
  .enhanced article[data-app=oc] .copy-slot{margin:10px 0 0;min-height:36px}
  .enhanced article[data-app=oc] #copy{margin:auto;min-height:36px}
 }
+.ios em{display:inline-block}
 @media(min-width:920px){em{display:inline-block}}
 @media(max-width:880px){
  body{padding:24px 16px}.sheet{padding:0 16px;margin-top:16px}.step{padding:17px 16px}article{gap:13px}

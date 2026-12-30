@@ -264,9 +264,9 @@ def configure(tmp, src, sb, group):
     config, nodes = p.server_and_clients(settings, cred, cert, (tmp/"key.pem").read_text())
     if group == "E":
         import yaml
-        exported = yaml.safe_load(p.subscriptions(nodes)["mihomo-bdp.yaml"])
+        exported = yaml.safe_load(p.subscriptions(nodes)["clash.yaml"])
         nodes = dict(zip(nodes, exported["proxies"]))
-        assert nodes["hy2"]["max-stream-receive-window"] == 32 << 20
+        assert "max-stream-receive-window" not in nodes["hy2"]
     config["route"]["rules"].insert(0, dict(ip_cidr=[DST+"/32"], port=[PORT], action="route",
                                            outbound="direct", override_address=IP))
     listeners = []
@@ -275,7 +275,7 @@ def configure(tmp, src, sb, group):
         n["server"] = SERVER
         if name in ("hy2", "tuic"):
             n["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
-        if name == "hy2" and group == "C":
+        if name == "hy2" and group in ("C", "E"):
             n.update({"max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20})
         listeners.append(dict(type="mixed", listen=IP, name=name, port=30001+i, proxy=n["name"]))
     client = {"proxies": list(nodes.values()), "listeners": listeners, "rules": ["MATCH,REJECT"],

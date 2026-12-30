@@ -14,9 +14,10 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
+from subscription_paths import RETIRED
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
@@ -265,13 +266,11 @@ class Tests(unittest.TestCase):
             upstream = {"ipv4": profiles.PROXY_DNS, "ipv6": profiles.PROXY_DNS6,
                         "dual": profiles.PROXY_DNS + profiles.PROXY_DNS6}[family]
             self.assertEqual([x["server"] for x in server["dns"]["servers"]], upstream)
-            for name in ("clash.yaml", "shadowrocket.yaml", "compat.yaml"):
-                data = yaml.safe_load(files[name])
-                self.assertEqual(data["dns"]["ipv6"], family != "ipv4")
-                self.assertEqual([profiles.doh(x) + "#OneVPN" for x in upstream], data["dns"]["nameserver"])
+            data = yaml.safe_load(files["clash.yaml"])
+            self.assertEqual(data["dns"]["ipv6"], family != "ipv4")
+            self.assertEqual([profiles.doh(x) + "#OneVPN" for x in upstream], data["dns"]["nameserver"])
             self.assertEqual("block-ipv6" in files["client.ovpn"], family == "ipv4")
             self.assertIn(upstream[0], files["wg.conf"])
-            self.assertIn(profiles.doh(upstream[0]), files["shadowrocket.conf"])
             self.assertEqual(len(server["inbounds"] + server["endpoints"]), len(profiles.NODES))
 
     def test_egress_change_preserves_identity(self):
@@ -284,7 +283,11 @@ class Tests(unittest.TestCase):
             settings, cred, files = activate.call_args.args
             self.assertEqual(settings["egress"], "ipv4")
             self.assertIs(cred, self.cred)
-            self.assertEqual(files["proxies.yaml"].count("server:"), self.files["proxies.yaml"].count("server:"))
+            expected = yaml.safe_load(self.files["clash.yaml"])["proxies"]
+            for node in expected:
+                if "dns" in node:
+                    node["dns"] = profiles.PROXY_DNS
+            self.assertEqual(yaml.safe_load(files["clash.yaml"])["proxies"], expected)
             self.assertNotIn("install", activate.call_args.kwargs)
 
     def test_unavailable_family_refused_before_change(self):
@@ -318,11 +321,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(set(cred["pw"]), {"hy2"})
         files = profiles.render(cfg, cred, "crt", "key")
         self.assertEqual([n["tag"] for n in json.loads(files["server.json"])["inbounds"]], cfg["nodes"])
-        for name in ("clash.yaml", "compat.yaml", "shadowrocket.yaml", "proxies.yaml", "mihomo-bdp.yaml"):
-            doc = yaml.safe_load(files[name])
-            self.assertEqual([n["type"] for n in doc["proxies"]], ["vless", "hysteria2"])
-        links = base64.b64decode(files["shadowrocket.txt"]).decode().splitlines()
-        self.assertEqual([urlsplit(link).scheme for link in links], ["vless", "hysteria2"])
+        doc = yaml.safe_load(files["clash.yaml"])
+        self.assertEqual([n["type"] for n in doc["proxies"]], ["vless", "hysteria2"])
 
     def test_previous_lite_as_explicit_selection(self):
         cfg = config("--only", "hy2,reality,snell,ss", "--health-check", "all")
@@ -341,22 +341,16 @@ class Tests(unittest.TestCase):
         self.assertEqual([n["tag"] for n in server["inbounds"]], cfg["nodes"])
         self.assertFalse(server["endpoints"])
         self.assertFalse({"wg.conf", "client.ovpn"} & files.keys())
-        for key in ("clash.yaml", "compat.yaml", "shadowrocket.yaml", "proxies.yaml"):
-            doc = yaml.safe_load(files[key])
-            expected = ["hy2", "reality", "ss"] if key == "compat.yaml" else cfg["nodes"]
-            names = [profiles.NODES[k][2] for k in expected]
-            self.assertEqual(len(doc["proxies"]), len(names))
-            self.assertTrue(all(n["name"].endswith(name) for n, name in zip(doc["proxies"], names)))
-            if "snell" in expected:
-                snell = next(n for n in doc["proxies"] if n["type"] == "snell")
-                self.assertEqual((snell["version"], snell["port"], snell["psk"]), (6, 13443, cred["pw"]["snell"]))
-            if key != "proxies.yaml":
-                auto = doc["proxy-groups"][-1]
-                self.assertEqual(auto["type"], "url-test")
-                self.assertEqual(auto["proxies"], [n["name"] for n in doc["proxies"]])
-                self.assertIn("MATCH,OneVPN", doc["rules"])
-        links = base64.b64decode(files["shadowrocket.txt"]).decode().splitlines()
-        self.assertEqual([urlsplit(link).scheme for link in links], ["hysteria2", "vless", "ss"])
+        doc = yaml.safe_load(files["clash.yaml"])
+        names = [profiles.NODES[k][2] for k in cfg["nodes"]]
+        self.assertEqual(len(doc["proxies"]), len(names))
+        self.assertTrue(all(n["name"].endswith(name) for n, name in zip(doc["proxies"], names)))
+        snell = next(n for n in doc["proxies"] if n["type"] == "snell")
+        self.assertEqual((snell["version"], snell["port"], snell["psk"]), (6, 13443, cred["pw"]["snell"]))
+        auto = doc["proxy-groups"][-1]
+        self.assertEqual(auto["type"], "url-test")
+        self.assertEqual(auto["proxies"], [n["name"] for n in doc["proxies"]])
+        self.assertIn("MATCH,OneVPN", doc["rules"])
 
     def test_mode_cli_and_no_interaction(self):
         with patch.object(sys.stdin, "isatty", return_value=False), \
@@ -387,19 +381,17 @@ class Tests(unittest.TestCase):
                     self.assertEqual(tags, set(subset))
                     self.assertEqual(set(profiles.bindings(cfg).values()), {"acme", "web", *subset})
                     self.assertEqual(list(proxies), cfg["nodes"])
-                    clash = profiles.profile(list(proxies.values()))
+                    with patch.object(profiles, "yaml_text", new=lambda obj: obj):
+                        docs = profiles.subscriptions(proxies)
+                    self.assertEqual(set(docs), {"clash.yaml"})
+                    clash = docs["clash.yaml"]
                     self.assertEqual(len(clash["proxies"]), size)
-                    sr = profiles.shadowrocket_profile(proxies, "Test")
-                    self.assertEqual(len(sr["proxies"]) if sr else 0, size - int("ovpn" in subset))
-                    for doc, prefix in ((clash, ""), (sr, "Test ")):
-                        if doc is None:
-                            continue
-                        expected = {prefix + profiles.NODES[k][2] for k in profiles.RECOMMENDED if k in subset}
-                        manual, *checks = doc["proxy-groups"]
-                        self.assertEqual(len(checks), 2 if expected else 0)
-                        self.assertTrue({node["name"] for node in doc["proxies"]} <= set(manual["proxies"]))
-                        for group in checks:
-                            self.assertEqual(set(group["proxies"]), expected)
+                    expected = {profiles.NODES[k][2] for k in profiles.RECOMMENDED if k in subset}
+                    manual, *checks = clash["proxy-groups"]
+                    self.assertEqual(len(checks), 2 if expected else 0)
+                    self.assertTrue({node["name"] for node in clash["proxies"]} <= set(manual["proxies"]))
+                    for group in checks:
+                        self.assertEqual(set(group["proxies"]), expected)
                     native = {f for k, f in [("wg", "wg.conf"), ("ovpn", "client.ovpn")] if k in subset}
                     self.assertEqual(set(profiles.native_files(cfg, cred)), native)
 
@@ -688,65 +680,41 @@ class Tests(unittest.TestCase):
                 onevpn.execute(args)
             self.assertEqual(activate.call_args.kwargs["enable_bbr"], enabled)
 
-    def test_shadowrocket_subscription(self):
-        nodes = base64.b64decode(self.files["shadowrocket.txt"], validate=True).decode().splitlines()
-        self.assertEqual(len(nodes), 8)
-        uris = [urlsplit(u) for u in nodes]
-        reality = parse_qs(uris[0].query)
-        self.assertEqual(reality["pbk"], [self.cred["reality"]["public"]])
-        self.assertEqual(reality["sid"], [self.cred["short_id"]])
-        self.assertEqual(unquote(uris[4].password), self.cred["ss"])
-        vmess = json.loads(base64.b64decode(nodes[6].split("//")[1]))
-        self.assertEqual(vmess["id"], self.cred["uuid"]["vmess"])
-        self.assertEqual(parse_qs(uris[7].query)["path"], ["/ws/vless"])
-        prefix = unquote(uris[0].fragment).split()[0]
-        self.assertIn("policy-regex-filter=^" + prefix, self.files["shadowrocket.conf"])
-        self.assertIn("GEOIP,CN,DIRECT", self.files["shadowrocket.conf"])
-        self.assertNotIn(self.cred["token"], "\n".join(nodes))
-        self.assertNotIn("insecure=1", "\n".join(nodes))
-        single = profiles.render(config("--only", "hy2", "--port", "hy2=43567"), self.cred, "crt", "key")
-        url = base64.b64decode(single["shadowrocket.txt"]).decode()
-        self.assertEqual(urlsplit(url).port, 43567)
-        self.assertNotIn("shadowrocket.txt", profiles.render(config("--only", "wg"), self.cred, "crt", "key"))
+    def test_retired_feeds_are_absent_for_every_identity(self):
+        cred = copy.deepcopy(self.cred)
+        cred["devices"] = {"phone": profiles.new_device(3)}
+        with patch.object(profiles, "keypair", side_effect=example_keys):
+            profiles.credentials(self.cfg["host"], "dummy", existing=cred, nodes=self.cfg["nodes"])
+        files = profiles.render(self.cfg, cred, "crt", "key")
+        for name in RETIRED:
+            self.assertNotIn(name, files)
+            self.assertNotIn("/" + name, files["web.json"])
+        for token in (cred["token"], cred["devices"]["phone"]["token"]):
+            self.assertIn("/s/" + token + "/clash.yaml", files["web.json"])
+            self.assertNotIn(token, files["clash.yaml"])
 
-    def test_shadowrocket_complete_profile(self):
-        data = yaml.safe_load(self.files["shadowrocket.yaml"])
-        nodes = data["proxies"]
-        self.assertEqual(len(nodes), 11)
-        self.assertEqual(data["mode"], "rule")
-        self.assertNotIn("openvpn", {item["type"] for item in nodes})
-        self.assertNotIn(self.cred["ovpn"]["client.key"], self.files["shadowrocket.yaml"])
-        self.assertNotIn(".mrs", self.files["shadowrocket.yaml"])
-        by_type = {item["type"]: item for item in nodes}
-        self.assertEqual(by_type["snell"]["version"], 6)
-        self.assertEqual(by_type["tuic"]["version"], 5)
-        self.assertTrue(by_type["http"]["tls"])
-        wg = by_type["wireguard"]
-        self.assertEqual(wg["preshared-key"], self.cred["wg_psk"])
-        self.assertEqual(wg["ip"], profiles.WG_V4 + "/32")
-        self.assertEqual(wg["ipv6"], profiles.WG_V6 + "/128")
-        manual, stable, auto = data["proxy-groups"]
-        self.assertEqual((manual["name"], manual["type"]), ("OneVPN", "select"))
-        self.assertEqual(manual["proxies"][:2], [stable["name"], auto["name"]])
-        self.assertEqual((stable["type"], auto["type"], auto["interval"]), ("fallback", "url-test", 60))
-        expected = {node["name"] for node in nodes if any(
-            node["name"].endswith(profiles.NODES[k][2]) for k in profiles.RECOMMENDED)}
-        self.assertEqual(set(auto["proxies"]), expected)
-        self.assertEqual(set(stable["proxies"]), expected)
-        self.assertTrue(stable["lazy"] and auto["lazy"])
-        self.assertEqual(data["rules"][-3:], ["RULE-SET,onevpn-geosite-cn,DIRECT", "GEOIP,CN,DIRECT",
-                                             "MATCH,OneVPN"])
-        ruleset = data["rule-providers"]["onevpn-geosite-cn"]
-        self.assertEqual((ruleset["format"], ruleset["interval"]), ("yaml", 86400))
-        self.assertEqual(data["dns"]["nameserver-policy"]["rule-set:onevpn-geosite-cn"], profiles.CN_DOH)
-        self.assertEqual(len(yaml.safe_load(self.files["clash.yaml"])["proxies"]), 12)
+    def test_shadowrocket_uses_primary_profile_including_openvpn(self):
+        self.assertNotIn("shadowrocket.yaml", self.files)
+        doc = yaml.safe_load(self.files["clash.yaml"])
+        self.assertEqual(len(doc["proxies"]), 12)
+        self.assertIn("openvpn", {item["type"] for item in doc["proxies"]})
+        self.assertEqual(doc["rule-providers"][profiles.CN_SITE]["format"], "mrs")
+        web = json.loads(self.files["web.json"])
+        routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
+        root = "/s/" + self.cred["token"] + "/"
+        shared = [r for r in routes if r.get("match", [{}])[0].get("path") == [root + "clash.yaml"]]
+        self.assertEqual(len(shared), 2)
+        self.assertIn("text/html", shared[0]["handle"][0]["headers"]["Content-Type"][0])
+        response = shared[1]["handle"][0]
+        self.assertEqual(response["headers"]["Content-Disposition"], ["attachment; filename=clash.yaml"])
+        self.assertEqual(response["body"], self.files["clash.yaml"])
 
     def test_shadowrocket_subset_and_custom_ports(self):
         for name in ("https", "wg", "snell", "hy2", "reality"):
             with self.subTest(name=name):
                 cfg = config("--only", name, "--port", name + "=28888")
                 docs = profiles.render(cfg, self.cred, "crt", "key")
-                profile = yaml.safe_load(docs["shadowrocket.yaml"])
+                profile = yaml.safe_load(docs["clash.yaml"])
                 node, = profile["proxies"]
                 self.assertEqual(node["port"], 28888)
                 self.assertEqual(len(profile["proxy-groups"]), 3 if name in profiles.RECOMMENDED else 1)
@@ -755,12 +723,13 @@ class Tests(unittest.TestCase):
                     self.assertEqual(group["proxies"], [node["name"]])
         only = profiles.render(config("--only", "ovpn"), self.cred, "crt", "key")
         self.assertNotIn("shadowrocket.yaml", only)
-        self.assertNotIn("shadowrocket://", only["web.json"])
+        self.assertIn("shadowrocket://config/add/", only["web.json"])
+        self.assertEqual(yaml.safe_load(only["clash.yaml"])["proxies"][0]["type"], "openvpn")
 
     def test_shadowrocket_import_private_url(self):
         settings = config("--mode", "full", "--port", "web=7443")
         page = profiles.import_route(settings, self.cred["token"])["handle"][0]
-        url = f"https://vpn.example.com:7443/s/{self.cred['token']}/shadowrocket.yaml"
+        url = f"https://vpn.example.com:7443/s/{self.cred['token']}/clash.yaml"
         self.assertIn('href="shadowrocket://config/add/' + url + '"', page["body"])
         self.assertNotIn('href="' + url + '"', page["body"])
         digest = "sha256-" + base64.b64encode(hashlib.sha256(profiles.COPY_JS.encode()).digest()).decode()
@@ -772,8 +741,9 @@ class Tests(unittest.TestCase):
         self.assertIn("no-store", page["headers"]["Cache-Control"][0])
         rotated = profiles.render(settings, {**self.cred, "token": "replaced-token"}, "crt", "key")
         self.assertNotIn(self.cred["token"], rotated["web.json"])
-        self.assertIn("/s/replaced-token/shadowrocket.yaml", rotated["web.json"])
-        self.assertEqual(rotated["shadowrocket.yaml"], self.files["shadowrocket.yaml"])
+        self.assertIn("/s/replaced-token/clash.yaml", rotated["web.json"])
+        self.assertNotIn("shadowrocket.yaml", rotated)
+        self.assertNotIn("/shadowrocket.yaml", page["body"])
 
     def test_tls_modes(self):
         cfg = config("--cert", str(Path("cert").absolute()), "--key", str(Path("key").absolute()))
@@ -791,8 +761,7 @@ class Tests(unittest.TestCase):
     def test_artifacts(self):
         cfg = yaml.safe_load(self.files["clash.yaml"])
         self.assertEqual(len(cfg["proxies"]), 12)
-        self.assertEqual(yaml.safe_load(self.files["proxies.yaml"]), {"proxies": cfg["proxies"]})
-        self.assertEqual(len(yaml.safe_load(self.files["compat.yaml"])["proxies"]), 8)
+        self.assertEqual(set(self.files), {"server.json", "web.json", "clash.yaml", "wg.conf", "client.ovpn"})
         self.assertFalse(cfg["allow-lan"])
         names = {node["name"] for node in cfg["proxies"]}
         self.assertTrue(names <= set(cfg["proxy-groups"][0]["proxies"]))
@@ -802,19 +771,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.files, profiles.render(self.cfg, self.cred, "test-crt", "test-host-key"))
 
     def test_default_auto_selection_and_tcp_only(self):
-        for name in ("clash.yaml", "compat.yaml"):
-            cfg = yaml.safe_load(self.files[name])
-            manual, stable, auto = cfg["proxy-groups"]
-            self.assertEqual([stable["name"], auto["name"]], manual["proxies"][:2])
-            self.assertEqual(stable["type"], "fallback")
-            self.assertEqual(set(stable["proxies"]), set(auto["proxies"]))
-            self.assertEqual(auto["type"], "url-test")
-            recommended = {profiles.NODES[k][2] for k in profiles.RECOMMENDED}
-            self.assertEqual(set(auto["proxies"]), recommended & {n["name"] for n in cfg["proxies"]})
-            self.assertNotIn("DIRECT", auto["proxies"])
-            self.assertTrue(auto["lazy"] and stable["lazy"])
-            self.assertEqual(auto["interval"], 60)
-            self.assertEqual(auto["max-failed-times"], 2)
+        cfg = yaml.safe_load(self.files["clash.yaml"])
+        manual, stable, auto = cfg["proxy-groups"]
+        self.assertEqual([stable["name"], auto["name"]], manual["proxies"][:2])
+        self.assertEqual(stable["type"], "fallback")
+        self.assertEqual(set(stable["proxies"]), set(auto["proxies"]))
+        self.assertEqual(auto["type"], "url-test")
+        recommended = {profiles.NODES[k][2] for k in profiles.RECOMMENDED}
+        self.assertEqual(set(auto["proxies"]), recommended & {n["name"] for n in cfg["proxies"]})
+        self.assertNotIn("DIRECT", auto["proxies"])
+        self.assertTrue(auto["lazy"] and stable["lazy"])
+        self.assertEqual(auto["interval"], 60)
+        self.assertEqual(auto["max-failed-times"], 2)
         only = profiles.render(config("--only", "https"), self.cred, "crt", "key")
         manual, = yaml.safe_load(only["clash.yaml"])["proxy-groups"]
         self.assertEqual(manual["proxies"], ["HTTPS CONNECT", "DIRECT"])
@@ -822,113 +790,90 @@ class Tests(unittest.TestCase):
         only = profiles.render(all_checks, self.cred, "crt", "key")
         self.assertEqual(yaml.safe_load(only["clash.yaml"])["proxy-groups"][1]["proxies"], ["HTTPS CONNECT"])
 
-    def test_daily_geo_rules_in_both_subscriptions(self):
-        for name in ("clash.yaml", "compat.yaml"):
-            cfg = yaml.safe_load(self.files[name])
-            self.assertEqual(cfg["mode"], "rule")
-            web = cfg["rule-providers"][profiles.WEB]
-            self.assertEqual(web, {
-                "type": "http", "format": "mrs", "behavior": "domain", "interval": 86400,
-                "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
-                "path": "./ruleset/onevpn-proxy-web.mrs", "proxy": "OneVPN",
-            })
-            tail = ["DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
-                    "RULE-SET,onevpn-proxy-web,OneVPN",
-                    *(f"DOMAIN-SUFFIX,{host},OneVPN" for host in profiles.WEB_FALLBACK),
-                    "RULE-SET,onevpn-geoip-cn,DIRECT", "MATCH,OneVPN"]
-            self.assertEqual(cfg["rules"][-len(tail):], tail)
-            self.assertIn("DOMAIN-SUFFIX,fast.com,OneVPN", tail)
-            self.assertIn("DOMAIN-SUFFIX,youtube.com,OneVPN", tail)
-            self.assertIn("DOMAIN-SUFFIX,pinimg.com,OneVPN", tail)
-            self.assertEqual(len(set(profiles.WEB_FALLBACK)), len(profiles.WEB_FALLBACK))
-            self.assertNotIn("DOMAIN-SUFFIX,akamaized.net,OneVPN", tail)
-            for kind, behavior in (("geosite", "domain"), ("geoip", "ipcidr")):
-                key = "onevpn-" + kind + "-cn"
-                rule = cfg["rule-providers"][key]
-                self.assertEqual(rule["url"], "https://raw.githubusercontent.com/MetaCubeX/"
-                                 f"meta-rules-dat/meta/geo/{kind}/cn.mrs")
-                self.assertEqual(rule["path"], f"./ruleset/{key}.mrs")
-                self.assertEqual((rule["type"], rule["format"], rule["behavior"]), ("http", "mrs", behavior))
-                self.assertEqual((rule["proxy"], rule["interval"]), ("OneVPN", 86400))
+    def test_daily_geo_rules(self):
+        cfg = yaml.safe_load(self.files["clash.yaml"])
+        self.assertEqual(cfg["mode"], "rule")
+        web = cfg["rule-providers"][profiles.WEB]
+        self.assertEqual(web, {
+            "type": "http", "format": "mrs", "behavior": "domain", "interval": 86400,
+            "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
+            "path": "./ruleset/onevpn-proxy-web.mrs", "proxy": "OneVPN",
+        })
+        tail = ["DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
+                "RULE-SET,onevpn-proxy-web,OneVPN",
+                *(f"DOMAIN-SUFFIX,{host},OneVPN" for host in profiles.WEB_FALLBACK),
+                "RULE-SET,onevpn-geoip-cn,DIRECT", "MATCH,OneVPN"]
+        self.assertEqual(cfg["rules"][-len(tail):], tail)
+        self.assertIn("DOMAIN-SUFFIX,fast.com,OneVPN", tail)
+        self.assertIn("DOMAIN-SUFFIX,youtube.com,OneVPN", tail)
+        self.assertIn("DOMAIN-SUFFIX,pinimg.com,OneVPN", tail)
+        self.assertEqual(len(set(profiles.WEB_FALLBACK)), len(profiles.WEB_FALLBACK))
+        self.assertNotIn("DOMAIN-SUFFIX,akamaized.net,OneVPN", tail)
+        for kind, behavior in (("geosite", "domain"), ("geoip", "ipcidr")):
+            key = "onevpn-" + kind + "-cn"
+            rule = cfg["rule-providers"][key]
+            self.assertEqual(rule["url"], "https://raw.githubusercontent.com/MetaCubeX/"
+                             f"meta-rules-dat/meta/geo/{kind}/cn.mrs")
+            self.assertEqual(rule["path"], f"./ruleset/{key}.mrs")
+            self.assertEqual((rule["type"], rule["format"], rule["behavior"]), ("http", "mrs", behavior))
+            self.assertEqual((rule["proxy"], rule["interval"]), ("OneVPN", 86400))
 
     def test_steam_split_precedes_process_and_geo(self):
-        for name in ("clash.yaml", "compat.yaml"):
-            with self.subTest(name=name):
-                cfg = yaml.safe_load(self.files[name])
-                rules = cfg["rules"]
-                dl, sites = "onevpn-steam-download", "onevpn-steam"
-                order = ["IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
-                         f"RULE-SET,{dl},DIRECT", f"RULE-SET,{sites},OneVPN",
-                         "PROCESS-NAME,steam.exe,OneVPN", "PROCESS-NAME,steamwebhelper.exe,OneVPN",
-                         "DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
-                         "RULE-SET,onevpn-geoip-cn,DIRECT"]
-                self.assertEqual([r for r in rules if r in order], order)
-                providers = cfg["rule-providers"]
-                policy = cfg["dns"]["nameserver-policy"]
-                for key, resolvers in [(dl, profiles.CN_DOH), (sites, cfg["dns"]["nameserver"])]:
-                    self.assertEqual(providers[key]["type"], "inline")
-                    self.assertEqual(providers[key]["behavior"], "domain")
-                    self.assertEqual(policy["rule-set:" + key], resolvers)
-                downloads = set(providers[dl]["payload"])
-                services = set(providers[sites]["payload"])
-                self.assertTrue({"+.steamcontent.com", "dl.steam.clngaa.com", "steampipe.akamaized.net",
-                                 "client-update.fastly.steamstatic.com"} <= downloads)
-                self.assertTrue({"+.steampowered.com", "+.steamcommunity.com", "+.steamserver.net",
-                                 "+.steamstatic.com", "+.steamusercontent.com", "+.steamchina.com"} <= services)
-                self.assertFalse(downloads & services)
-                self.assertFalse({"+.akamaihd.net", "+.akamaized.net", "+.windows.net"} & (downloads | services))
+        cfg = yaml.safe_load(self.files["clash.yaml"])
+        rules = cfg["rules"]
+        dl, sites = "onevpn-steam-download", "onevpn-steam"
+        order = ["IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+                 f"RULE-SET,{dl},DIRECT", f"RULE-SET,{sites},OneVPN",
+                 "PROCESS-NAME,steam.exe,OneVPN", "PROCESS-NAME,steamwebhelper.exe,OneVPN",
+                 "DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
+                 "RULE-SET,onevpn-geoip-cn,DIRECT"]
+        self.assertEqual([r for r in rules if r in order], order)
+        providers = cfg["rule-providers"]
+        policy = cfg["dns"]["nameserver-policy"]
+        for key, resolvers in [(dl, profiles.CN_DOH), (sites, cfg["dns"]["nameserver"])]:
+            self.assertEqual(providers[key]["type"], "inline")
+            self.assertEqual(providers[key]["behavior"], "domain")
+            self.assertEqual(policy["rule-set:" + key], resolvers)
+        downloads = set(providers[dl]["payload"])
+        services = set(providers[sites]["payload"])
+        self.assertTrue({"+.steamcontent.com", "dl.steam.clngaa.com", "steampipe.akamaized.net",
+                         "client-update.fastly.steamstatic.com"} <= downloads)
+        self.assertTrue({"+.steampowered.com", "+.steamcommunity.com", "+.steamserver.net",
+                         "+.steamstatic.com", "+.steamusercontent.com", "+.steamchina.com"} <= services)
+        self.assertFalse(downloads & services)
+        self.assertFalse({"+.akamaihd.net", "+.akamaized.net", "+.windows.net"} & (downloads | services))
 
-    def test_steam_shadowrocket_matches_clash_without_process_rules(self):
-        desktop = yaml.safe_load(self.files["clash.yaml"])
-        mobile = yaml.safe_load(self.files["shadowrocket.yaml"])
-        legacy = self.files["shadowrocket.conf"].splitlines()
-        policy = mobile["dns"]["nameserver-policy"]
-        expected = []
-        for key, target in [("onevpn-steam-download", "DIRECT"), ("onevpn-steam", "OneVPN")]:
-            for pattern in desktop["rule-providers"][key]["payload"]:
-                kind = "DOMAIN-SUFFIX" if pattern.startswith("+.") else "DOMAIN"
-                expected.append(f"{kind},{pattern.removeprefix('+.')},{target}")
-                resolvers = profiles.CN_DOH if target == "DIRECT" else mobile["dns"]["nameserver"]
-                self.assertEqual(policy[pattern], resolvers)
-        for rules, ad in ((mobile["rules"], "RULE-SET,onevpn-ads,REJECT"),
-                          (legacy, f"DOMAIN-SET,{profiles.LEGACY_ADS},REJECT")):
-            self.assertFalse(any(r.startswith("PROCESS-") for r in rules))
-            end = rules.index("DOMAIN-SUFFIX,cn,DIRECT")
-            self.assertEqual(rules[end - len(expected) - 1:end], expected + [ad])
-            self.assertLess(end, rules.index("GEOIP,CN,DIRECT"))
+    def test_unfiltered_client_receives_desktop_rules(self):
+        rules = yaml.safe_load(self.files["clash.yaml"])["rules"]
+        for rule in ("RULE-SET,onevpn-steam-download,DIRECT", "RULE-SET,onevpn-steam,OneVPN",
+                     "PROCESS-NAME,steam.exe,OneVPN", "RULE-SET,onevpn-ads,REJECT"):
+            self.assertEqual(rules.count(rule), 1)
+            self.assertLess(rules.index(rule), rules.index("DOMAIN-SUFFIX,cn,DIRECT"))
 
     def test_dns_policy_and_bootstrap(self):
-        for name in ("clash.yaml", "compat.yaml"):
-            cfg = yaml.safe_load(self.files[name])
-            dns = cfg["dns"]
-            self.assertTrue(dns["enable"])
-            self.assertNotIn("listen", dns)
-            self.assertNotIn("fallback", dns)
-            self.assertEqual(dns["nameserver"], ["https://1.1.1.1/dns-query#OneVPN",
-                                                  "https://8.8.8.8/dns-query#OneVPN",
-                                                  "https://[2606:4700:4700::1111]/dns-query#OneVPN",
-                                                  "https://[2001:4860:4860::8888]/dns-query#OneVPN"])
-            cn = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
-            self.assertEqual(dns["proxy-server-nameserver"], cn)
-            policy = dns["nameserver-policy"]
-            for match in ("+.cn", "rule-set:onevpn-geosite-cn"):
-                self.assertEqual(policy[match], cn)
-            for suffix in ("localhost", "lan", "local", "home.arpa"):
-                self.assertEqual(policy["+." + suffix], ["system"])
-                self.assertIn("+." + suffix, dns["fake-ip-filter"])
-                self.assertIn("DOMAIN-SUFFIX," + suffix + ",DIRECT", cfg["rules"])
+        cfg = yaml.safe_load(self.files["clash.yaml"])
+        dns = cfg["dns"]
+        self.assertTrue(dns["enable"])
+        self.assertNotIn("listen", dns)
+        self.assertNotIn("fallback", dns)
+        self.assertEqual(dns["nameserver"], ["https://1.1.1.1/dns-query#OneVPN",
+                                              "https://8.8.8.8/dns-query#OneVPN",
+                                              "https://[2606:4700:4700::1111]/dns-query#OneVPN",
+                                              "https://[2001:4860:4860::8888]/dns-query#OneVPN"])
+        cn = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"]
+        self.assertEqual(dns["proxy-server-nameserver"], cn)
+        policy = dns["nameserver-policy"]
+        for match in ("+.cn", "rule-set:onevpn-geosite-cn"):
+            self.assertEqual(policy[match], cn)
+        for suffix in ("localhost", "lan", "local", "home.arpa"):
+            self.assertEqual(policy["+." + suffix], ["system"])
+            self.assertIn("+." + suffix, dns["fake-ip-filter"])
+            self.assertIn("DOMAIN-SUFFIX," + suffix + ",DIRECT", cfg["rules"])
 
-    def test_optional_receive_windows_are_mihomo_only(self):
-        normal = yaml.safe_load(self.files["clash.yaml"])
-        optional = yaml.safe_load(self.files["mihomo-bdp.yaml"])
-        hy2 = next(x for x in optional["proxies"] if x["type"] == "hysteria2")
-        self.assertEqual(hy2.pop("max-stream-receive-window"), 32 << 20)
-        self.assertEqual(hy2.pop("max-connection-receive-window"), 80 << 20)
-        self.assertEqual(normal, optional)
-        for name, text in self.files.items():
-            if name not in ("web.json", "mihomo-bdp.yaml"):
-                self.assertNotIn("receive-window", text)
-        self.assertNotIn("mihomo-bdp.yaml", profiles.render(config("--only", "ss"), self.cred, "crt", "key"))
+    def test_no_receive_window_override_or_secondary_export(self):
+        self.assertNotIn("mihomo-bdp.yaml", self.files)
+        self.assertNotIn("receive-window", "".join(self.files.values()))
+        self.assertEqual([f for f in self.files if f.endswith(".yaml")], ["clash.yaml"])
 
     def test_proxy_resolvers_and_server_address_filter(self):
         config = json.loads(self.files["server.json"])
@@ -1121,8 +1066,7 @@ class Tests(unittest.TestCase):
         files = activate.call_args.args[2]
         self.assertIn("renewed", files["web.json"])
         self.assertIn("renewed", files["server.json"])
-        for name in ("clash.yaml", "proxies.yaml", "compat.yaml", "shadowrocket.yaml", "shadowrocket.txt", "shadowrocket.conf",
-                     "wg.conf", "client.ovpn"):
+        for name in ("clash.yaml", "wg.conf", "client.ovpn"):
             self.assertEqual(files[name], self.files[name])
         self.assertNotIn(self.cred["token"], log.getvalue())
 
@@ -1141,7 +1085,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(old_token, updated["token"])
         self.assertNotEqual(self.files["client.ovpn"], files["client.ovpn"])
         self.assertEqual(self.files["wg.conf"], files["wg.conf"])
-        self.assertEqual(self.files["compat.yaml"], files["compat.yaml"])
+        def others(source):
+            return [n for n in yaml.safe_load(source["clash.yaml"])["proxies"] if n["type"] != "openvpn"]
+        self.assertEqual(others(self.files), others(files))
         self.assertIn("reissued", files["clash.yaml"])
 
     def test_x509_expiry_with_real_certificates(self):

@@ -30,27 +30,18 @@ class Mobile(unittest.TestCase):
             self.assertEqual(unquote(sub), base + "clash.yaml")
             for scheme in ("flclash", "clashmeta", "clashmi", "karing"):
                 self.assertIn(scheme + "://install-config?url=" + sub + '"', page)
-            self.assertIn("shadowrocket://config/add/" + base + "shadowrocket.yaml", page)
-            self.assertNotIn("compatibility-mode", docs["shadowrocket.conf"])
+            self.assertIn("shadowrocket://config/add/" + base + "clash.yaml", page)
+            self.assertNotIn("shadowrocket.conf", docs)
             self.assertNotIn("shadowrocket://add/sub", page)
-            mobile = yaml.safe_load(docs["shadowrocket.yaml"])
-            self.assertEqual(len(mobile["proxies"]), len(cfg["nodes"]))
-            pattern = re.search(r"policy-regex-filter=([^,\r\n]+)", docs["shadowrocket.conf"])[1]
-            self.assertTrue(all(re.match(pattern, node["name"]) for node in mobile["proxies"]))
-            for suffix in p.DOMESTIC_DOMAINS:
-                rule = "DOMAIN-SUFFIX," + suffix + ",DIRECT"
-                self.assertIn(rule, docs["shadowrocket.conf"].splitlines())
-                self.assertIn(rule, mobile["rules"])
-                self.assertEqual(mobile["dns"]["nameserver-policy"]["+." + suffix], p.CN_DOH)
-            for name in ("clash.yaml", "compat.yaml", "mihomo-bdp.yaml"):
-                if name not in docs:
-                    continue
-                doc = yaml.safe_load(docs[name])
-                self.assertNotIn("compatibility-mode", doc)
-                self.assertIn("RULE-SET," + p.DOMESTIC + ",DIRECT", doc["rules"])
-                self.assertEqual(doc["rule-providers"][p.DOMESTIC]["payload"],
-                                 ["+." + s for s in p.DOMESTIC_DOMAINS])
-                self.assertEqual(doc["dns"]["nameserver-policy"]["rule-set:" + p.DOMESTIC], p.CN_DOH)
+            self.assertNotIn("shadowrocket.yaml", docs)
+            self.assertNotIn("/shadowrocket.yaml", page)
+            doc = yaml.safe_load(docs["clash.yaml"])
+            self.assertEqual(len(doc["proxies"]), len(cfg["nodes"]))
+            self.assertNotIn("compatibility-mode", doc)
+            self.assertIn("RULE-SET," + p.DOMESTIC + ",DIRECT", doc["rules"])
+            self.assertEqual(doc["rule-providers"][p.DOMESTIC]["payload"],
+                             ["+." + s for s in p.DOMESTIC_DOMAINS])
+            self.assertEqual(doc["dns"]["nameserver-policy"]["rule-set:" + p.DOMESTIC], p.CN_DOH)
 
 
 class Speed(unittest.TestCase):

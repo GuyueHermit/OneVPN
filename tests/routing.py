@@ -1,6 +1,6 @@
 """Exercise routing, ad filtering and rule updates with Mihomo or Concord.
-For offline tests set MRS_DIR containing geosite.mrs, gfw.mrs and geoip.mrs (or SR_GEO
-with --shadowrocket) and ADS_DIR containing category-ads.mrs or category-ads.yaml.
+For offline tests set MRS_DIR containing geosite.mrs, gfw.mrs and geoip.mrs
+and ADS_DIR containing category-ads.mrs.
 --snapshot DIR requires pinned files. --upstream uses current public rule downloads.
 """
 import argparse
@@ -201,21 +201,12 @@ def main(root, stack):
     https = IP + ":" + str(listen("DIRECT", True))
     origin = listen("DIRECT")
     foreign = {"name": "overseas", "type": "http", "server": "tunnel.example", "port": listen("proxy")}
-    mobile = "--shadowrocket" in sys.argv
     policy = {"ads": "--ads-off" not in sys.argv,
               "allow_domains": ["doubleclick.net"] if "--exception" in sys.argv else []}
-    if mobile:
-        cfg = p.shadowrocket_profile({"https": foreign}, "Test", policy=policy)
-        if os.getenv("SR_GEO"):
-            shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
-        else:
-            source = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
-            (root / "Country.mmdb").write_bytes(upstream(source))
-    else:
-        cfg = p.profile([foreign], policy=policy)
+    cfg = p.profile([foreign], policy=policy)
     assert cfg["rules"].count(f"RULE-SET,{p.AD_RULESET},REJECT") == int(policy["ads"])
     assert (p.AD_RULESET in cfg["rule-providers"]) == policy["ads"]
-    client = shutil.which("curl") if "--process" in sys.argv and not mobile else None
+    client = shutil.which("curl") if "--process" in sys.argv else None
     if "--process" in sys.argv:
         assert client, "Process matching needs curl and a desktop profile"
         # A second local application stands in for Steam. Python probes still
@@ -224,7 +215,7 @@ def main(root, stack):
         cfg["rules"][i] = f"PROCESS-NAME,{Path(client).name},OneVPN"
     cfg["proxies"].append({"name": "test-cn-ip", "type": "http", "server": IP, "port": listen("cn-ip")})
     # Intercept literal mainland destinations instead of sending a probe to a real IP.
-    ip_rule = "GEOIP,CN,DIRECT" if mobile else "RULE-SET," + p.CN_IP + ",DIRECT"
+    ip_rule = "RULE-SET," + p.CN_IP + ",DIRECT"
     cfg["rules"][cfg["rules"].index(ip_rule)] = ip_rule.replace("DIRECT", "test-cn-ip")
     mixed = cfg["mixed-port"] = pick(set())
     dns_port = pick({mixed}, "tcp udp")
@@ -245,8 +236,6 @@ def main(root, stack):
         path = "/" + kind + "." + spec["format"]
         if name == p.AD_RULESET:
             directory, filename = os.getenv("ADS_DIR"), path[1:]
-        elif mobile:
-            directory, filename = os.getenv("SR_GEO"), "geo-geosite-cn.yaml"
         else:
             directory, filename = os.getenv("MRS_DIR"), path[1:]
         if directory:
@@ -345,11 +334,10 @@ def main(root, stack):
             probe(SERVICES[0], "proxy")
             probe("ad.doubleclick.net", "proxy")
             probe("ad.12306.cn", "DIRECT")
-            if not mobile:
-                for host in ("www.youtube.com", "fast.com", "i.ytimg.com", "www.pinterest.com",
-                             "i.pinimg.com", "s.pinimg.com", "i.pximg.net", "pbs.twimg.com"):
-                    probe(host, "proxy")
-                    assert (host, "proxy") not in state["queries"]
+            for host in ("www.youtube.com", "fast.com", "i.ytimg.com", "www.pinterest.com",
+                         "i.pinimg.com", "s.pinimg.com", "i.pximg.net", "pbs.twimg.com"):
+                probe(host, "proxy")
+                assert (host, "proxy") not in state["queries"]
             print("Cold start with unreachable providers: Steam, .cn and proxy fallback OK.", flush=True)
             state["offline"] = False
             wait_for(loaded, "Rule cache was not initialized after recovery")
@@ -363,11 +351,10 @@ def main(root, stack):
             probe("1.1.1.1", "proxy")
             probe("[2606:4700:4700::1111]", "proxy")
             probe("www.google.com", "proxy")
-            if not mobile:
-                # A domain from the downloaded list and a suffix lookalike.
-                probe("www.githubassets.com", "proxy")
-                assert ("www.githubassets.com", "proxy") not in state["queries"]
-                probe("fast.com.example", "proxy")
+            # A domain from the downloaded list and a suffix lookalike.
+            probe("www.githubassets.com", "proxy")
+            assert ("www.githubassets.com", "proxy") not in state["queries"]
+            probe("fast.com.example", "proxy")
             probe("unlisted.example", "cn-ip")
             for host in DOWNLOADS:
                 query_a(dns_port, host, IP)
@@ -386,11 +373,8 @@ def main(root, stack):
                     assert output.decode() == target, (host, target, output)
                 print("Process fallback matched a literal mainland address after LAN and download rules.", flush=True)
             expected = {("tunnel.example", "DIRECT"), ("www.baidu.com", "DIRECT"), ("test.example.cn", "DIRECT"),
-                        ("www.google.com", "proxy"), ("unlisted.example", "proxy"),
+                        ("fast.com.example", "proxy"), ("unlisted.example", "proxy"),
                         ("other.akamaized.net", "proxy"), ("notsteamcontent.com", "proxy")}
-            if not mobile:
-                expected.remove(("www.google.com", "proxy"))
-                expected.add(("fast.com.example", "proxy"))
             expected.add(("servicewechat.com.example", "proxy"))
             expected.update((host, "DIRECT") for host in domestic)
             expected.update((host, "DIRECT") for host in DOWNLOADS)
@@ -433,10 +417,10 @@ def rule_inputs():
     custom = parser.add_mutually_exclusive_group()
     custom.add_argument("--ads-off", action="store_true")
     custom.add_argument("--exception", action="store_true")
-    for name in ("--shadowrocket", "--concord", "--process"):
+    for name in ("--concord", "--process"):
         parser.add_argument(name, action="store_true")
     args = parser.parse_args()
-    keys = ["MRS_DIR", "SR_GEO", "ADS_DIR"]
+    keys = ["MRS_DIR", "ADS_DIR"]
     if args.upstream:
         for key in keys:
             os.environ.pop(key, None)

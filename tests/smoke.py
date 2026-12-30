@@ -12,7 +12,6 @@ import http.server
 import json
 import os
 import secrets
-import shutil
 import socket
 import socketserver
 import ssl
@@ -28,6 +27,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import profiles as p
 import portal
+from subscription_paths import RETIRED
 
 HOST = "127.0.0.1" if "--ip" in sys.argv else "localhost"
 M = os.getenv("MIHOMO", "mihomo")
@@ -169,34 +169,22 @@ def main(root):
             Path(f).write_text(v, encoding="utf-8")
         run(SB, "check", "-c", "server.json")
         run(C, "validate", "--config", "web.json")
-        run(M, "-d", str(root), "-t", "-f", "mihomo-bdp.yaml")
-        profiles = ["clash.yaml"] + (["compat.yaml"] if "compat.yaml" in files else [])
-        if "--shadowrocket" in sys.argv:
-            if os.getenv("SR_GEO"):
-                shutil.copy(Path(os.environ["SR_GEO"]) / "country.mmdb", root / "Country.mmdb")
-            profiles.append("shadowrocket.yaml")
-        for file in profiles:
-            run(M, "-d", str(root), "-t", "-f", file)
-            if os.getenv("CONCORD"):
-                for extra in ([], ["--android"]):
-                    result = subprocess.check_output([os.environ["CONCORD"], "-t", "-c", file, *extra],
-                                                     cwd=root, timeout=15, stderr=out)
-                    warnings = json.loads(result)["warnings"]
-                    if settings.get("naive") and file == "clash.yaml":
-                        # Concord uses the explicit quic flag. Its only allowed
-                        # diagnostic is the redundant Mihomo transport selector.
-                        warnings = [w for w in warnings if not (
-                            w.get("level") == "info" and w.get("code") == "proxy_option"
-                            and w.get("key") == "protocol" and w.get("subject", {}).get("name") in p.NAIVE_NAMES.values()
-                            and w.get("message", "").endswith("is ignored: unknown key"))]
-                    if file == "shadowrocket.yaml":
-                        # Shadowrocket uses aliases alongside the native Mihomo fields.
-                        # Only this dedicated iOS file may report these redundant keys.
-                        warnings = [w for w in warnings if not (
-                            w.get("level") == "info" and w.get("code") == "proxy_option"
-                            and w.get("key") in {"version", "preshared-key"}
-                            and w.get("message", "").endswith("is ignored: unknown key"))]
-                    assert not warnings, (file, warnings)
+        file = "clash.yaml"
+        assert not set(files).intersection(RETIRED)
+        run(M, "-d", str(root), "-t", "-f", file)
+        if os.getenv("CONCORD"):
+            for extra in ([], ["--android"]):
+                result = subprocess.check_output([os.environ["CONCORD"], "-t", "-c", file, *extra],
+                                                 cwd=root, timeout=15, stderr=out)
+                warnings = json.loads(result)["warnings"]
+                if settings.get("naive"):
+                    # Concord uses the explicit quic flag. Its only allowed
+                    # diagnostic is the redundant Mihomo transport selector.
+                    warnings = [w for w in warnings if not (
+                        w.get("level") == "info" and w.get("code") == "proxy_option"
+                        and w.get("key") == "protocol" and w.get("subject", {}).get("name") in p.NAIVE_NAMES.values()
+                        and w.get("message", "").endswith("is ignored: unknown key"))]
+                assert not warnings, (file, warnings)
         print("Production config checks passed.", flush=True)
 
         # The HTTPS origin and UDP echo must share a port available to both transports.
@@ -269,37 +257,32 @@ def main(root):
         primary = "/s/" + credentials["token"] + "/clash.yaml"
         for agent in ("clash.meta/v1.19.36 OneClash/1.2.0", "clash.meta/v1.19.36", "FlClash/0.9.7", "ClashMetaForAndroid", "Clash-Verge", "unknown"):
             assert get(primary, 200, agent) == files["clash.yaml"]
-        assert get(primary, 200, "Shadowrocket/2.2") == files["shadowrocket.yaml"]
-        assert get(primary, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["shadowrocket.yaml"]
-        dedicated = primary.replace("clash.yaml", "shadowrocket.yaml")
+        assert get(primary, 200, "Shadowrocket/2.2") == files["clash.yaml"]
+        assert get(primary, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["clash.yaml"]
         safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1"
         for agent in (safari, "Mozilla/5.0 (Macintosh; Intel Mac OS X) Mobile/15E148 Safari/604.1"):
             page = get(primary, 200, agent, "text/html,application/xhtml+xml")
-            assert f'shadowrocket://config/add/https://{HOST}:{ports["web"]}{dedicated}' in page
+            assert f'shadowrocket://config/add/https://{HOST}:{ports["web"]}{primary}' in page
+            assert "/shadowrocket.yaml" not in page
+            assert get(primary, 200, agent + " Shadowrocket/2.2", "text/html") == files["clash.yaml"]
             assert page.count("<script") == 1 and "PRIVATE KEY" not in page
             js = get(portal.SCRIPT, 200, agent)
             digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
             assert f'<script src="{portal.SCRIPT}" integrity="sha256-{digest}" defer></script>' in page
             assert "navigator.clipboard.writeText" in js and "一键复制链接" in page
             get("/s/wrong/copy.js", 404)
-            assert get(dedicated, 200, agent, "text/html") == files["shadowrocket.yaml"]
         windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0"
-        ads = primary.replace("clash.yaml", "clash-ads.yaml")
-        ios_ads = primary.replace("clash.yaml", "shadowrocket-ads.yaml")
-        for ua in ("Mihomo", "FlClash", "clash-verge"):
-            assert get(ads, 200, ua) == files["clash.yaml"]
-        assert get(ads, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["shadowrocket.yaml"]
-        assert get(ios_ads, 200, safari, "text/html") == files["shadowrocket.yaml"]
-        for path in ("/s/wrong/clash-ads.yaml", "/s/wrong/shadowrocket-ads.yaml"):
+        for name in RETIRED:
+            path = primary.replace("clash.yaml", name)
+            get(path, 404, "Mihomo")
+            get(path, 404, "Shadowrocket/2.2")
             get(path, 404, safari, "text/html")
-            get(path, 404, "Shadowrocket")
+            get("/s/wrong/" + name, 404, safari, "text/html")
         desktop = get(primary, 200, windows, "text/html,application/xhtml+xml")
-        assert get(ads, 200, windows, "text/html") == desktop
         assert 'role="switch"' not in desktop and '广告过滤' in desktop
         assert '-ads.yaml' not in desktop and '小火箭配置地址' not in desktop
-        for name in ("clash.yaml", "shadowrocket.yaml", "compat.yaml", "mihomo-bdp.yaml"):
-            if name in files:
-                assert files[name].count("RULE-SET,onevpn-ads,REJECT") == 1
+        assert files["clash.yaml"].count("RULE-SET,onevpn-ads,REJECT") == 1
+        assert not any("/" + name in desktop for name in RETIRED)
         from urllib.parse import quote
         assert "clash-verge://install-config?url=" + quote(f"https://{HOST}:{ports['web']}{primary}", safe="") in desktop
         mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/26 Safari/605"
@@ -330,26 +313,11 @@ def main(root):
         get("/s/wrong/import.css", 404)
         assert get(primary, 200, safari) == files["clash.yaml"]
         get("/s/wrong/clash.yaml", 404, safari, "text/html")
-        get("/s/wrong/shadowrocket.yaml", 404, "Shadowrocket")
         get("/s/wrong/clash.yaml", 404, "Shadowrocket/2.2")
-        for name in ["clash.yaml", "compat.yaml", "proxies.yaml", "shadowrocket.conf", "shadowrocket.txt",
-                     "shadowrocket.yaml", "mihomo-bdp.yaml"]:
-            data = get("/s/" + credentials["token"] + "/" + name, 200 if name in files else 404)
-            if name in files:
-                assert data == files[name]
-        mobile = "--shadowrocket" in sys.argv
-        extra = primary.replace("clash.yaml", "mihomo-naive.yaml")
-        get("/s/wrong/mihomo-naive.yaml", 404)
+        assert get(primary, 200) == files["clash.yaml"]
         if settings.get("naive"):
             assert "Mihomo 1.19.36+" in desktop
-            assert "mihomo-naive.yaml" not in desktop
-            assert get(extra, 200, "Mihomo") == files["clash.yaml"]
-            assert "compat.yaml" not in files and "mihomo-naive.yaml" not in files
-        else:
-            get(extra, 404)
-            assert "mihomo-naive.yaml" not in desktop
-        if "--bdp" in sys.argv:
-            primary = primary.replace("clash.yaml", "mihomo-bdp.yaml")
+        mobile = "--shadowrocket" in sys.argv
         clients = yaml.safe_load(get(primary, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
         print("HTTPS subscription and 404 checks passed.", flush=True)
 
@@ -363,8 +331,8 @@ def main(root):
                 udp.bind((IP, settings["naive_port"]))
         listeners = []
         entries = {}
-        names = [name for name in settings["nodes"] if not (mobile and name == "ovpn")]
-        if settings.get("naive") and not mobile:
+        names = list(settings["nodes"])
+        if settings.get("naive"):
             names.extend(p.NAIVE_NAMES)
         assert len(names) == len(clients)
         for name, client in zip(names, clients):
@@ -389,20 +357,6 @@ def main(root):
         # This is the spelling used by Mihomo v1.19.35.
         test = {"proxies": clients, "listeners": listeners, "rules": ["MATCH,REJECT"],
                 "tls": {"custom-certifactes": [Path("root.pem").read_text()]}, "log-level": "info"}
-        if "--uris" in sys.argv:
-            # Independently parse the exported URIs. This does not emulate iOS.
-            test["proxy-providers"] = {"shares": {"type": "file", "path": "./shadowrocket.txt",
-                                                 "override": {"ip-version": "ipv4"}}}
-            groups = test["proxy-groups"] = []
-            for name in ("reality", "hy2", "tuic", "trojan", "ss", "anytls", "vmess", "vless"):
-                if name not in names:
-                    continue
-                tag = "share-" + name
-                groups.append({"name": tag, "type": "select", "use": ["shares"],
-                               "filter": "^OneVPN-[a-f0-9]+ " + p.NODES[name][2] + "$"})
-                entries[tag] = pick(used)
-                listeners.append({"name": "test-" + tag, "type": "mixed", "listen": IP,
-                                  "port": entries[tag], "proxy": tag})
         Path("client.yaml").write_text(p.yaml_text(test), encoding="utf-8")
         if "--concord" in sys.argv:
             start(os.environ["CONCORD"], "run", "-d", str(root), "-f", "client.yaml")

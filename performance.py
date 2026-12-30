@@ -522,7 +522,6 @@ def status(cfg, managed_kernel):
           " · 客户端当前使用的传输方式未确认。")
     if "hy2" in nodes:
         print("Hysteria 2  未指定带宽，服务端与配套 Mihomo 默认自适应 BBR。接收流/连接窗口初始及上限 8/20 MiB。")
-        print("可选 mihomo-bdp.yaml 仅将客户端上限提高到 32/80 MiB，初始值不变。客户端实际采用情况未确认。")
     if "tuic" in nodes:
         print("TUIC v5  服务端与订阅均为 bbr。流/连接接收窗口自动调节，服务端 2/3 至 6/15 MiB，"
               "配套 Mihomo 1.5/6.4 至 15/64 MiB。运行时窗口未确认。")

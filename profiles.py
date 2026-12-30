@@ -1,6 +1,5 @@
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
-import hashlib
 import portal
 import ipaddress
 import json
@@ -9,9 +8,7 @@ import secrets
 import subprocess
 import tempfile
 import uuid
-from collections import Counter
 from pathlib import Path
-from urllib.parse import quote, urlencode
 
 # Key -> default public port, transports, display name.
 NODES = {
@@ -45,8 +42,6 @@ CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
 # require independent authentication without breaking legacy clients or adding ports.
 DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
-COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
-SHADOW_LINKS = {"vmess", "reality", "vless", "ss", "hy2", "trojan", "anytls", "tuic"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
@@ -115,9 +110,6 @@ WEB_FALLBACK = (
 )
 DOMESTIC = "onevpn-domestic"
 AD_RULESET = "onevpn-ads"
-# The legacy .conf importer needs a Surge DOMAIN-SET, not a Mihomo YAML or MRS file.
-LEGACY_ADS = ("https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/"
-              "Filters/AWAvenue-Ads-Rule-Surge-Only.Ads.list")
 # Keep this list small and independent of remote updates. Avoid shared CDN suffixes.
 DOMESTIC_DOMAINS = (
     "qq.com", "weixin.com", "servicewechat.com", "tenpay.com", "xiaolianhb.com",
@@ -442,22 +434,15 @@ def cn_ruleset(name, source, behavior):
             "interval": 86400, "proxy": "OneVPN"}
 
 
-def split_dns(inline=True, family="dual", client="legacy"):
+def split_dns(family="dual", client="legacy"):
     if client not in CLIENT_IPV6:
         raise ValueError("未知的客户端 IPv6 策略。")
     local = ["+." + domain for domain in LAN_SUFFIXES]
     overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
-    if inline:
-        policy["rule-set:" + DOMESTIC] = CN_DOH
-    else:
-        policy.update({"+." + domain: CN_DOH for domain in DOMESTIC_DOMAINS})
-    for name, domains in STEAM_DOMAINS.items():
-        servers = CN_DOH if name == STEAM_DL else overseas
-        if inline:
-            policy["rule-set:" + name] = servers
-        else:
-            policy.update(dict.fromkeys(domains, servers))
+    policy["rule-set:" + DOMESTIC] = CN_DOH
+    for name in STEAM_DOMAINS:
+        policy["rule-set:" + name] = CN_DOH if name == STEAM_DL else overseas
     policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
     enabled = family != "ipv4" if client == "legacy" else client != "ipv4"
@@ -473,32 +458,21 @@ def split_dns(inline=True, family="dual", client="legacy"):
     return dns
 
 
-def priority_rules(inline=False, *, legacy=False, policy=None):
+def priority_rules(policy=None):
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
-    if inline:
-        rules.append(f"RULE-SET,{DOMESTIC},DIRECT")
-    else:
-        rules.extend(f"DOMAIN-SUFFIX,{domain},DIRECT" for domain in DOMESTIC_DOMAINS)
-    for name, domains in STEAM_DOMAINS.items():
+    rules.append(f"RULE-SET,{DOMESTIC},DIRECT")
+    for name in STEAM_DOMAINS:
         target = "DIRECT" if name == STEAM_DL else "OneVPN"
-        if inline:
-            rules.append(f"RULE-SET,{name},{target}")
-        else:
-            # Shadowrocket also needs the rules when inline providers aren't supported.
-            for domain in domains:
-                kind = "DOMAIN-SUFFIX" if domain.startswith("+.") else "DOMAIN"
-                rules.append(f"{kind},{domain.removeprefix('+.')},{target}")
-    if inline:
-        # A desktop Steam connection manager may connect by IP. Match only
-        # the client itself, after LAN and known downloads, never game ports.
-        rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
+        rules.append(f"RULE-SET,{name},{target}")
+    # Catch desktop connection managers after LAN and known downloads, never game ports.
+    rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
     # Keep explicit LAN, service and download exceptions ahead of the ad filter.
     if (policy or {}).get("ads", True):
         rules.extend(f"DOMAIN-SUFFIX,{domain},OneVPN" for domain in (policy or {}).get("allow_domains", ()))
-        rules.append(f"DOMAIN-SET,{LEGACY_ADS},REJECT" if legacy else f"RULE-SET,{AD_RULESET},REJECT")
+        rules.append(f"RULE-SET,{AD_RULESET},REJECT")
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
@@ -506,7 +480,7 @@ def split_rules(policy=None):
     # An IP rule can block a fresh Fake-IP connection on a second DNS lookup.
     # Pass known proxy domains to the selected node first. Keep IP lookup for
     # uncategorized domains so mainland addresses still have a direct path.
-    return [*priority_rules(inline=True, policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
+    return [*priority_rules(policy), f"RULE-SET,{CN_SITE},DIRECT",
             f"RULE-SET,{WEB},OneVPN",
             *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
@@ -542,16 +516,16 @@ def check_url(policy):
     return CHECK_URLS[(policy or {}).get("probe", "google")]
 
 
-def base_profile(nodes, *, inline, family="dual", health_check="default", prefix="", policy=None):
+def profile(nodes, family="dual", health_check="default", *, policy=None):
     names = [p["name"] for p in nodes]
-    by_name = {prefix + info[2]: key for key, info in NODES.items()}
-    by_name.update({prefix + name: k for k, name in NAIVE_NAMES.items()})
+    by_name = {info[2]: key for key, info in NODES.items()}
+    by_name.update({name: k for k, name in NAIVE_NAMES.items()})
     available = {by_name.get(name, name): name for name in names}
     checked = checked_nodes(available, health_check)
     groups = [{"name": "OneVPN", "type": "select", "proxies": [*names, "DIRECT"]}]
     if checked:
         ordered = stable_keys(checked)
-        stable, fast = prefix + "稳定优先", prefix + "自动优选"
+        stable, fast = "稳定优先", "自动优选"
         groups[0]["proxies"][:0] = [stable, fast]
         common = {"url": check_url(policy), "expected-status": 204,
                   "timeout": 4000, "lazy": True, "max-failed-times": 2}
@@ -560,13 +534,9 @@ def base_profile(nodes, *, inline, family="dual", health_check="default", prefix
              "proxies": [available[k] for k in ordered]},
             {**common, "name": fast, "type": "url-test", "interval": 60, "tolerance": 15,
              "proxies": [available[k] for k in checked]}])
-    dns = split_dns(inline=inline, family=family, client=(policy or {}).get("client_ipv6", "legacy"))
-    return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": dns["ipv6"]}
-
-
-def profile(nodes, family="dual", health_check="default", *, policy=None):
-    cfg = base_profile(nodes, inline=True, family=family, health_check=health_check, policy=policy)
+    dns = split_dns(family=family, client=(policy or {}).get("client_ipv6", "legacy"))
+    cfg = {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
+           "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": dns["ipv6"]}
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
@@ -577,158 +547,20 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
                       "url": f"{GEO_BASE}/geosite/gfw.mrs", "path": f"./ruleset/{WEB}.mrs",
                       "interval": 86400, "proxy": "OneVPN"}
     if (policy or {}).get("ads", True):
-        providers[AD_RULESET] = ads_provider("mrs")
+        providers[AD_RULESET] = {"type": "http", "behavior": "domain", "format": "mrs",
+                                 "url": f"{GEO_BASE}/geosite/category-ads.mrs",
+                                 "path": f"./ruleset/{AD_RULESET}.mrs", "interval": 86400, "proxy": "OneVPN"}
     cfg.update({"rule-providers": providers, "rules": split_rules(policy)})
     return cfg
 
 
-def ads_provider(fmt):
-    return {"type": "http", "behavior": "domain", "format": fmt,
-            "url": f"{GEO_BASE}/geosite/category-ads.{fmt}",
-            "path": f"./ruleset/{AD_RULESET}.{fmt}", "interval": 86400, "proxy": "OneVPN"}
-
-
-def shadowrocket_link(name, node, prefix):
-    """Serialize only transports with a corresponding standalone share URI."""
-    host, port = node["server"], node["port"]
-    title = prefix + " " + node["name"]
-    scheme = node["type"]
-    query = {}
-    if name == "vmess":
-        data = {"v": "2", "ps": title, "add": host, "port": str(port), "id": node["uuid"],
-                "aid": "0", "scy": "auto", "net": "ws", "type": "none", "host": host,
-                "path": node["ws-opts"]["path"], "tls": "tls", "sni": host}
-        return "vmess://" + base64.b64encode(json.dumps(data).encode()).decode()
-    if name in ("reality", "vless"):
-        user = node["uuid"]
-        query.update(type=node["network"], sni=node["servername"])
-        if name == "reality":
-            opts = node["reality-opts"]
-            query.update(security="reality", flow=node["flow"], fp=node["client-fingerprint"],
-                         pbk=opts["public-key"], sid=opts["short-id"])
-        else:
-            query.update(security="tls", host=host, path=node["ws-opts"]["path"])
-        query["encryption"] = "none"
-    elif name == "ss":
-        user = node["cipher"] + ":" + quote(node["password"], safe="")
-    elif name in ("hy2", "trojan", "anytls", "tuic"):
-        user = quote(node["password"], safe="")
-        query["sni"] = node["sni"]
-        if name in ("hy2", "tuic"):
-            query["alpn"] = "h3"
-        if name == "tuic":
-            user = node["uuid"] + ":" + user
-            query.update(congestion_control="bbr", udp_relay_mode="native")
-    else:
-        return None
-    suffix = "?" + urlencode(query) if query else ""
-    return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
-
-
-def shadowrocket_profile(proxies, prefix, family="dual", health_check="default", *, policy=None):
-    """A single Clash YAML document for Shadowrocket's configuration importer."""
-    nodes = []
-    for name, original in proxies.items():
-        if name == "ovpn":
-            continue
-        node = dict(original)
-        node["name"] = prefix + " " + node["name"]
-        if name == "tuic":
-            node["version"] = 5
-        elif name == "wg":
-            node["preshared-key"] = node["pre-shared-key"]
-            node["ip"] += "/32"
-            node["ipv6"] += "/128"
-        nodes.append(node)
-    if not nodes:
-        return None
-    cfg = base_profile(nodes, inline=False, family=family, health_check=health_check, prefix=prefix + " ",
-                       policy=policy)
-    # Use a YAML domain list and the app's own GeoIP database, without MRS.
-    cfg["rule-providers"] = {CN_SITE: {
-        "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
-        "url": f"{GEO_BASE}/geosite/cn.yaml", "path": "./ruleset/onevpn-geosite-cn.yaml",
-        "proxy": "OneVPN"}}
-    if (policy or {}).get("ads", True):
-        cfg["rule-providers"][AD_RULESET] = ads_provider("yaml")
-    cfg["rules"] = [*priority_rules(policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
-                    "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
-    return cfg
-
-
-def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=None):
-    # Restrict the optional group to this installation, even with other subscriptions present.
-    first = next(iter(proxies.values()))
-    prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
-    cfg = shadowrocket_profile(proxies, prefix, family, health_check, policy=policy)
-    if cfg is None:
-        return {}
-    docs = {"shadowrocket.yaml": yaml_text(cfg)}
-    # Preserve the two explicit legacy endpoints for existing subscriptions.
-    links = {k: shadowrocket_link(k, node, prefix) for k, node in proxies.items() if k in SHADOW_LINKS}
-    if links:
-        docs["shadowrocket.txt"] = base64.b64encode("\n".join(links.values()).encode()).decode()
-    checked = checked_nodes(links, health_check)
-    group = f"OneVPN = select,policy-regex-filter=^{prefix} .+$"
-    if checked:
-        labels = "|".join(re.escape(NODES[k][2]).replace(r"\ ", " ") for k in checked)
-        group = (f"OneVPN = url-test,policy-regex-filter=^{prefix} (?:{labels})$,"
-                 f"interval=60,timeout=4,tolerance=15,url={check_url(policy)}")
-    config = [
-        "[General]",
-        "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
-        "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
-        "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
-        "", "[Proxy Group]",
-        group,
-        "", "[Rule]", *priority_rules(legacy=True, policy=policy),
-        "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
-        "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
-    return {**docs, "shadowrocket.conf": "\n".join(config)}
-
-
-def subscription_formats(settings, *, device=False):
-    """Paths a client may already have bookmarked. No identities needed for previews."""
-    nodes = set(settings["nodes"])
-    if device:
-        nodes &= DEVICE_NODES
-    if not nodes:
-        return set()
-    names = {"clash.yaml", "proxies.yaml"}
-    if "hy2" in nodes:
-        names.add("mihomo-bdp.yaml")
-    if settings.get("naive_port"):
-        names.add("mihomo-naive.yaml")
-    elif nodes & COMPAT:
-        names.add("compat.yaml")
-    if nodes - {"ovpn"}:
-        names.update(("shadowrocket.yaml", "shadowrocket.conf"))
-    if nodes & SHADOW_LINKS:
-        names.add("shadowrocket.txt")
-    return names
-
-
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
-    # A single primary document includes every selected transport. Keep
-    # optional network tuning and device-specific formats out of this list.
+    """One complete subscription per identity. All clients receive the same YAML."""
     nodes = list(proxies.values())
     if hop and (policy or {}).get("hy2_client") != "fixed":
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy)),
-            "proxies.yaml": yaml_text({"proxies": nodes})}
-    if "hy2" in proxies:
-        optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
-                    if n["type"] == "hysteria2" else n for n in nodes]
-        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family, health_check, policy=policy))
-    # No parallel Naive-free Clash feed. Preserve the old subset only on
-    # deployments which do not use Naive, including existing custom installs.
-    small = [v for k, v in proxies.items() if k in COMPAT]
-    if small and not NAIVE_NAMES.keys() & proxies.keys():
-        docs["compat.yaml"] = yaml_text(profile(small, family, health_check, policy=policy))
-    docs.update(shadowrocket_docs({k: v for k, v in proxies.items() if k not in NAIVE_NAMES},
-                                  family, health_check, policy=policy))
-    return docs
+    return {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy))}
 
 
 def native_files(settings, cred):
@@ -776,69 +608,31 @@ def import_route(settings, token, common=None):
     return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common)
 
 
-def subscription_bodies(docs, common=None):
-    """Share literal policy sections across devices and private sections only within a token.
-
-    Only literal, byte-identical sections are shared. Caddy substitutes them in the
-    response from request-local variables, never from a header or query parameter.
-    """
-    parts = {}
-    # Proxy lists can be shared by the main and provider files of this token only.
-    split = r"(?m)(?=^[a-z][a-z-]*:)"
-    for name, body in docs.items():
-        if "{" in body or "}" in body:
-            raise ValueError("订阅包含 Caddy 占位符。")
-        parts[name] = re.split(split, body) if name.endswith(".yaml") else [body]
-    # These sections contain policy, names and destinations only. Never hoist
-    # proxies, URI lists, device paths or download pages into the common handler.
-    def policy_only(part):
-        return common is not None and (part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:"))
-                                       or (part.startswith("[General]\n") and part == docs.get("shadowrocket.conf")))
-    counts = Counter(part for sections in parts.values() for part in sections if len(part) > 128
-                     and not policy_only(part))
-    shared = {part: f"ov{i}" for i, (part, count) in enumerate(counts.items()) if count > 1}
+def subscription_body(text, common=None):
+    """Only share literal policy sections. The proxy list stays on its own exact route."""
+    if "{" in text or "}" in text:
+        raise ValueError("订阅包含 Caddy 占位符。")
+    if common is None:
+        return text
 
     def literal(part):
-        if policy_only(part):
-            key = common.setdefault(part, f"ovpolicy{len(common)}")
-            return "{http.vars." + key + "}"
-        return "{http.vars." + shared[part] + "}" if part in shared else part
+        if part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:")):
+            name = common.setdefault(part, f"ovpolicy{len(common)}")
+            return "{http.vars." + name + "}"
+        return part
 
-    return ({key: part for part, key in shared.items()},
-            {name: "".join(map(literal, sections)) for name, sections in parts.items()})
+    return "".join(map(literal, re.split(r"(?m)(?=^[a-z][a-z-]*:)", text)))
 
 
 def web_config(settings, token, cert, key, docs, common=None):
-    variables, bodies = subscription_bodies(docs, common)
     page = import_route(settings, token, common)
-    routes = [page]
-    # Earlier import paths are aliases only. All Clash clients receive the same full list.
-    main_paths = page["match"][0]["path"]
-    for filename, body in bodies.items():
-        paths = [f"/s/{token}/{filename}"]
-        if filename == "clash.yaml":
-            paths = main_paths.copy()
-            if settings.get("naive_port"):
-                paths.append(f"/s/{token}/mihomo-naive.yaml")  # Existing Beta imports.
-        elif filename == "shadowrocket.yaml":
-            paths.append(f"/s/{token}/shadowrocket-ads.yaml")
-        match = [{"method": ["GET", "HEAD"], "path": paths}]
-        mime = "text/yaml" if filename.endswith(".yaml") else "text/plain"
-        if filename == "shadowrocket.yaml":
-            match.append({"method": ["GET", "HEAD"], "path": main_paths,
-                          "header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}})
-        route = {
-            "match": match,
-            "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
-                "Content-Type": [mime + "; charset=utf-8"], "Content-Disposition": ["attachment; filename=" + filename]}}],
-            "terminal": True}
-        if filename == "shadowrocket.yaml":
-            routes.insert(0, route)
-        else:
-            routes.append(route)
-    if variables:
-        routes.insert(0, {"match": [{"path": [f"/s/{token}/*.yaml"]}],
-                          "handle": [{"handler": "vars", **variables}]})
+    body = subscription_body(docs["clash.yaml"], common)
+    subscription = {
+        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"]}],
+        "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
+            "Content-Type": ["text/yaml; charset=utf-8"], "Content-Disposition": ["attachment; filename=clash.yaml"]}}],
+        "terminal": True}
+    routes = [page, subscription]
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
     web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],

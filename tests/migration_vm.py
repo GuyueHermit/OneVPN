@@ -3,8 +3,6 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
-import subprocess as sp
 import sys
 from unittest.mock import patch
 
@@ -14,6 +12,7 @@ from deployment_vm import app, check, cli, d, perf, require_lab, snapshot, svc
 from network_vm import fetch, run
 from identity_vm import profiles, hy2, verify
 from patch_vm import CACHE, safety
+from subscription_paths import RETIRED
 import exposure
 import portal
 
@@ -65,6 +64,7 @@ def main():
     plan = run(*command, "--plan")
     assert all(t not in plan for t in tokens)
     assert snapshot() == initial
+    assert "clash.yaml" in plan and "重新导入" in plan
     attempt()
     assert snapshot() == initial and environment() == system and not d.JOURNAL.exists()
     assert not any((portal.ROOT / name).exists() for name in portal.ASSETS)
@@ -82,7 +82,10 @@ def main():
         assert before.get(field) == cfg.get(field), field
     assert environment() == system
     assert all(fetch(t, n) == body for (t, n), body in saved.items())
+    assert not any((svc.LIVE / name).exists() for name in RETIRED)
     for token in tokens:
+        for name in RETIRED:
+            fetch(token, name, 404)
         doc = yaml.safe_load(fetch(token, "clash.yaml"))
         assert doc["ipv6"] is False and doc["dns"]["ipv6"] is False
     verify([hy2(nodes) for nodes in old.values()])
@@ -92,6 +95,7 @@ def main():
     run(*command)
     check()
     assert ids() == baseline and (cfg, after) == app.read_state()
+    assert not any((svc.LIVE / name).exists() for name in RETIRED)
     assert all(fetch(t, n) == body for (t, n), body in saved.items())
     result = json.loads(run("onevpn", "doctor", "--json"))
     assert result["exit_code"] == 0

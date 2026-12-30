@@ -62,7 +62,7 @@
 
 第一次从其他版本升级到 v2.7.0 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
-安装后运行 `sudo onevpn url`，只需管理一条以 `clash.yaml` 结尾的链接。启用 Naive 时，推荐模式的 5 个节点均直接写入这份主配置，不再生成单独的 Naive 订阅文件或旧内核专用的 Clash 配置。Beta 已导入的 Naive 地址作为原内容的别名，刷新后与主配置完全一致。停用 Naive 后只保留主地址。
+安装后运行 `sudo onevpn url`，独立设备用 `sudo onevpn device url 设备名`。每个身份只有一条以 `clash.yaml` 结尾的订阅。启用 Naive 时，推荐模式的 5 个节点全部写入这份配置。使用过 Beta 专用地址的设备需要重新导入。
 
 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 使用的 [Concord](https://github.com/concord-net/concord/blob/main/docs/compatibility.md) 读取 `quic`，而 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 读取 `protocol`。同一节点同时声明两者，避免因客户端自定义 User-Agent 而用错传输。Concord 可能提示忽略 `protocol`，实际使用的传输由 `quic` 决定。若提示未知节点类型或整份订阅导入失败，请先更新内核。私有 CA 场景需另行确认客户端对证书链的信任，保留证书校验。
 
@@ -98,7 +98,7 @@ sudo onevpn subscription --ads on                       # 恢复过滤
 
 例外支持最多 64 个纯域名，可重复指定 `--allow-domain`。请只填写需要放行的具体域名。已有局域网、内置国内服务和 Steam 规则优先，其余命中例外列表的连接交给 OneVPN 组，包括可能原本走国内直连的域名。关闭过滤后同时移除订阅中的广告规则源、拦截规则和例外规则。客户端本地覆写或其他插件仍可能过滤流量。
 
-从 v2.5.3 起，主订阅和独立设备订阅都自带广告过滤。旧版带分流的配置刷新后也会使用广告规则，其中旧版小火箭独立 `.conf` 配置使用 [秋风 Only.Ads 域名表](https://github.com/TG-Twilight/AWAvenue-Ads-Rule) 适配 DOMAIN-SET 格式。仅含节点的订阅及单独导入的原生 WireGuard、OpenVPN 文件不包含分流规则。
+主账号和独立设备的通用订阅默认都包含广告过滤规则。单独导入的原生 WireGuard 和 OpenVPN 文件不包含分流规则。
 
 客户端先处理局域网、常用国内服务和 Steam 例外，然后按 [MetaCubeX 广告域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 拒绝匹配的连接，最后处理通用国内外分流。过滤只对客户端接管的流量生效。它不解密 HTTPS，也无法区分同一域名下的正常内容和广告。
 
@@ -115,7 +115,7 @@ Mihomo 通过 OneVPN 请求广告域名、中国大陆域名、[常用境外域�
 - **`onevpn-steam-download → DIRECT`** 匹配游戏、更新和使用 SteamPipe 的创意工坊文件，例如 `*.steamcontent.com`、`dl.steam.clngaa.com`、`st.dl.eccdnx.com`。直连使用设备本地网络，具体下载节点由 Steam 分配。
 - **`onevpn-steam → OneVPN`** 匹配登录、商店、社区、好友聊天、云存档和页面资源。即使解析到中国大陆公网 IP，`store.steampowered.com`、`steamcommunity.com` 等也会使用所选代理。默认跟随稳定优先。
 
-小火箭完整配置和旧版独立分流配置使用相同的 Steam 域名清单，展开为逐条域名规则。纯节点订阅不带分流。Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
+Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github.com/v2fly/domain-list-community/blob/master/data/steam) 和[下载服务器记录](https://zincles.cc/2025/01/07/2025-01-07-steam-sing-box-rules/)。GeoSite 和 GeoIP 仍独立按天更新。
 
 如果桌面端连接记录里没有 Steam 流量，可启用客户端的 TUN 模式，完全退出并重新打开 Steam。本项目不强制开启 TUN。Mihomo 能识别 Steam 进程时，会把未命中下载和局域网规则的客户端连接交给 OneVPN。新 CDN、只显示 IP 的连接或混用同一域名的流量可能无法精确区分，例如和社区图片共用域名的旧版工坊文件会走代理。独立游戏进程仍按常规规则分流。
 
@@ -163,7 +163,7 @@ sudo onevpn install --hy2-hop 23000-23007
 sudo onevpn check
 ```
 
-**Clash 订阅默认跟随服务端设置（`auto`）。** 启用跳跃时，Mihomo 在主端口和额外端口中每 30 秒选择一次，详见 [Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。如果没有跳跃范围，就只使用主端口。小火箭配置始终使用主端口。未启用 Naive 时，供旧设备使用的精简兼容文件也保持主端口。
+**通用订阅默认跟随服务端设置（`auto`）。** 启用跳跃时，Mihomo 在主端口和额外端口中每 30 秒选择一次，详见 [Mihomo 配置说明](https://wiki.metacubex.one/config/proxies/hysteria2/)。如果没有跳跃范围，就只使用主端口。各客户端按自身能力处理端口跳跃。
 
 **短请求成功，长连接却周期性中断时**，先检查云安全组和本机防火墙。可以只改订阅来对比两种方式，保持代理进程、主端口、原跳跃范围和认证信息不变。用下面的命令预览并切换，刷新订阅后手选 Hysteria 2，用同一网络和应用连续使用至少一分钟。
 
@@ -182,7 +182,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ## 自动优选与续期
 
-- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → Trojan TLS → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。小火箭专用配置跳过两个 Naive 节点。首选恢复后，新连接可以切回。
+- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → Trojan TLS → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。首选恢复后，新连接可以切回。
 - **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 根据延迟选线，容差 15 毫秒。测速结果不代表下载带宽。
 - **故障切换。** 自动组不含 DIRECT。所选节点故障后，新连接可以改走其他可用节点，现有连接可能需要重连。同一台服务器的所有协议共用上游网络，整机宕机或本地断网时仍可能中断。
 - **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
@@ -194,12 +194,12 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 | 安装参数 | 自动组使用的节点 |
 | --- | --- |
 | `--health-check default` | 只使用订阅中已启用的推荐协议。精简模式有 2 个候选，推荐和完整模式的主订阅各有 5 个 |
-| `--health-check reality,naive` | 主订阅测试 REALITY 和两个 Naive 节点。小火箭配置只测 REALITY，单独指定 `naive` 时小火箭仅手选 |
+| `--health-check reality,naive` | 检测 REALITY 和两个 Naive 节点，只包含已启用的协议 |
 | `--health-check off` | 不生成自动测速组，只能手选 |
-| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的 Clash 主订阅有 13 个候选 |
+| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的 主订阅有 13 个候选 |
 | `--health-check hy2,tuic` | 只使用指定的已启用节点。可替换为[协议表](#协议和端口)中的其他节点标识，用英文逗号分隔 |
 
-主订阅、独立设备订阅和客户端专用配置各自筛选候选节点。HTTPS CONNECT 只有在它是该配置的唯一节点时才可参加自动测速。如果没有符合条件的节点，就只生成手选组。例如只安装了 Snell v6 和 Shadowsocks 2022 时，默认只可手选。
+主订阅和独立设备订阅各自筛选候选节点。HTTPS CONNECT 只有在它是该配置的唯一节点时才可参加自动测速。如果没有符合条件的节点，就只生成手选组。例如只安装了 Snell v6 和 Shadowsocks 2022 时，默认只可手选。
 
 升级会沿用之前明确指定的测速设置，旧版没有这项设置时使用 `default`。升级会保留原有协议。v2.5.6 的推荐组合升级后，在 `default` 下有 3 个候选，启用 Naive 后有 5 个。原来的 AnyTLS 和 TUIC v5 仍可手选。如需让它们也参与检测，可指定 `--health-check reality,naive,trojan,anytls,hy2,tuic`。
 
@@ -218,7 +218,7 @@ YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用
 
 ## 客户端和订阅
 
-运行 `sudo onevpn url` 查看主链接，独立设备使用 `sudo onevpn device url 设备名`。同一条地址在浏览器中显示下载与导入页，在客户端中返回订阅。浏览器需要同时发送支持 HTML 的 Accept 头和相应的浏览器标识。Shadowrocket 会收到适配小火箭的配置，网页按钮直接选择该格式。
+运行 `sudo onevpn url` 查看主链接，独立设备使用 `sudo onevpn device url 设备名`。同一条地址在浏览器中显示下载与导入页，在客户端中返回订阅。浏览器需要同时发送支持 HTML 的 Accept 头和相应的浏览器标识。Shadowrocket 的一键导入和复制按钮使用同一条 `clash.yaml` 链接。
 
 ### 浏览器导入
 
@@ -229,10 +229,10 @@ YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用
 | Windows | 推荐 [OneClash](https://github.com/GuyueHermit/OneClash/releases/latest) 离线安装包，内含运行库。首次升级前从托盘退出旧版本。OneClash、FlClash、Clash Verge Rev 和 Clash Party 有 x64、ARM64。Clash Mi、Karing 提供 x64 版 |
 | Android | 推荐 OneClash，未知架构时默认下载通用 APK。OneClash、FlClash 和 Clash Meta 提供 ARM64、ARMv7、x86_64，OneClash 和 Clash Meta 另有通用 APK。Clash Mi 和 Karing 提供 ARM64、ARMv7 和 ARM 通用包。默认通用 APK 时也能选 FlClash，切换后请确认架构 |
 | macOS | [Clash](https://apps.apple.com/app/id6794257189) 通过 Mac App Store 安装。FlClash、Clash Verge Rev 提供 Apple 芯片和 Intel 两版 DMG，Clash Party 提供两版 PKG，Clash Mi 和 Karing 提供通用 DMG。浏览器可能把 Apple 芯片报告为 Intel，请在「关于本机」核对 |
-| iOS、iPadOS | 首选 [Clash 1.0.22+](https://apps.apple.com/app/id6794257189)，也可用 [Shadowrocket](https://apps.apple.com/us/app/id932747118)、[Clash Mi](https://apps.apple.com/us/app/id6744321968) 或 [Karing](https://apps.apple.com/us/app/id6472431552)。所需系统版本、价格和地区以商店为准 |
+| iOS、iPadOS | 首选 [Shadowrocket（小火箭）](https://apps.apple.com/app/id932747118)，也可用 [Clash Mi](https://apps.apple.com/us/app/id6744321968) 或 [Karing](https://apps.apple.com/us/app/id6472431552)。所需系统版本、价格和地区以商店为准 |
 | Linux | FlClash 的 DEB、RPM、AppImage 均有 x64 和 ARM64 两种构建。Clash Verge Rev 和 Clash Party 有 x64、ARM64 两种 DEB 和 RPM。Clash Mi、Karing 提供 x64 版 DEB、RPM 和 AppImage。桌面环境未注册协议时请复制链接导入 |
 
-**苹果端 Clash** 的 [NaiveProxy 说明](https://clash.md/zh/guide/config/outbound/naive)列出了所需的版本。iPhone、iPad 和 Mac 至少需要 1.0.22，各平台上架进度可能不同。Mac 商店若只有较早版本，可先选 FlClash。页面按[官方导入文档](https://clash.md/zh/guide/install-links)使用 `hako://install-config?rules=original&url=…`，打开 Clash 并保留 OneVPN 的节点、规则和 DNS。若之前已用同一地址导入过，请手动确认「原始配置」，重复导入不会更改已有规则选择。
+**Mac 上的 Clash** 的 [NaiveProxy 说明](https://clash.md/zh/guide/config/outbound/naive)列出了所需的版本。使用 Naive 时至少需要 1.0.22。Mac 商店若只有较早版本，可先选 FlClash。页面按[官方导入文档](https://clash.md/zh/guide/install-links)使用 `hako://install-config?rules=original&url=…`，打开 Clash 并保留 OneVPN 的节点、规则和 DNS。若之前已用同一地址导入过，请手动确认「原始配置」，重复导入不会更改已有规则选择。
 
 **OneClash** 在 Windows 安装时为当前用户注册 `oneclash://install-config?name=OneVPN&url=…`，安卓安装 APK 时由系统注册。网页对内层订阅地址进行 URL 编码。确认提示中的来源后再导入。自动识别架构有误时可从「安装客户端」手动更改。华为手机或平板需要支持 APK 和 Android VPN 功能。
 
@@ -252,13 +252,11 @@ OneClash 的网页分段下载只使用当前站点。Windows Chrome 和 Edge �
 
 网页仅引用本站资源。主链接、安装包和测速使用 HTTPS（HTTP/2 或 HTTP/1.1），不占用网页 UDP 端口。Caddy 会在转发下载请求前去除订阅路径和查询串，下载服务只接受预先列出的文件。点击「连接测速」才会从本台 VPS 下载 2 MiB，结果包含首包等待，不经过 GitHub，也不反映各代理节点的速度。
 
-在小火箭中确认下载并选用配置。无法唤起时，复制主链接，打开「配置 → ＋」粘贴并选用。代理类型沿用小火箭自身设置。
+在 iPhone 或 iPad 上用 Safari 打开通用链接，点「一键导入」，在 Shadowrocket 中确认下载并选用配置。无法唤起时，复制同一个链接，在「配置 → ＋」中粘贴。
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
-小火箭完整配置在精简、推荐、完整模式下分别导出 **2、3、11 个节点**。完整模式在 8 种分享链接以外还包含 HTTPS CONNECT、WireGuard 和 Snell v6。旧版小火箭可能无法识别部分协议，建议更新。参考 [Sub-Store 的小火箭适配实现](https://github.com/sub-store-org/Sub-Store/blob/db2bea4c84e7b14a73b8af9ab91f8500e4ac2d0b/backend/src/core/proxy-utils/producers/shadowrocket.js)，此配置不包含 OpenVPN。选择 OpenVPN 时，服务器仍部署它，Clash 主订阅和原生 `client.ovpn` 均保留它。自选安装只导出已启用的节点，仅安装 OpenVPN 时不生成小火箭配置。
-
-小火箭 YAML 优先匹配局域网、内置国内服务和 Steam 规则，再过滤广告域名。随后，`.cn`、GeoSite 中国域名和中国大陆 IP 直连，其余流量交给 OneVPN 选择组。自动组遵循[自动测速设置](#自动测速设置)。完整模式下默认有 3 个候选，选择 `all` 时有 10 个。广告域名和 [GeoSite 中国域名](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml) 都使用 YAML 格式，配置的更新间隔为 24 小时，GeoIP 使用客户端数据库。不同版本对 DNS 策略、远端规则更新和测速参数的支持可能不同。已通过 Mihomo 互通测试，未在 iOS 真机验证。
+同一身份在不同客户端收到的 YAML 内容完全一致。主账号在精简、推荐、完整模式下默认包含 **2、5、14 个节点**。已启用的 Naive、OpenVPN 和其他节点都原样保留。独立设备只包含支持独立身份的节点。客户端实际支持的协议、分流、广告过滤、DNS 和自动测速能力可能不同。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议。Mihomo v1.19.35 会拒绝含 Naive 的配置，建议使用 OneClash、FlClash 0.9.7 或支持 Naive 的 Mihomo v1.19.36 及以上版本。若提示未知类型，请优先核对订阅和内核版本。
 
@@ -328,7 +326,7 @@ sudo onevpn device url phone
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.0/OneVPN.sh -o OneVPN.sh
-echo '498af96339406551a4ee7984bbb1da483307f623881e87d1f7075fe43afcf6e0  OneVPN.sh' | sha256sum -c -
+echo '775b7ed5c1b38934e49dfdd4d4821a1058595e7117fd5443a0f8d83a78678d8a  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -433,7 +431,7 @@ sudo onevpn subscription --client-ipv6 legacy    # 恢复旧版行为
 
 新的三种策略用系统解析器引导 DoH 域名解析，节点域名仍用独立的直连解析器，境外域名的上游 DNS 仍经 OneVPN，并按 VPS 出口选地址族。局域网、国内直连及广告例外按原规则处理。修改客户端策略不改服务器网卡、SSH、路由或节点身份。没有能连到节点的地址族时，须先解决入口可达性。
 
-主订阅、独立设备、可用的兼容版和 BDP 版均包含这些设置。Shadowrocket 的完整 YAML 也携带设置，实际支持程度取决于应用。只含节点的 `proxies.yaml`、分享链接、旧版专用配置和原生 WireGuard、OpenVPN 文件不能完整表达此策略，原生文件中的隧道与 DNS 继续按 VPS 出口配置。
+主账号和独立设备的 `clash.yaml` 都包含这些设置。Shadowrocket 使用同一份配置，实际生效的功能取决于应用。原生 WireGuard、OpenVPN 文件中的隧道与 DNS 继续按 VPS 出口配置。
 
 应用可以覆盖订阅。在 OneClash 1.3.6 和 1.5.0 的 Windows 与 Android 配置联调中，纯 IPv4 网络关闭 IPv6，纯 IPv6 网络启用 IPv6，双栈网络遵循订阅的开关。启用 IPv6 后，TUN 模式会设置 IPv6 地址池，本地代理模式只保留订阅明确指定的池。通用内核不一定自动识别本地网络，需要确定行为时可显式选 `ipv4` 或 `dual`。详见[实测范围](v2.7.0/interop.md)。
 

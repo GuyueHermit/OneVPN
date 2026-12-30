@@ -18,23 +18,22 @@ class AddressPolicy(Local):
                     self.policy("--client-ipv6", client)
                     main, device = self.both()
                     self.assertEqual(main["server.json"], before["server.json"])
-                    self.assertEqual(main["proxies.yaml"], before["proxies.yaml"])
-                    self.assertEqual(main["shadowrocket.txt"], before["shadowrocket.txt"])
+                    self.assertEqual(yaml.safe_load(main["clash.yaml"])["proxies"],
+                                     yaml.safe_load(before["clash.yaml"])["proxies"])
                     self.assertEqual(json.loads(main["server.json"])["dns"], p.server_dns(family))
                     for docs in (main, device):
-                        for name in ("clash.yaml", "mihomo-bdp.yaml", "compat.yaml", "shadowrocket.yaml"):
-                            cfg = yaml.safe_load(docs[name])
-                            self.assertEqual(cfg["ipv6"], client != "ipv4")
-                            dns = cfg["dns"]
-                            self.assertEqual(dns["ipv6"], cfg["ipv6"])
-                            self.assertEqual(dns["default-nameserver"], ["system"])
-                            self.assertEqual(dns["proxy-server-nameserver"], p.CN_DOH)
-                            self.assertEqual(dns["nameserver"], [p.doh(ip)+"#OneVPN" for ip in p.resolvers(family)])
-                            self.assertEqual(dns["nameserver-policy"]["+.lan"], ["system"])
-                            self.assertEqual(dns.get("fake-ip-range6"), p.FAKE6 if client == "dual" else None)
-                            self.assertEqual(cfg["rules"][-1], "MATCH,OneVPN")
-                            for group in cfg["proxy-groups"][1:]:
-                                self.assertNotIn("DIRECT", group["proxies"])
+                        cfg = yaml.safe_load(docs["clash.yaml"])
+                        self.assertEqual(cfg["ipv6"], client != "ipv4")
+                        dns = cfg["dns"]
+                        self.assertEqual(dns["ipv6"], cfg["ipv6"])
+                        self.assertEqual(dns["default-nameserver"], ["system"])
+                        self.assertEqual(dns["proxy-server-nameserver"], p.CN_DOH)
+                        self.assertEqual(dns["nameserver"], [p.doh(ip)+"#OneVPN" for ip in p.resolvers(family)])
+                        self.assertEqual(dns["nameserver-policy"]["+.lan"], ["system"])
+                        self.assertEqual(dns.get("fake-ip-range6"), p.FAKE6 if client == "dual" else None)
+                        self.assertEqual(cfg["rules"][-1], "MATCH,OneVPN")
+                        for group in cfg["proxy-groups"][1:]:
+                            self.assertNotIn("DIRECT", group["proxies"])
         self.assertEqual(self.cred, saved)
 
     def test_upgrade_preserves_prior_behavior_until_explicit_migration(self):

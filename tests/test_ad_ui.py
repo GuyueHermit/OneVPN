@@ -42,9 +42,8 @@ class SingleSubscription(unittest.TestCase):
                             for scheme in ("clash", "clash-verge", "flclash", "clashmeta", "clashmi", "karing")]
                 expected.append("oneclash://install-config?name=OneVPN&url=" + base + "clash.yaml")
                 expected.append("hako://install-config?rules=original&url=" + base + "clash.yaml")
-                if nodes != ("ovpn",):
-                    # The app button handles the iOS format without exposing a second manual link.
-                    expected.append("shadowrocket://config/add/" + base + "shadowrocket.yaml")
+                expected.append("shadowrocket://config/add/" + base + "clash.yaml")
+                self.assertNotIn("/shadowrocket.yaml", page)
                 self.assertEqual({href for href in dom.links if href.endswith(".yaml")}, set(expected))
 
 

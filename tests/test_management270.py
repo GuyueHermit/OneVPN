@@ -216,21 +216,21 @@ class Management(Local):
             self.assertNotIn(self.cred["token"], notice)
         self.assertIn("无需", app.migration_notice(self.cfg, self.cfg))
         self.assertIn("刷新", app.migration_notice(self.cfg, dict(self.cfg, ads=False)))
-        self.assertIn("compat.yaml", app.migration_notice(self.cfg, dict(self.cfg, naive=True, naive_port=14888)))
+        self.assertIn("刷新订阅", app.migration_notice(self.cfg, dict(self.cfg, naive=True, naive_port=14888)))
 
     def test_b09_compare_legacy_and_device_formats_and_native_actions(self):
         cfg = dict(self.cfg, nodes=["ss", "wg", "hy2"])
         next_cfg = dict(cfg, nodes=["ss", "wg"])
         msg = app.migration_notice(cfg, next_cfg)
-        self.assertIn("独立设备订阅不再提供 compat.yaml", msg)
-        self.assertIn("shadowrocket.txt", msg)
-        self.assertIn("mihomo-bdp.yaml", msg)
+        self.assertIn("本版仅提供 clash.yaml", msg)
+        self.assertIn("其他旧订阅地址的设备需要重新导入", msg)
+        self.assertIn("onevpn device url", msg)
         self.assertNotIn("重新导入 wg.conf", msg)
         self.assertIn("重新导入 wg.conf", app.migration_notice(cfg, dict(cfg, host="new.example.org")))
         self.assertNotIn("重新导入 wg.conf", app.migration_notice(cfg, dict(cfg, ports=dict(cfg["ports"], web=8081))))
         old = dict(cfg, naive=True, naive_port=14888)
-        self.assertIn("旧 Beta 的 mihomo-naive.yaml", app.migration_notice(old, cfg))
-        self.assertIn("shadowrocket.conf", app.migration_notice(cfg, dict(cfg, nodes=["ovpn"])))
+        self.assertIn("请刷新订阅", app.migration_notice(old, cfg))
+        self.assertIn("wg.conf 将停用", app.migration_notice(cfg, dict(cfg, nodes=["ovpn"])))
         self.assertIn("无需", app.migration_notice(cfg, dict(cfg, portal_previous=["other"])))
 
     def test_b09_previews_match_serializer_for_each_transport(self):
@@ -243,7 +243,12 @@ class Management(Local):
         for key in p.NODES:
             with self.subTest(key=key):
                 current = dict(cfg, nodes=[key])
-                _, _, docs = p.documents(current, cred, "certificate", "key")
-                self.assertEqual(set(docs), p.subscription_formats(current))
-                self.assertEqual(set(docs) if key in p.DEVICE_NODES else set(),
-                                 p.subscription_formats(current, device=True))
+                _, web, docs = p.documents(current, cred, "certificate", "key")
+                self.assertEqual(set(docs), {"clash.yaml"})
+                routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
+                base = "/s/" + cred["token"] + "/"
+                matches = [m["path"] for r in routes for m in r.get("match", [])
+                           if any(path.startswith(base) and path.endswith((".yaml", ".txt", ".conf"))
+                                  for path in m.get("path", []))]
+                self.assertEqual(matches, [[base + "clash.yaml"]] * 2)
+                self.assertEqual(routes[-1]["handle"][0]["status_code"], 404)

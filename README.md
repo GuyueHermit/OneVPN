@@ -4,9 +4,9 @@
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
-**Windows 和 Android 推荐 [OneClash](https://github.com/GuyueHermit/OneClash/releases/latest)。** 可以直接在订阅页下载安装包并导入。「稳定优先」优先使用 Naive HTTPS 和 Naive QUIC。 iPhone 与 iPad 推荐 [Clash 1.0.22](https://apps.apple.com/app/id6794257189) 或更新版本。macOS 和 Linux 推荐 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 或更新版本。使用 Mihomo 的客户端请先确认内核达到 [1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。旧内核可能拒绝整份配置，升级服务器前请先更新客户端。
+**iPhone 和 iPad 推荐 [Shadowrocket（小火箭）](https://apps.apple.com/app/id932747118)，Windows 和 Android 推荐 [OneClash](https://github.com/GuyueHermit/OneClash/releases/latest)。** 用浏览器打开订阅页即可选择客户端并导入。
 
-**已经在用 OneClash？** 正常升级后，在「订阅管理」找到 OneVPN，点「更新订阅」。如果服务器提示地址变更或原订阅格式停用，请按[升级说明](#升级现有服务器)获取新链接。
+**从旧版升级？** 每个账号和设备只保留一条以 `clash.yaml` 结尾的通用订阅。已用这条链接的设备可直接刷新，使用其他旧地址的设备请[重新导入](#升级现有服务器)。
 
 **v2.7.0** 可以单独设置客户端 IPv6，查看和清理安装包缓存。连接出问题时，先在服务器运行 `sudo onevpn doctor`。默认只检查本机，不联网、不修复，也不会打印订阅链接。
 
@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 <img src="docs/portal-win.png" width="70%" alt="Windows 订阅页面，首选 OneClash，可选 x64 或 ARM64">
 <img src="docs/portal-android.png" width="25%" alt="安卓手机订阅页，通用 APK 与一键导入 OneClash">
-<img src="docs/portal-ios.png" width="25%" alt="iPhone 订阅页，首选 Clash 1.0.22 或更新版本">
+<img src="docs/portal-ios.png" width="25%" alt="iPhone 订阅页，首选 Shadowrocket（小火箭）">
 
 </details>
 
@@ -66,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 | --- | --- | --- |
 | Windows | **OneClash**、FlClash、Clash Verge Rev、Clash Party、Clash Mi、Karing | Intel 或 AMD 通常选 x64，骁龙等选 ARM64。下载 OneClash 离线安装包，安装并打开后再导入 |
 | Android | **OneClash**、FlClash、Clash Meta、Clash Mi、Karing | 新设备通常选 ARM64。不确定时选通用 APK。OneClash 适用于支持 APK 和系统 VPN 的 Android 9 及以上手机或平板 |
-| iPhone / iPad | Clash、Shadowrocket、Clash Mi、Karing | 推荐 Clash 1.0.22+。用 Safari 打开，点 App Store |
+| iPhone / iPad | **Shadowrocket（小火箭）**、Clash Mi、Karing | 用 Safari 打开链接，点「App Store」安装，再回到网页导入 |
 | macOS | **FlClash**、Clash、Clash Verge Rev、Clash Party、Clash Mi、Karing | 在苹果菜单 → 关于本机，查看是 Apple 芯片还是 Intel |
 | Linux | **FlClash**、Clash Verge Rev、Clash Party、Clash Mi、Karing | Ubuntu、Debian 选 DEB，Fedora 选 RPM。需要 AppImage 可选 FlClash |
 
@@ -78,9 +78,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 [查看安卓客户端列表](docs/portal-android-apps.png) · [查看 Linux 客户端列表](docs/portal-linux-apps.png)
 
-苹果端 Clash 一键导入会选用「原始配置」，保留订阅中的 DNS 和分流规则。Mac App Store 若未提供 1.0.22，请先使用 FlClash。
+小火箭和其他客户端获取同一份 `clash.yaml`，保留已启用的协议和分流规则。不同应用实际可用的节点和功能取决于客户端版本。
 
-Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 Naive 与 OpenVPN。Mihomo 内核版本和客户端版本号是两回事，例如 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.6.0) 自带 1.19.35，需先更新内核或使用 OneClash。
+Karing 主要导入节点，分流由应用管理。Mihomo 内核版本和客户端版本号是两回事，例如 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.6.0) 自带 1.19.35，需先更新内核或使用 OneClash。
 
 装好后，**回到刚才的网页**，点「一键导入」，允许浏览器打开应用，再确认导入。已经装好应用的可以直接点「一键导入」。
 
@@ -88,15 +88,14 @@ Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 
 
 - 使用 **OneClash** 时，在订阅页中添加链接。切换订阅会切换对应的规则和手选节点。
 - 使用 **FlClash、Clash Meta、Clash Verge Rev 或 Clash Mi** 时，打开「订阅」或「配置」，找到「添加」或「从链接导入」，粘贴订阅链接，保存并选中新配置。
-- 使用**苹果端 Clash** 时，在「配置」里添加订阅链接，规则选择「原始配置」。
-- 使用 **Shadowrocket** 时，打开「配置 → ＋」，粘贴订阅链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
+- 使用**Mac 上的 Clash** 时，在「配置」里添加订阅链接，规则选择「原始配置」。
+- 使用 **Shadowrocket（小火箭）** 时，打开「配置 → ＋」，粘贴订阅链接，下载并选用配置。只在首页添加节点不会启用分流和广告过滤。
 
 ## 第四步 打开连接
 
 - 在**电脑上的 Clash 类客户端**里，选「规则」模式，在「OneVPN」组选择「稳定优先」，打开「系统代理」。如果没有「稳定优先」，直接选一个节点。
 - 在**安卓**客户端选中刚导入的配置，点击连接。首次连接时按系统提示允许建立 VPN 连接。OneClash 在连接期间会自动在后台工作。
-- 在 **iPhone 或 iPad 的 Clash** 中选中刚导入的配置，连接并允许系统添加 VPN 配置。
-- 打开**小火箭**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。
+- 在 **iPhone 或 iPad** 上打开 **Shadowrocket**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。首次使用时按系统提示允许添加 VPN 配置。
 
 默认的「稳定优先」按 **Naive HTTPS → Naive QUIC → REALITY → Trojan TLS → Hysteria 2** 尝试可用节点。如果订阅没有启用某个协议，或该协议未参加健康检查，就会自动跳过。「自动优选」仍按延迟选线。想固定节点，直接在 OneVPN 组手选即可，OneClash 的测速按钮不会替你改选。切换会影响新连接，正在进行的下载可能需要重试。
 
@@ -152,9 +151,11 @@ Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 
 
 在同一台服务器重新运行第一步的命令。看到「保留当前协议」时按回车，原有节点和凭据都会保留。程序和运行配置一致时，安装器会尽量保留现有连接。涉及证书、端口或节点变化时，连接可能短暂中断。
 
+**v2.7.0 只提供 `clash.yaml`。** 旧版小火箭、兼容版、节点列表、广告版和实验版链接已停用。请按下表获取各自的通用链接。切勿把主账号链接分发给独立设备用户。
+
 | 升级或调整后 | 各设备怎么做 |
 | --- | --- |
-| 安装器提示设置未变 | 继续用原链接。升级版本后可手动刷新一次 |
+| 已使用 `clash.yaml`，安装器提示地址未变 | 继续用原链接。升级版本后可手动刷新一次 |
 | 只改规则、客户端策略或节点端口 | 刷新仍可用的订阅。单独导入的节点或原生文件按提示更新 |
 | 域名、公网 IP 或网页端口变化，或原格式已停用 | 用 `sudo onevpn url` 获取主链接，独立设备用 `sudo onevpn device url 设备名` 获取各自的链接，重新导入 |
 
@@ -166,10 +167,10 @@ Karing 主要导入节点，分流由应用管理。小火箭专用配置不含 
 curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash -s -- --naive
 ```
 
-从 Beta 升级时，已启用的 Naive 继续使用原有身份和可用端口。新版只显示一条订阅链接。旧 Beta 的 Naive 地址仍指向相同内容。详见[启用、停用和回退](docs/advanced.md#naiveproxy)。
+从 Beta 升级时，已启用的 Naive 继续使用原有身份和可用端口。旧 Beta 的专用地址已停用。详见[启用、停用和回退](docs/advanced.md#naiveproxy)。
 
 若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
 
-小火箭用户请更新「配置」里的 OneVPN，或用 Safari 打开原链接重新导入。如果提示订阅地址已变更，请改用新链接。
+小火箭用户可在「配置」里刷新已有的通用订阅。如果用的是旧专用地址，请用 Safari 打开新链接，选择 Shadowrocket 并重新导入。
 
 [进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [GitHub Releases](https://github.com/GuyueHermit/OneVPN/releases)

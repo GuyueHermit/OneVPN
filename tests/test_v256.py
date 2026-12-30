@@ -38,13 +38,12 @@ class Hy2Client(Local):
         self.policy("--hy2-client", "fixed")
         fixed = self.both()
         for before, after in zip(original, fixed):
-            for key in ("clash.yaml", "proxies.yaml", "mihomo-bdp.yaml"):
-                expected = yaml.safe_load(before[key])
-                hy = next(x for x in expected["proxies"] if x["type"] == "hysteria2")
-                self.assertEqual(hy.pop("ports"), f"{hy['port']},24120-24127")
-                self.assertEqual(hy.pop("hop-interval"), 30)
-                self.assertEqual(yaml.safe_load(after[key]), expected)
-            for key in before.keys() - {"clash.yaml", "proxies.yaml", "mihomo-bdp.yaml", "web.json"}:
+            expected = yaml.safe_load(before["clash.yaml"])
+            hy = next(x for x in expected["proxies"] if x["type"] == "hysteria2")
+            self.assertEqual(hy.pop("ports"), f"{hy['port']},24120-24127")
+            self.assertEqual(hy.pop("hop-interval"), 30)
+            self.assertEqual(yaml.safe_load(after["clash.yaml"]), expected)
+            for key in before.keys() - {"clash.yaml", "web.json"}:
                 self.assertEqual(after[key], before[key], key)
         self.assertNotEqual(original[0]["web.json"], fixed[0]["web.json"])
         self.assertEqual(app.previous_ports(self.cfg), app.previous_ports(state[0]))

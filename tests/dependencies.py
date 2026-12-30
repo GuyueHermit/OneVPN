@@ -1,7 +1,6 @@
 """Prepare pinned Linux amd64 or arm64 integration binaries and routing snapshot. No sudo or system install."""
 import argparse
 import gzip
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -13,10 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
 
 META = "c3dbd7350b5bb4ec507cd13aa0e1d6f0811014e4"
-GEO = "041e1cb664ed8df4f91f9c329d07face2565a1ec"
 RAW = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat"
-RULES = {"category-ads.yaml": "geosite/category-ads.yaml", "category-ads.mrs": "geosite/category-ads.mrs",
-         "geo-geosite-cn.yaml": "geosite/cn.yaml", "geosite.mrs": "geosite/cn.mrs",
+RULES = {"category-ads.mrs": "geosite/category-ads.mrs", "geosite.mrs": "geosite/cn.mrs",
          "geoip.mrs": "geoip/cn.mrs", "gfw.mrs": "geosite/gfw.mrs"}
 MIHOMO = {
     "amd64": ("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-v1-v1.19.36.gz",
@@ -64,7 +61,7 @@ def main():
     pins = Path(__file__).with_name("rules.sha256").read_text().splitlines()
     for row in ([] if args.browser_only else pins):
         digest, name = row.split()
-        url = f"{RAW}/{GEO}/country.mmdb" if name == "country.mmdb" else f"{RAW}/{META}/geo/{RULES[name]}"
+        url = f"{RAW}/{META}/geo/{RULES[name]}"
         fetch(rules, url, digest, args.offline, name)
     if args.rules_only:
         return

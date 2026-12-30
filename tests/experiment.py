@@ -42,7 +42,7 @@ TOTAL = len(RTT) * len(LOSS) * len(JITTER) * len(FAULTS) * len(INTERVALS) * N * 
 def settings():
     keys = [*p.RECOMMENDED, *p.NAIVE_NAMES]
     names = [p.NAIVE_NAMES[k] if k in p.NAIVE_NAMES else p.NODES[k][2] for k in keys]
-    doc = p.base_profile([{"name": n} for n in names], inline=True)
+    doc = p.profile([{"name": n} for n in names])
     return {g["type"]: g for g in doc["proxy-groups"][1:]}
 
 

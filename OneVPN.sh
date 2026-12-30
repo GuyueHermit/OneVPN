@@ -88,7 +88,7 @@ APPS = {
     "verge": ("Clash Verge Rev", "clash-verge", "", "需 Mihomo 1.19.36+"),
     "party": ("Clash Party", "clash", "", "需 Mihomo 1.19.36+"),
     "mi": ("Clash Mi", "clashmi", "6744321968", "需 Mihomo 1.19.36+"),
-    "sr": ("Shadowrocket", "shadowrocket", "932747118", "小火箭 · 使用专用配置"),
+    "sr": ("Shadowrocket", "shadowrocket", "932747118", "小火箭 · 使用通用订阅"),
     "karing": ("Karing", "karing", "6472431552", "导入节点，使用应用内分流"),
 }
 # Clients are always selectable. Architecture and packaging belong to
@@ -110,7 +110,7 @@ SYSTEMS = {
         "mi": ("android-mi-arm64", "android-mi-armv7", "", "android-mi-arm"),
         "karing": ("android-karing-arm64", "android-karing-armv7", "", "android-karing-arm"),
     }),
-    "ios": ("iOS", (), {"clash": (), "sr": (), "mi": (), "karing": ()}),
+    "ios": ("iOS", (), {"sr": (), "mi": (), "karing": ()}),
     "mac": ("macOS", (("arm64", "Apple 芯片"), ("amd64", "Intel")), {
         "fl": ("macos-fl-arm64", "macos-fl-amd64"),
         "clash": (),  # Native Mac App Store app. Supports both processor families.
@@ -153,7 +153,7 @@ def selector(key, items, label):
 
 
 def recommended(platform):
-    return {"win": "oc", "android": "oc", "ios": "clash"}.get(platform, "fl")
+    return {"win": "oc", "android": "oc", "ios": "sr"}.get(platform, "fl")
 
 
 def client(key, platform, packages, naive):
@@ -166,10 +166,8 @@ def client(key, platform, packages, naive):
                 "party": "Mihomo 内核", "mi": "Mihomo 内核"}.get(key, note)
     if key == "oc" and platform == "win":
         note = "离线安装包 · 含运行库"
-    if key == "sr" and naive:
-        note = "专用配置不含 Naive"
     if key == "sr":
-        deep = "shadowrocket://config/add/[[sr]]"
+        deep = "shadowrocket://config/add/[[raw]]"
     else:
         options = {"clash": "rules=original&amp;", "oc": "name=OneVPN&amp;"}.get(key, "")
         deep = scheme + "://install-config?" + options + "url=[[clash]]"
@@ -208,7 +206,7 @@ def client(key, platform, packages, naive):
     if key == "clash":
         intro = "安装后回到此页导入，保留订阅的原始配置。"
     if key == "sr":
-        intro = "打开客户端后导入，记得选用刚添加的配置。"
+        intro = "选中新配置，将「全局路由」设为「配置」。"
     return (f'<article data-app="{key}">'
             '<div class="step install"><h2><b>01</b>安装客户端</h2>'
             f'<div class="app-row">{mark}<div class="intro"><h3>{name}{tag}</h3>'
@@ -220,21 +218,20 @@ def client(key, platform, packages, naive):
             f'{icon("link")}一键导入 OneVPN</a><div class="copy-slot"></div></div></article>')
 
 
-def panel(key, naive, shadow):
+def panel(key, naive):
     name, arch, apps = SYSTEMS[key]
     title = {"ios": "iPhone 与 iPad", "android": "安卓"}.get(key, name)
     choices = selector("arch", arch, title + " 处理器") if arch else ""
     if key == "linux":
         choices = selector("format", LINUX_TYPES, "安装包格式") + choices
-    supported = {k: v for k, v in apps.items() if k != "sr" or shadow}
-    rows = "".join(client(app, key, values, naive) for app, values in supported.items())
+    rows = "".join(client(app, key, values, naive) for app, values in apps.items())
     switch = ""
-    if len(supported) > 1:
-        items = "".join(f'<option value="{app}">{APPS[app][0]}</option>' for app in supported)
+    if len(apps) > 1:
+        items = "".join(f'<option value="{app}">{APPS[app][0]}</option>' for app in apps)
         switch = (f'<label class="switch" hidden>切换客户端{icon("chevron")}'
                   f'<select class="apps" aria-label="切换 {title} 客户端">{items}</select></label>')
     fallback = []
-    for app, values in supported.items():
+    for app, values in apps.items():
         for i, package in enumerate(values):
             if not package:
                 continue
@@ -256,15 +253,15 @@ def panel(key, naive, shadow):
 
 
 @lru_cache(maxsize=32)
-def template(naive, shadow, stats, policy, filter_label):
+def template(naive, stats, policy, filter_label):
     """Only public layout is shared. Subscription URLs are filled per exact private route."""
     nav = "".join(f'<a id="tab-{k}" href="#{k}">{icon(k)}{v[0]}</a>' for k, v in SYSTEMS.items())
-    panels = "".join(panel(k, naive, shadow) for k in SYSTEMS)
+    panels = "".join(panel(k, naive) for k in SYSTEMS)
     repos = "".join(f'<a data-source="{k}" href="https://github.com/{repo}/releases" '
                     f'target="_blank" rel="noopener noreferrer">{APPS[k][0]}{icon("external")}</a>'
                     for k, repo in SOURCES.items())
-    caution = ('<p>此订阅包含 NaiveProxy。Windows 和 Android 推荐 OneClash，苹果端建议 Clash 1.0.22+。'
-               '其他客户端请使用 Mihomo 1.19.36+，或选择 FlClash 0.9.7+。</p>' if naive else "")
+    caution = ('<p>主订阅含 NaiveProxy。Windows 和 Android 推荐 OneClash。'
+               '使用这些节点需支持 Naive 的内核，如 Mihomo 1.19.36+ 或 FlClash 0.9.7+。</p>' if naive else "")
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -300,7 +297,7 @@ def template(naive, shadow, stats, policy, filter_label):
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
-<p>请先运行客户端，再点「一键导入 OneVPN」并允许浏览器打开应用。如仍无响应，可复制订阅链接手动添加。苹果端 Clash 请选择「原始配置」。</p>
+<p>请先运行客户端，再点「一键导入 OneVPN」并允许浏览器打开应用。如仍无响应，可复制订阅链接手动添加。</p>
 <div class="summary">{icon("nodes")}<span>{stats}</span><i></i><span>{policy}</span><i></i><span>{filter_label}</span></div>
 <div class="tools"><button id="speed" hidden>{icon("speed")}连接测速<span>2 MiB</span></button>
 <output aria-live="polite"></output><span id="protocol"></span></div></div></details></div>
@@ -312,12 +309,12 @@ def route(settings, token, base, check, common=None):
     naive = bool(settings.get("naive_port"))
     nodes = settings["nodes"]
     stats = f"{len(nodes) + int(naive)} 个协议 · {len(nodes) + 2 * int(naive)} 个节点"
-    page = template(naive, any(n != "ovpn" for n in nodes), stats, "中国大陆直连 · " + check,
+    page = template(naive, stats, "中国大陆直连 · " + check,
                     "广告过滤" if settings.get("ads", True) else "过滤已关")
     # Only the public parts enter the shared Caddy variables. Resolve each
     # private URL after splitting, and inline it only on its own exact route.
-    values = {"[[clash]]": quote(base + "clash.yaml", safe=""),
-              "[[sr]]": html.escape(base + "shadowrocket.yaml", quote=True)}
+    url = base + "clash.yaml"
+    values = {"[[clash]]": quote(url, safe=""), "[[raw]]": html.escape(url, quote=True)}
 
     def insert(piece):
         if piece in values:
@@ -327,12 +324,13 @@ def route(settings, token, base, check, common=None):
         name = common.setdefault(piece, f"ovpage{len(common)}")
         return "{http.vars." + name + "}"
 
-    body = "".join(map(insert, re.split(r"(\[\[(?:clash|sr)\]\])", page)))
+    body = "".join(map(insert, re.split(r"(\[\[(?:clash|raw)\]\])", page)))
     browser = r"(?i)^mozilla/.*(windows nt|android|iphone|ipad|ipod|macintosh|mac os x|linux|x11|cros)"
     return {
-        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml", f"/s/{token}/clash-ads.yaml"],
+        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                    "header_regexp": {"User-Agent": {"pattern": browser},
-                                     "Accept": {"pattern": "(?i)text/html"}}}],
+                                     "Accept": {"pattern": "(?i)text/html"}},
+                   "not": [{"header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}}]}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
@@ -1112,6 +1110,7 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
  .enhanced article[data-app=oc] .copy-slot{margin:10px 0 0;min-height:36px}
  .enhanced article[data-app=oc] #copy{margin:auto;min-height:36px}
 }
+.ios em{display:inline-block}
 @media(min-width:920px){em{display:inline-block}}
 @media(max-width:880px){
  body{padding:24px 16px}.sheet{padding:0 16px;margin-top:16px}.step{padding:17px 16px}article{gap:13px}
@@ -1320,7 +1319,6 @@ ONEVPN_PORTAL_END
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
-import hashlib
 import portal
 import ipaddress
 import json
@@ -1329,9 +1327,7 @@ import secrets
 import subprocess
 import tempfile
 import uuid
-from collections import Counter
 from pathlib import Path
-from urllib.parse import quote, urlencode
 
 # Key -> default public port, transports, display name.
 NODES = {
@@ -1365,8 +1361,6 @@ CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
 # Keep the original PSKs and OpenVPN identity private. Device subscriptions
 # require independent authentication without breaking legacy clients or adding ports.
 DEVICE_NODES = set(NODES) - {"snell", "ss", "ovpn"}
-COMPAT = {"reality", "hy2", "tuic", "trojan", "ss", "vmess", "vless", "https"}
-SHADOW_LINKS = {"vmess", "reality", "vless", "ss", "hy2", "trojan", "anytls", "tuic"}
 SS_METHOD = "2022-blake3-aes-256-gcm"
 FLOW = "xtls-rprx-vision"
 WG_V4, WG_V6 = "10.72.0.2", "fd33:72::2"
@@ -1435,9 +1429,6 @@ WEB_FALLBACK = (
 )
 DOMESTIC = "onevpn-domestic"
 AD_RULESET = "onevpn-ads"
-# The legacy .conf importer needs a Surge DOMAIN-SET, not a Mihomo YAML or MRS file.
-LEGACY_ADS = ("https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/"
-              "Filters/AWAvenue-Ads-Rule-Surge-Only.Ads.list")
 # Keep this list small and independent of remote updates. Avoid shared CDN suffixes.
 DOMESTIC_DOMAINS = (
     "qq.com", "weixin.com", "servicewechat.com", "tenpay.com", "xiaolianhb.com",
@@ -1762,22 +1753,15 @@ def cn_ruleset(name, source, behavior):
             "interval": 86400, "proxy": "OneVPN"}
 
 
-def split_dns(inline=True, family="dual", client="legacy"):
+def split_dns(family="dual", client="legacy"):
     if client not in CLIENT_IPV6:
         raise ValueError("未知的客户端 IPv6 策略。")
     local = ["+." + domain for domain in LAN_SUFFIXES]
     overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
-    if inline:
-        policy["rule-set:" + DOMESTIC] = CN_DOH
-    else:
-        policy.update({"+." + domain: CN_DOH for domain in DOMESTIC_DOMAINS})
-    for name, domains in STEAM_DOMAINS.items():
-        servers = CN_DOH if name == STEAM_DL else overseas
-        if inline:
-            policy["rule-set:" + name] = servers
-        else:
-            policy.update(dict.fromkeys(domains, servers))
+    policy["rule-set:" + DOMESTIC] = CN_DOH
+    for name in STEAM_DOMAINS:
+        policy["rule-set:" + name] = CN_DOH if name == STEAM_DL else overseas
     policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
     enabled = family != "ipv4" if client == "legacy" else client != "ipv4"
@@ -1793,32 +1777,21 @@ def split_dns(inline=True, family="dual", client="legacy"):
     return dns
 
 
-def priority_rules(inline=False, *, legacy=False, policy=None):
+def priority_rules(policy=None):
     rules = [f"DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in LAN_SUFFIXES]
     for cidr in LAN_CIDRS:
         family = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
         rules.append(f"{family},{cidr},DIRECT,no-resolve")
-    if inline:
-        rules.append(f"RULE-SET,{DOMESTIC},DIRECT")
-    else:
-        rules.extend(f"DOMAIN-SUFFIX,{domain},DIRECT" for domain in DOMESTIC_DOMAINS)
-    for name, domains in STEAM_DOMAINS.items():
+    rules.append(f"RULE-SET,{DOMESTIC},DIRECT")
+    for name in STEAM_DOMAINS:
         target = "DIRECT" if name == STEAM_DL else "OneVPN"
-        if inline:
-            rules.append(f"RULE-SET,{name},{target}")
-        else:
-            # Shadowrocket also needs the rules when inline providers aren't supported.
-            for domain in domains:
-                kind = "DOMAIN-SUFFIX" if domain.startswith("+.") else "DOMAIN"
-                rules.append(f"{kind},{domain.removeprefix('+.')},{target}")
-    if inline:
-        # A desktop Steam connection manager may connect by IP. Match only
-        # the client itself, after LAN and known downloads, never game ports.
-        rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
+        rules.append(f"RULE-SET,{name},{target}")
+    # Catch desktop connection managers after LAN and known downloads, never game ports.
+    rules.extend(f"PROCESS-NAME,{proc},OneVPN" for proc in STEAM_PROCESSES)
     # Keep explicit LAN, service and download exceptions ahead of the ad filter.
     if (policy or {}).get("ads", True):
         rules.extend(f"DOMAIN-SUFFIX,{domain},OneVPN" for domain in (policy or {}).get("allow_domains", ()))
-        rules.append(f"DOMAIN-SET,{LEGACY_ADS},REJECT" if legacy else f"RULE-SET,{AD_RULESET},REJECT")
+        rules.append(f"RULE-SET,{AD_RULESET},REJECT")
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
@@ -1826,7 +1799,7 @@ def split_rules(policy=None):
     # An IP rule can block a fresh Fake-IP connection on a second DNS lookup.
     # Pass known proxy domains to the selected node first. Keep IP lookup for
     # uncategorized domains so mainland addresses still have a direct path.
-    return [*priority_rules(inline=True, policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
+    return [*priority_rules(policy), f"RULE-SET,{CN_SITE},DIRECT",
             f"RULE-SET,{WEB},OneVPN",
             *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
@@ -1862,16 +1835,16 @@ def check_url(policy):
     return CHECK_URLS[(policy or {}).get("probe", "google")]
 
 
-def base_profile(nodes, *, inline, family="dual", health_check="default", prefix="", policy=None):
+def profile(nodes, family="dual", health_check="default", *, policy=None):
     names = [p["name"] for p in nodes]
-    by_name = {prefix + info[2]: key for key, info in NODES.items()}
-    by_name.update({prefix + name: k for k, name in NAIVE_NAMES.items()})
+    by_name = {info[2]: key for key, info in NODES.items()}
+    by_name.update({name: k for k, name in NAIVE_NAMES.items()})
     available = {by_name.get(name, name): name for name in names}
     checked = checked_nodes(available, health_check)
     groups = [{"name": "OneVPN", "type": "select", "proxies": [*names, "DIRECT"]}]
     if checked:
         ordered = stable_keys(checked)
-        stable, fast = prefix + "稳定优先", prefix + "自动优选"
+        stable, fast = "稳定优先", "自动优选"
         groups[0]["proxies"][:0] = [stable, fast]
         common = {"url": check_url(policy), "expected-status": 204,
                   "timeout": 4000, "lazy": True, "max-failed-times": 2}
@@ -1880,13 +1853,9 @@ def base_profile(nodes, *, inline, family="dual", health_check="default", prefix
              "proxies": [available[k] for k in ordered]},
             {**common, "name": fast, "type": "url-test", "interval": 60, "tolerance": 15,
              "proxies": [available[k] for k in checked]}])
-    dns = split_dns(inline=inline, family=family, client=(policy or {}).get("client_ipv6", "legacy"))
-    return {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-            "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": dns["ipv6"]}
-
-
-def profile(nodes, family="dual", health_check="default", *, policy=None):
-    cfg = base_profile(nodes, inline=True, family=family, health_check=health_check, policy=policy)
+    dns = split_dns(family=family, client=(policy or {}).get("client_ipv6", "legacy"))
+    cfg = {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
+           "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": dns["ipv6"]}
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
@@ -1897,158 +1866,20 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
                       "url": f"{GEO_BASE}/geosite/gfw.mrs", "path": f"./ruleset/{WEB}.mrs",
                       "interval": 86400, "proxy": "OneVPN"}
     if (policy or {}).get("ads", True):
-        providers[AD_RULESET] = ads_provider("mrs")
+        providers[AD_RULESET] = {"type": "http", "behavior": "domain", "format": "mrs",
+                                 "url": f"{GEO_BASE}/geosite/category-ads.mrs",
+                                 "path": f"./ruleset/{AD_RULESET}.mrs", "interval": 86400, "proxy": "OneVPN"}
     cfg.update({"rule-providers": providers, "rules": split_rules(policy)})
     return cfg
 
 
-def ads_provider(fmt):
-    return {"type": "http", "behavior": "domain", "format": fmt,
-            "url": f"{GEO_BASE}/geosite/category-ads.{fmt}",
-            "path": f"./ruleset/{AD_RULESET}.{fmt}", "interval": 86400, "proxy": "OneVPN"}
-
-
-def shadowrocket_link(name, node, prefix):
-    """Serialize only transports with a corresponding standalone share URI."""
-    host, port = node["server"], node["port"]
-    title = prefix + " " + node["name"]
-    scheme = node["type"]
-    query = {}
-    if name == "vmess":
-        data = {"v": "2", "ps": title, "add": host, "port": str(port), "id": node["uuid"],
-                "aid": "0", "scy": "auto", "net": "ws", "type": "none", "host": host,
-                "path": node["ws-opts"]["path"], "tls": "tls", "sni": host}
-        return "vmess://" + base64.b64encode(json.dumps(data).encode()).decode()
-    if name in ("reality", "vless"):
-        user = node["uuid"]
-        query.update(type=node["network"], sni=node["servername"])
-        if name == "reality":
-            opts = node["reality-opts"]
-            query.update(security="reality", flow=node["flow"], fp=node["client-fingerprint"],
-                         pbk=opts["public-key"], sid=opts["short-id"])
-        else:
-            query.update(security="tls", host=host, path=node["ws-opts"]["path"])
-        query["encryption"] = "none"
-    elif name == "ss":
-        user = node["cipher"] + ":" + quote(node["password"], safe="")
-    elif name in ("hy2", "trojan", "anytls", "tuic"):
-        user = quote(node["password"], safe="")
-        query["sni"] = node["sni"]
-        if name in ("hy2", "tuic"):
-            query["alpn"] = "h3"
-        if name == "tuic":
-            user = node["uuid"] + ":" + user
-            query.update(congestion_control="bbr", udp_relay_mode="native")
-    else:
-        return None
-    suffix = "?" + urlencode(query) if query else ""
-    return f"{scheme}://{user}@{host}:{port}{suffix}#" + quote(title, safe="")
-
-
-def shadowrocket_profile(proxies, prefix, family="dual", health_check="default", *, policy=None):
-    """A single Clash YAML document for Shadowrocket's configuration importer."""
-    nodes = []
-    for name, original in proxies.items():
-        if name == "ovpn":
-            continue
-        node = dict(original)
-        node["name"] = prefix + " " + node["name"]
-        if name == "tuic":
-            node["version"] = 5
-        elif name == "wg":
-            node["preshared-key"] = node["pre-shared-key"]
-            node["ip"] += "/32"
-            node["ipv6"] += "/128"
-        nodes.append(node)
-    if not nodes:
-        return None
-    cfg = base_profile(nodes, inline=False, family=family, health_check=health_check, prefix=prefix + " ",
-                       policy=policy)
-    # Use a YAML domain list and the app's own GeoIP database, without MRS.
-    cfg["rule-providers"] = {CN_SITE: {
-        "type": "http", "behavior": "domain", "format": "yaml", "interval": 86400,
-        "url": f"{GEO_BASE}/geosite/cn.yaml", "path": "./ruleset/onevpn-geosite-cn.yaml",
-        "proxy": "OneVPN"}}
-    if (policy or {}).get("ads", True):
-        cfg["rule-providers"][AD_RULESET] = ads_provider("yaml")
-    cfg["rules"] = [*priority_rules(policy=policy), f"RULE-SET,{CN_SITE},DIRECT",
-                    "GEOIP,CN,DIRECT", "MATCH,OneVPN"]
-    return cfg
-
-
-def shadowrocket_docs(proxies, family="dual", health_check="default", *, policy=None):
-    # Restrict the optional group to this installation, even with other subscriptions present.
-    first = next(iter(proxies.values()))
-    prefix = "OneVPN-" + hashlib.sha256(first["server"].encode()).hexdigest()[:10]
-    cfg = shadowrocket_profile(proxies, prefix, family, health_check, policy=policy)
-    if cfg is None:
-        return {}
-    docs = {"shadowrocket.yaml": yaml_text(cfg)}
-    # Preserve the two explicit legacy endpoints for existing subscriptions.
-    links = {k: shadowrocket_link(k, node, prefix) for k, node in proxies.items() if k in SHADOW_LINKS}
-    if links:
-        docs["shadowrocket.txt"] = base64.b64encode("\n".join(links.values()).encode()).decode()
-    checked = checked_nodes(links, health_check)
-    group = f"OneVPN = select,policy-regex-filter=^{prefix} .+$"
-    if checked:
-        labels = "|".join(re.escape(NODES[k][2]).replace(r"\ ", " ") for k in checked)
-        group = (f"OneVPN = url-test,policy-regex-filter=^{prefix} (?:{labels})$,"
-                 f"interval=60,timeout=4,tolerance=15,url={check_url(policy)}")
-    config = [
-        "[General]",
-        "dns-server = " + ",".join(doh(ip) + "#proxy" for ip in resolvers(family)),
-        "direct-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
-        "proxy-dns-server = https://223.5.5.5/dns-query,https://doh.pub/dns-query",
-        "", "[Proxy Group]",
-        group,
-        "", "[Rule]", *priority_rules(legacy=True, policy=policy),
-        "DOMAIN-SET,https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt,DIRECT",
-        "GEOIP,CN,DIRECT", "FINAL,OneVPN", ""]
-    return {**docs, "shadowrocket.conf": "\n".join(config)}
-
-
-def subscription_formats(settings, *, device=False):
-    """Paths a client may already have bookmarked. No identities needed for previews."""
-    nodes = set(settings["nodes"])
-    if device:
-        nodes &= DEVICE_NODES
-    if not nodes:
-        return set()
-    names = {"clash.yaml", "proxies.yaml"}
-    if "hy2" in nodes:
-        names.add("mihomo-bdp.yaml")
-    if settings.get("naive_port"):
-        names.add("mihomo-naive.yaml")
-    elif nodes & COMPAT:
-        names.add("compat.yaml")
-    if nodes - {"ovpn"}:
-        names.update(("shadowrocket.yaml", "shadowrocket.conf"))
-    if nodes & SHADOW_LINKS:
-        names.add("shadowrocket.txt")
-    return names
-
-
 def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
-    # A single primary document includes every selected transport. Keep
-    # optional network tuning and device-specific formats out of this list.
+    """One complete subscription per identity. All clients receive the same YAML."""
     nodes = list(proxies.values())
     if hop and (policy or {}).get("hy2_client") != "fixed":
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    docs = {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy)),
-            "proxies.yaml": yaml_text({"proxies": nodes})}
-    if "hy2" in proxies:
-        optional = [{**n, "max-stream-receive-window": 32 << 20, "max-connection-receive-window": 80 << 20}
-                    if n["type"] == "hysteria2" else n for n in nodes]
-        docs["mihomo-bdp.yaml"] = yaml_text(profile(optional, family, health_check, policy=policy))
-    # No parallel Naive-free Clash feed. Preserve the old subset only on
-    # deployments which do not use Naive, including existing custom installs.
-    small = [v for k, v in proxies.items() if k in COMPAT]
-    if small and not NAIVE_NAMES.keys() & proxies.keys():
-        docs["compat.yaml"] = yaml_text(profile(small, family, health_check, policy=policy))
-    docs.update(shadowrocket_docs({k: v for k, v in proxies.items() if k not in NAIVE_NAMES},
-                                  family, health_check, policy=policy))
-    return docs
+    return {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy))}
 
 
 def native_files(settings, cred):
@@ -2096,69 +1927,31 @@ def import_route(settings, token, common=None):
     return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common)
 
 
-def subscription_bodies(docs, common=None):
-    """Share literal policy sections across devices and private sections only within a token.
-
-    Only literal, byte-identical sections are shared. Caddy substitutes them in the
-    response from request-local variables, never from a header or query parameter.
-    """
-    parts = {}
-    # Proxy lists can be shared by the main and provider files of this token only.
-    split = r"(?m)(?=^[a-z][a-z-]*:)"
-    for name, body in docs.items():
-        if "{" in body or "}" in body:
-            raise ValueError("订阅包含 Caddy 占位符。")
-        parts[name] = re.split(split, body) if name.endswith(".yaml") else [body]
-    # These sections contain policy, names and destinations only. Never hoist
-    # proxies, URI lists, device paths or download pages into the common handler.
-    def policy_only(part):
-        return common is not None and (part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:"))
-                                       or (part.startswith("[General]\n") and part == docs.get("shadowrocket.conf")))
-    counts = Counter(part for sections in parts.values() for part in sections if len(part) > 128
-                     and not policy_only(part))
-    shared = {part: f"ov{i}" for i, (part, count) in enumerate(counts.items()) if count > 1}
+def subscription_body(text, common=None):
+    """Only share literal policy sections. The proxy list stays on its own exact route."""
+    if "{" in text or "}" in text:
+        raise ValueError("订阅包含 Caddy 占位符。")
+    if common is None:
+        return text
 
     def literal(part):
-        if policy_only(part):
-            key = common.setdefault(part, f"ovpolicy{len(common)}")
-            return "{http.vars." + key + "}"
-        return "{http.vars." + shared[part] + "}" if part in shared else part
+        if part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:")):
+            name = common.setdefault(part, f"ovpolicy{len(common)}")
+            return "{http.vars." + name + "}"
+        return part
 
-    return ({key: part for part, key in shared.items()},
-            {name: "".join(map(literal, sections)) for name, sections in parts.items()})
+    return "".join(map(literal, re.split(r"(?m)(?=^[a-z][a-z-]*:)", text)))
 
 
 def web_config(settings, token, cert, key, docs, common=None):
-    variables, bodies = subscription_bodies(docs, common)
     page = import_route(settings, token, common)
-    routes = [page]
-    # Earlier import paths are aliases only. All Clash clients receive the same full list.
-    main_paths = page["match"][0]["path"]
-    for filename, body in bodies.items():
-        paths = [f"/s/{token}/{filename}"]
-        if filename == "clash.yaml":
-            paths = main_paths.copy()
-            if settings.get("naive_port"):
-                paths.append(f"/s/{token}/mihomo-naive.yaml")  # Existing Beta imports.
-        elif filename == "shadowrocket.yaml":
-            paths.append(f"/s/{token}/shadowrocket-ads.yaml")
-        match = [{"method": ["GET", "HEAD"], "path": paths}]
-        mime = "text/yaml" if filename.endswith(".yaml") else "text/plain"
-        if filename == "shadowrocket.yaml":
-            match.append({"method": ["GET", "HEAD"], "path": main_paths,
-                          "header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}})
-        route = {
-            "match": match,
-            "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
-                "Content-Type": [mime + "; charset=utf-8"], "Content-Disposition": ["attachment; filename=" + filename]}}],
-            "terminal": True}
-        if filename == "shadowrocket.yaml":
-            routes.insert(0, route)
-        else:
-            routes.append(route)
-    if variables:
-        routes.insert(0, {"match": [{"path": [f"/s/{token}/*.yaml"]}],
-                          "handle": [{"handler": "vars", **variables}]})
+    body = subscription_body(docs["clash.yaml"], common)
+    subscription = {
+        "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"]}],
+        "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
+            "Content-Type": ["text/yaml; charset=utf-8"], "Content-Disposition": ["attachment; filename=clash.yaml"]}}],
+        "terminal": True}
+    routes = [page, subscription]
     routes.append({"handle": [{"handler": "static_response", "status_code": 404}]})
     web = {"listen": [f":{settings['ports']['web']}"], "protocols": ["h1", "h2"],
            "tls_connection_policies": [{"default_sni": settings["host"], "fallback_sni": settings["host"]}],
@@ -2872,14 +2665,11 @@ def preflight(settings, previous, fixed=(), credentials=None):
 def verify_web(settings, token, documents, *, leaf=None):
     context = ssl.create_default_context()
     host = settings["host"]
-    checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
-    if "shadowrocket.yaml" in documents:
-        checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
-    checks.append(("clash.yaml", None, "OneVPN"))
+    main = documents["clash.yaml"]
+    checks = [("clash.yaml", main, "OneVPN"), ("clash.yaml", main, "Shadowrocket"),
+              ("clash.yaml", None, "OneVPN")]
     if settings.get("naive_port"):
-        checks.extend([("mihomo-naive.yaml", documents["clash.yaml"], "Mihomo"),
-                       ("clash.yaml", documents["clash.yaml"], "FlClash/0.9.7"),
-                       ("mihomo-naive.yaml", None, "OneVPN")])
+        checks.append(("clash.yaml", main, "FlClash/0.9.7"))
     for filename, expected, agent in checks:
         path = f"/s/{token if expected is not None else 'invalid'}/{filename}"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
@@ -2921,11 +2711,8 @@ def verify_assets(settings):
 
 
 def verify_naive(settings, docs):
-    # Detect a stale Beta layout and incorrect transport flags before trusting
-    # an HTTPS response that happens to match an equally stale on-disk file.
+    # Check the transport flags before trusting an equally stale HTTPS response.
     enabled = bool(settings.get("naive_port"))
-    if "mihomo-naive.yaml" in docs or (enabled and "compat.yaml" in docs):
-        raise RuntimeError("NaiveProxy 仍有旧版独立订阅文件。")
     if not enabled and "type: naive" not in docs["clash.yaml"]:
         return
     import yaml
@@ -2945,12 +2732,15 @@ def verify_naive(settings, docs):
 
 
 def web_evidence(settings, directory=LIVE):
-    docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
-    for name in ("shadowrocket.txt", "shadowrocket.conf"):
-        if (directory / name).is_file():
-            docs[name] = (directory / name).read_text(encoding="utf-8")
-    if "clash.yaml" not in docs:
+    # A rollback runs the previous release's own validator in a fresh interpreter.
+    # Never read or request a stray credential file as a subscription.
+    if any(f.suffix in (".yaml", ".conf", ".txt") and f.name not in ("clash.yaml", "wg.conf")
+           for f in directory.iterdir()):
+        raise RuntimeError("检测到多余的旧订阅文件，请用当前安装包覆盖升级。")
+    path = directory / "clash.yaml"
+    if path.is_symlink() or not path.is_file():
         raise RuntimeError("缺少完整订阅。")
+    docs = {"clash.yaml": path.read_text(encoding="utf-8")}
     verify_naive(settings, docs)
     leaf = None
     assets = False
@@ -4893,7 +4683,6 @@ def status(cfg, managed_kernel):
           " · 客户端当前使用的传输方式未确认。")
     if "hy2" in nodes:
         print("Hysteria 2  未指定带宽，服务端与配套 Mihomo 默认自适应 BBR。接收流/连接窗口初始及上限 8/20 MiB。")
-        print("可选 mihomo-bdp.yaml 仅将客户端上限提高到 32/80 MiB，初始值不变。客户端实际采用情况未确认。")
     if "tuic" in nodes:
         print("TUIC v5  服务端与订阅均为 bbr。流/连接接收窗口自动调节，服务端 2/3 至 6/15 MiB，"
               "配套 Mihomo 1.5/6.4 至 15/64 MiB。运行时窗口未确认。")
@@ -7234,7 +7023,7 @@ def parser():
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
                         help="新装推荐 4 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
     naive = deploy.add_mutually_exclusive_group()
-    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+）")
+    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、FlClash 0.9.7+ 或 Mihomo 1.19.36+）")
     naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用监听和密码，链接不变")
     subscription = cmds.add_parser("subscription", help="查看或修改订阅策略，不重启代理核心")
     subscription.add_argument("--plan", action="store_true", help="预览订阅策略和容量，不写入")
@@ -7375,7 +7164,8 @@ def select_nodes(args, old):
             current = p.protocols(old)
             print("  4  保留当前协议（默认）  " + mode_summary(current) + "  " + "、".join(current))
             choices["4"] = None
-        print("NaiveProxy 提供 HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。使用 Mihomo 1.19.36+ 可兼容这两条线路。")
+        print("Windows 和 Android 推荐 OneClash。iPhone 和 iPad 推荐 Shadowrocket（小火箭）。")
+        print("NaiveProxy 提供 HTTPS 和 QUIC。使用这两条线路需兼容内核，如 Mihomo 1.19.36+。")
         while True:
             hint = "保留当前协议" if old else "使用推荐模式"
             answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
@@ -7743,8 +7533,9 @@ def show_ports(cfg):
 def subscription_links(cfg, token):
     base = p.subscription_base(cfg, token)
     print("用浏览器打开下方链接即可下载并导入。Windows 和 Android 推荐 OneClash。")
+    print("iPhone 和 iPad 推荐 Shadowrocket（小火箭）。用 Safari 打开同一链接，点「一键导入」并选用配置。")
     if cfg.get("naive_port"):
-        print("含 Naive HTTPS 和 QUIC。苹果端推荐 Clash 1.0.22+，其他客户端请使用 Mihomo 1.19.36+ 或 FlClash 0.9.7+。")
+        print("使用 Naive HTTPS 和 QUIC 需兼容内核，如 Mihomo 1.19.36+ 或 FlClash 0.9.7+。")
     print(base + "clash.yaml")
 
 
@@ -7752,8 +7543,6 @@ def urls(cfg, cred):
     print("\n主链接（含广告过滤） · 请勿分享" if cfg.get("ads", True) else "\n主链接（广告过滤已关闭） · 请勿分享")
     subscription_links(cfg, cred["token"])
     print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到客户端。")
-    if (LIVE / "shadowrocket.yaml").is_file():
-        print("小火箭请用 Safari 打开同一链接，点「一键导入」并选用配置。")
     print("再次查看请运行 sudo onevpn url")
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
@@ -7825,8 +7614,17 @@ def subscription(args, previous, cred):
     print("已更新订阅策略，代理核心未重启。请在使用主链接和独立链接的设备上刷新订阅。")
 
 
-def show_capacity(cfg, cred, *, listing=False):
+def show_capacity(cfg, cred, *, listing=False, supplied=False):
     pem = live_pem() if (LIVE / "web.json").is_file() else {}
+    if supplied:
+        # Price a replacement chain and key without reading their contents during --plan.
+        for field, option in (("certificate", "cert"), ("key", "key")):
+            path = Path(cfg[option])
+            if path.is_file():
+                size = path.stat().st_size
+                if size > p.budget("web.json"):
+                    raise ValueError("web.json 预计超过 systemd 凭据预算，请检查证书链和私钥大小。")
+                pem[field] = "x" * size
     try:
         sizes, room = p.estimate(cfg, cred, pem)
     except ModuleNotFoundError as exc:
@@ -7848,7 +7646,7 @@ def show_capacity(cfg, cred, *, listing=False):
         elif p.budget(name) - size < 32768:
             print(f"{name} 接近容量上限，证书长度和设备名可能影响结果。")
     if not listing:
-        print("按现有证书或示例长度估算，最终以安装时的实际字节数为准。")
+        print("按所选、现有或示例证书长度估算，最终以安装时的实际字节数为准。")
 
 
 def device(args, cfg, cred):
@@ -8161,26 +7959,17 @@ def migration_notice(previous, cfg):
         return "首次安装后请导入主订阅或独立设备订阅。"
     messages = []
     moved = previous["host"] != cfg["host"] or previous["ports"]["web"] != cfg["ports"]["web"]
+    how = "主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名。"
     if moved:
-        messages.append("订阅地址已变更。主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名，"
-                        "在各客户端用新链接重新导入，旧 Beta 地址也需更新。")
-    elif previous.get("naive_port") and cfg.get("naive_port"):
-        messages.append("旧 Beta 的 mihomo-naive.yaml 仍指向主订阅，原链接可继续使用。")
-    changed = {}
-    for device, label in ((False, "主订阅"), (True, "独立设备订阅")):
-        active = p.subscription_formats(cfg, device=device)
-        retired = p.subscription_formats(previous, device=device) - active
-        if retired:
-            changed.setdefault((tuple(sorted(retired)), bool(active)), []).append(label)
-    for (retired, usable), labels in changed.items():
-        names = "、".join("旧 Beta 的 " + n if n == "mihomo-naive.yaml" else n for n in retired)
-        advice = "请改用支持现有节点的客户端重新导入 clash.yaml。" if usable else "请保留支持独立设备的协议。"
-        messages.append("和".join(labels) + "不再提供 " + names + "，" + advice)
-    if not moved:
-        keys = ("nodes", "ports", "naive_port", "hy2_hop", "egress", *POLICY_KEYS)
-        same = all(previous.get(k) == cfg.get(k) for k in keys) and previous.get("allow_domains") == cfg.get("allow_domains")
-        messages.append("订阅地址及设置未变，无需重新导入。" if same else
-                        "仍提供的主订阅和独立设备链接保持不变，刷新即可。")
+        messages.append("订阅地址已变更，请获取新链接并重新导入 clash.yaml。" + how)
+    else:
+        keys = ("nodes", "ports", "naive_port", "hy2_hop", "egress", *POLICY_KEYS, "allow_domains")
+        same = all(previous.get(k) == cfg.get(k) for k in keys)
+        messages.append("clash.yaml 地址及设置未变，无需重新导入。" if same else
+                        "clash.yaml 地址保持不变，请刷新订阅。")
+        messages.append("本版仅提供 clash.yaml。使用其他旧订阅地址的设备需要重新导入。" + how)
+    if p.DEVICE_NODES.intersection(previous["nodes"]) and not p.DEVICE_NODES.intersection(cfg["nodes"]):
+        messages.append("所选协议不支持独立设备。要保留设备订阅，请选择支持独立身份的协议。")
     for node, filename in (("wg", "wg.conf"), ("ovpn", "client.ovpn")):
         if node in previous["nodes"] and node not in cfg["nodes"]:
             messages.append(filename + " 将停用，请改用其他节点。")
@@ -8289,9 +8078,11 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
     if cfg.get("naive"):
-        print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
+        print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash。"
+              "FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
     elif previous and previous.get("naive_port"):
         print("将停用 NaiveProxy，移除专用监听和密码。")
+    print("iPhone 和 iPad 推荐 Shadowrocket（小火箭），使用同一份通用订阅。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
             and p.is_ip(previous["host"]) and (LIVE / "server.json").is_file()):
         old = json.loads((LIVE / "server.json").read_text(encoding="utf-8"))
@@ -8346,7 +8137,7 @@ def install_plan(args, previous, limited=False, credentials=None):
     print("订阅和下载使用 HTTPS（HTTP/2，兼容 HTTP/1.1），网页仅监听 TCP。")
     if args.plan:
         exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
-        show_capacity(cfg, credentials)
+        show_capacity(cfg, credentials, supplied=bool(args.cert))
     return cfg, interactive
 
 

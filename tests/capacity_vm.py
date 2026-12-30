@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess as sp
 import tempfile
 
-from deployment_vm import app, check, cli, require_lab, snapshot, svc
+from deployment_vm import app, check, require_lab, snapshot, svc
 from upgrade_vm import install
 
 
@@ -21,8 +21,9 @@ def replace_devices(devices):
 
 
 def reject_oversize():
-    # A valid long hostname is repeated in every node. It exceeds the unchanged
-    # systemd budget without replacing a production limit or generating extra users.
+    # The single subscription now fits even at 32 peers with a long hostname.
+    # Add an oversized lab CA bundle to exercise the real web credential budget.
+    # Use one TLS inbound to keep the core credential within its separate budget.
     host = ("a" * 60 + ".") * 3 + "b" * 51 + ".example"
     cfg, identities = app.read_state()
     previous = snapshot()
@@ -39,9 +40,15 @@ def reject_oversize():
         sp.run(["openssl", "x509", "-req", "-in", csr, "-days", "7", "-CA", "/root/ca.crt",
                 "-CAkey", "/root/ca.key", "-copy_extensions", "copy", "-set_serial", "27002",
                 "-out", cert], check=True, capture_output=True, timeout=10)
+        baseline = {**cfg, "host": host}
+        assert app.p.estimate(baseline, identities, app.live_pem())[0]["web.json"] < app.p.budget("web.json")
+        ca = Path("/root/ca.crt").read_bytes()
+        assert ca
+        with cert.open("ab") as stream:
+            stream.write(ca * (640 * 1024 // len(ca) + 1))
         cmd = ["unshare", "--mount", "--propagation", "private", "--", "bash", "-ec",
                'mount --bind "$1" /etc/hosts; shift; exec "$@"', "bash", hosts, "bash", "OneVPN.sh",
-               "--no-bbr", "--cache", "/root/cache", "--mode", "full", "--host", host, "--cert", cert, "--key", key]
+               "--no-bbr", "--cache", "/root/cache", "--only", "hy2", "--host", host, "--cert", cert, "--key", key]
         for flags in (["--plan"], []):
             result = sp.run([*cmd, *flags], capture_output=True, text=True, timeout=150, stdin=sp.DEVNULL)
             assert result.returncode and "web.json" in result.stderr and "凭据预算" in result.stderr

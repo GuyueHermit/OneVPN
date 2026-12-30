@@ -80,30 +80,25 @@ class Subscription(Local):
         self.assertEqual(self.cfg["allow_domains"], ["vpn.example.com"])
         allow = "DOMAIN-SUFFIX,vpn.example.com,OneVPN"
         for docs in self.both():
-            for name in ("clash.yaml", "mihomo-bdp.yaml", "shadowrocket.yaml", "compat.yaml"):
-                data = yaml.safe_load(docs[name])
-                self.assertEqual(data["rules"].count(allow), 1)
-                index = data["rules"].index(allow)
-                self.assertGreater(index, 1)
-                self.assertEqual(data["rules"][index+1], f"RULE-SET,{p.AD_RULESET},REJECT")
-                for group in data["proxy-groups"][1:]:
-                    self.assertEqual(group["url"], p.CHECK_URLS["cloudflare"])
-            old = docs["shadowrocket.conf"]
-            self.assertIn(allow + "\nDOMAIN-SET," + p.LEGACY_ADS + ",REJECT", old)
-            self.assertIn("url=" + p.CHECK_URLS["cloudflare"], old)
+            data = yaml.safe_load(docs["clash.yaml"])
+            self.assertEqual(data["rules"].count(allow), 1)
+            index = data["rules"].index(allow)
+            self.assertGreater(index, 1)
+            self.assertEqual(data["rules"][index+1], f"RULE-SET,{p.AD_RULESET},REJECT")
+            for group in data["proxy-groups"][1:]:
+                self.assertEqual(group["url"], p.CHECK_URLS["cloudflare"])
 
     def test_ad_off_has_no_provider_download_or_block_rule(self):
         original = self.files()
         self.policy("--ads", "off", "--allow-domain", "mail.example.com")
         for docs in self.both():
-            for filename, body in docs.items():
-                if filename.endswith((".yaml", ".conf")):
-                    for keyword in (p.AD_RULESET, p.LEGACY_ADS, "mail.example.com", "category-ads."):
-                        self.assertNotIn(keyword, body, filename)
+            for keyword in (p.AD_RULESET, "mail.example.com", "category-ads."):
+                self.assertNotIn(keyword, docs["clash.yaml"])
         current = self.files()
         self.assertIn("过滤已关", current["web.json"])
-        for name in ("server.json", "shadowrocket.txt", "proxies.yaml"):
-            self.assertEqual(original[name], current[name])
+        self.assertEqual(original["server.json"], current["server.json"])
+        self.assertEqual(yaml.safe_load(original["clash.yaml"])["proxies"],
+                         yaml.safe_load(current["clash.yaml"])["proxies"])
         self.policy("--ads", "on")
         self.assertIn("mail.example.com", self.files()["clash.yaml"])
         self.policy("--remove-domain", "mail.example.com")
@@ -192,12 +187,10 @@ class Subscription(Local):
         primary, mobile = self.both()
         shared = {}
         for docs in (primary, mobile):
-            ordinary = {k: v for k, v in docs.items() if k.endswith((".yaml", ".txt", ".conf"))}
-            local, bodies = p.subscription_bodies(ordinary, shared)
-            for key, body in bodies.items():
-                for field, value in [*local.items(), *((v, k) for k, v in shared.items())]:
-                    body = body.replace("{http.vars." + field + "}", value)
-                self.assertEqual(body, ordinary[key])
+            body = p.subscription_body(docs["clash.yaml"], shared)
+            for value, field in shared.items():
+                body = body.replace("{http.vars." + field + "}", value)
+            self.assertEqual(body, docs["clash.yaml"])
         self.assertTrue(shared)
         for identity in (self.cred, self.cred["devices"]["phone"]):
             for secret in (identity["token"], *identity["uuid"].values(), *identity["pw"].values()):
@@ -225,6 +218,18 @@ class Subscription(Local):
         with patch.object(p, "CREDENTIAL_LIMIT", sizes["web.json"]), self.assertRaisesRegex(ValueError, "预算"):
             app.install_plan(args("install", "--plan"), self.cfg, credentials=self.cred)
         issue.assert_not_called()
+
+    def test_supplied_pem_sizes_are_included_without_opening_files(self):
+        cert, key = self.root / "chain.pem", self.root / "key.pem"
+        cert.write_bytes(b"c" * 8192)
+        key.write_bytes(b"k" * 256)
+        cfg = dict(self.cfg, cert=str(cert), key=str(key))
+        with patch.object(Path, "open", side_effect=AssertionError), patch.object(p, "estimate",
+                 return_value=({"web.json": 1}, 31)) as estimate:
+            app.show_capacity(cfg, self.cred, supplied=True)
+        self.assertEqual(estimate.call_args.args[2], {"certificate": "x" * 8192, "key": "x" * 256})
+        with patch.object(p, "CREDENTIAL_LIMIT", 16000), self.assertRaisesRegex(ValueError, "web.json"):
+            app.show_capacity(cfg, self.cred, supplied=True)
 
     def test_available_slots_drop_near_limit(self):
         # Price slots relative to the live templates rather than a hard-coded

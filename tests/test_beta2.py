@@ -144,19 +144,18 @@ class Naive(unittest.TestCase):
                 cred = self.identity(cfg, "phone")
                 _, _, old = p.documents(regular, cred, "crt", "key")
                 _, _, docs = p.documents(cfg, cred, "crt", "key")
-                self.assertEqual(set(old) - set(docs), {"compat.yaml"})
-                self.assertFalse(set(docs) - set(old))
-                for key in ("clash.yaml", "proxies.yaml", "mihomo-bdp.yaml"):
-                    main, before = yaml.safe_load(docs.pop(key)), yaml.safe_load(old[key])
-                    self.assertEqual(main["proxies"][:-2], before["proxies"])
-                    self.assertEqual(len(main["proxies"]), 5)
-                    for prop in set(main) - {"proxies", "proxy-groups"}:
-                        self.assertEqual(main[prop], before[prop])
-                    for group in main.get("proxy-groups", [])[1:]:
-                        self.assertEqual(group["url"], p.check_url(cfg))
-                        self.assertNotIn("DIRECT", group["proxies"])
-                self.assertEqual(docs, {k: v for k, v in old.items() if k.startswith("shadowrocket.")})
-                self.assertNotIn(cred["pw"]["naive"], "".join(docs.values()))
+                self.assertEqual(set(old), {"clash.yaml"})
+                self.assertEqual(set(docs), set(old))
+                main, before = yaml.safe_load(docs["clash.yaml"]), yaml.safe_load(old["clash.yaml"])
+                self.assertEqual(main["proxies"][:-2], before["proxies"])
+                self.assertEqual(len(main["proxies"]), 5)
+                for prop in set(main) - {"proxies", "proxy-groups"}:
+                    self.assertEqual(main[prop], before[prop])
+                for group in main.get("proxy-groups", [])[1:]:
+                    self.assertEqual(group["url"], p.check_url(cfg))
+                    self.assertNotIn("DIRECT", group["proxies"])
+                self.assertIn(cred["pw"]["naive"], docs["clash.yaml"])
+                self.assertNotIn(cred["pw"]["naive"], old["clash.yaml"])
 
     def test_candidates_follow_each_export_and_policy(self):
         default = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "Trojan TLS", "Hysteria 2"]
@@ -170,10 +169,9 @@ class Naive(unittest.TestCase):
                 if names:
                     self.assertEqual(groups[1]["proxies"], names)
                     self.assertCountEqual(groups[2]["proxies"], names)
-                self.assertEqual(yaml.safe_load(files["mihomo-bdp.yaml"])["proxy-groups"], groups)
-                mobile = yaml.safe_load(files["shadowrocket.yaml"])
-                self.assertNotIn("Naive ", files["shadowrocket.yaml"])
-                self.assertEqual(len(mobile["proxy-groups"]), 1 if policy in ("naive", "off") else 3)
+                self.assertNotIn("shadowrocket.yaml", files)
+                self.assertIn("shadowrocket://config/add/", files["web.json"])
+                self.assertNotIn("/shadowrocket.yaml", files["web.json"])
 
     def test_recommended_failover_and_previous_install(self):
         previous = self.setup("--only", "reality,hy2,trojan,anytls,tuic", "--hy2-client", "fixed")
@@ -288,6 +286,8 @@ class Naive(unittest.TestCase):
                     app.device(app.parser().parse_args(["device", "url", "phone"]), cfg, cred)
             lines = [line for line in out.getvalue().splitlines() if line.startswith("https://")]
             self.assertEqual(lines, [base + "clash.yaml"])
+            self.assertIn("iPhone 和 iPad 推荐 Shadowrocket", out.getvalue())
+            self.assertNotIn("苹果端推荐 Clash", out.getvalue())
         app.show_ports(cfg)
         self.assertIn("Naive HTTPS", self.log.getvalue())
         self.assertIn("Naive QUIC", self.log.getvalue())
@@ -302,12 +302,12 @@ class Naive(unittest.TestCase):
         self.assertEqual(slots, 29)
         common = {}
         docs = {k: v for k, v in files.items() if k.endswith(".yaml")}
-        private, bodies = p.subscription_bodies(docs, common)
+        self.assertEqual(set(docs), {"clash.yaml"})
+        body = p.subscription_body(docs["clash.yaml"], common)
         self.assertNotIn(cred["pw"]["naive"], "".join(common))
-        for name, body in bodies.items():
-            for key, value in {**private, **{v: k for k, v in common.items()}}.items():
-                body = body.replace("{http.vars." + key + "}", value)
-            self.assertEqual(body, docs[name])
+        for value, key in common.items():
+            body = body.replace("{http.vars." + key + "}", value)
+        self.assertEqual(body, docs["clash.yaml"])
         with patch.object(p, "CREDENTIAL_LIMIT", sizes["web.json"]), self.assertRaisesRegex(ValueError, "web.json"):
             p.render(cfg, cred, pem["certificate"], pem["key"])
 
@@ -315,9 +315,12 @@ class Naive(unittest.TestCase):
         (self.temp / "clash.yaml").write_text("proxies: []")
         with self.assertRaisesRegex(RuntimeError, "NaiveProxy"):
             svc.health(self.setup(), "t", directory=self.temp, seconds=0)
-        (self.temp / "mihomo-naive.yaml").write_text("proxies: []")
-        with self.assertRaisesRegex(RuntimeError, "NaiveProxy"):
-            svc.health(self.setup("--no-naive"), "t", directory=self.temp, seconds=0)
+        for name in ("mihomo-naive.yaml", "shadowrocket.conf", "shadowrocket.txt", "proxies.yaml"):
+            file = self.temp / name
+            file.write_bytes(b"\xff")
+            with self.assertRaisesRegex(RuntimeError, "旧订阅"):
+                svc.health(self.setup("--no-naive"), "t", directory=self.temp, seconds=0)
+            file.unlink()
 
 
 if __name__ == "__main__":

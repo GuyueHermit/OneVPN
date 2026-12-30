@@ -87,6 +87,17 @@ def test(browser, device, width, *, script=True):
                 && await decode(document.querySelector('link[rel="icon"]').href, 64);
             }""")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        ios = page.locator("#ios")
+        assert not ios.locator('[data-app="clash"], option[value="clash"], a[href^="hako:"], a[href*="6794257189"]').count()
+        first = ios.locator("article").first
+        assert first.get_attribute("data-app") == "sr"
+        assert first.locator(".get").get_attribute("href") == "https://apps.apple.com/app/id932747118"
+        assert first.locator(".open").get_attribute("href") == "shadowrocket://config/add/" + BASE + "clash.yaml"
+        if platform == "ios":
+            assert first.locator("h3 em").is_visible()
+            assert first.locator("h3 em").inner_text() == "推荐"
+            assert "全局路由" in first.locator(".guide").inner_text()
+            assert "通用订阅" in first.locator(".tip").inner_text()
         if not script:
             assert page.locator(".panel:visible").count() == len(portal.SYSTEMS)
             assert page.locator("#copy").is_hidden()
@@ -111,6 +122,13 @@ def test(browser, device, width, *, script=True):
         active = page.locator(".panel:visible article:visible")
         assert active.count() == 1
         assert active.get_attribute("data-app") == portal.recommended(platform)
+        if platform == "ios":
+            assert active.get_attribute("data-app") == "sr"
+            assert page.locator("#alternates button").all_text_contents() == ["Shadowrocket", "Clash Mi", "Karing"]
+            active.locator(".get").click()
+            assert page.evaluate("window.chosen") == "https://apps.apple.com/app/id932747118"
+            page.click("#copy")
+            assert page.evaluate("window.copied") == BASE + "clash.yaml"
         if device in ("win", "android"):
             assert active.get_attribute("data-app") == "oc"
             expected = "windows-oneclash-amd64" if device == "win" else "android-oneclash-universal"
@@ -220,7 +238,7 @@ def test(browser, device, width, *, script=True):
             expected = "clash" if (platform, app) == ("linux", "verge") else portal.APPS[app][1]
             assert link.scheme == expected
             if app == "sr":
-                assert link.path == "/add/" + BASE + "shadowrocket.yaml"
+                assert link.path == "/add/" + BASE + "clash.yaml"
             else:
                 params = parse_qs(link.query)
                 assert params["url"] == [BASE + "clash.yaml"]
@@ -245,6 +263,7 @@ if __name__ == "__main__":
                     keys.update(test(browser, device, width))
                 assert keys == set(downloads.CLIENTS)
                 test(browser, "mac", 800, script=False)
+                test(browser, "ios", 320, script=False)
                 print("PASS", engine, len(keys), "packages, all platforms, copy, import and speed")
             finally:
                 browser.close()

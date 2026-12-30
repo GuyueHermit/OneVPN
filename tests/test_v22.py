@@ -38,21 +38,17 @@ class Defaults(unittest.TestCase):
         with patch.object(p, "keypair", side_effect=example_keys):
             cred = p.credentials(cfg["host"], "sb", nodes=cfg["nodes"])
         files = p.render(cfg, cred, "cert", "key")
-        for path in ("clash.yaml", "mihomo-bdp.yaml", "compat.yaml", "shadowrocket.yaml"):
-            doc = yaml.safe_load(files[path])
-            mode, stable, speed = doc["proxy-groups"]
-            self.assertEqual(mode["proxies"][:2], [stable["name"], speed["name"]])
-            self.assertEqual([stable["type"], speed["type"]], ["fallback", "url-test"])
-            self.assertEqual(stable["proxies"], sorted(stable["proxies"], key=lambda n:
-                             next(i for i, k in enumerate(p.RECOMMENDED) if n.endswith(p.NODES[k][2]))))
-            self.assertNotIn("DIRECT", stable["proxies"] + speed["proxies"])
-            self.assertIn("DIRECT", mode["proxies"])
-            hy = next(n for n in doc["proxies"] if n["type"] == "hysteria2")
-            self.assertEqual(hy["port"], 443)
-            if path in ("clash.yaml", "mihomo-bdp.yaml"):
-                self.assertEqual((hy["ports"], hy["hop-interval"]), ("443,24500-24504", 30))
-            else:
-                self.assertNotIn("ports", hy)
+        doc = yaml.safe_load(files["clash.yaml"])
+        mode, stable, speed = doc["proxy-groups"]
+        self.assertEqual(mode["proxies"][:2], [stable["name"], speed["name"]])
+        self.assertEqual([stable["type"], speed["type"]], ["fallback", "url-test"])
+        self.assertEqual(stable["proxies"], sorted(stable["proxies"], key=lambda n:
+                         next(i for i, k in enumerate(p.RECOMMENDED) if n.endswith(p.NODES[k][2]))))
+        self.assertNotIn("DIRECT", stable["proxies"] + speed["proxies"])
+        self.assertIn("DIRECT", mode["proxies"])
+        hy = next(n for n in doc["proxies"] if n["type"] == "hysteria2")
+        self.assertEqual(hy["port"], 443)
+        self.assertEqual((hy["ports"], hy["hop-interval"]), ("443,24500-24504", 30))
         self.assertNotIn("24500", files["server.json"])
 
     def test_range_validation(self):

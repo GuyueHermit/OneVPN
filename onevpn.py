@@ -61,7 +61,7 @@ def parser():
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
                         help="新装推荐 4 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
     naive = deploy.add_mutually_exclusive_group()
-    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、苹果端 Clash 1.0.22+ 或 Mihomo 1.19.36+）")
+    naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、FlClash 0.9.7+ 或 Mihomo 1.19.36+）")
     naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用监听和密码，链接不变")
     subscription = cmds.add_parser("subscription", help="查看或修改订阅策略，不重启代理核心")
     subscription.add_argument("--plan", action="store_true", help="预览订阅策略和容量，不写入")
@@ -202,7 +202,8 @@ def select_nodes(args, old):
             current = p.protocols(old)
             print("  4  保留当前协议（默认）  " + mode_summary(current) + "  " + "、".join(current))
             choices["4"] = None
-        print("NaiveProxy 提供 HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。使用 Mihomo 1.19.36+ 可兼容这两条线路。")
+        print("Windows 和 Android 推荐 OneClash。iPhone 和 iPad 推荐 Shadowrocket（小火箭）。")
+        print("NaiveProxy 提供 HTTPS 和 QUIC。使用这两条线路需兼容内核，如 Mihomo 1.19.36+。")
         while True:
             hint = "保留当前协议" if old else "使用推荐模式"
             answer = input(f"输入 {'、'.join(choices)}，回车{hint} > ").strip() or ("4" if old else "2")
@@ -570,8 +571,9 @@ def show_ports(cfg):
 def subscription_links(cfg, token):
     base = p.subscription_base(cfg, token)
     print("用浏览器打开下方链接即可下载并导入。Windows 和 Android 推荐 OneClash。")
+    print("iPhone 和 iPad 推荐 Shadowrocket（小火箭）。用 Safari 打开同一链接，点「一键导入」并选用配置。")
     if cfg.get("naive_port"):
-        print("含 Naive HTTPS 和 QUIC。苹果端推荐 Clash 1.0.22+，其他客户端请使用 Mihomo 1.19.36+ 或 FlClash 0.9.7+。")
+        print("使用 Naive HTTPS 和 QUIC 需兼容内核，如 Mihomo 1.19.36+ 或 FlClash 0.9.7+。")
     print(base + "clash.yaml")
 
 
@@ -579,8 +581,6 @@ def urls(cfg, cred):
     print("\n主链接（含广告过滤） · 请勿分享" if cfg.get("ads", True) else "\n主链接（广告过滤已关闭） · 请勿分享")
     subscription_links(cfg, cred["token"])
     print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到客户端。")
-    if (LIVE / "shadowrocket.yaml").is_file():
-        print("小火箭请用 Safari 打开同一链接，点「一键导入」并选用配置。")
     print("再次查看请运行 sudo onevpn url")
     for name in ("wg.conf", "client.ovpn"):
         if (LIVE / name).exists():
@@ -652,8 +652,17 @@ def subscription(args, previous, cred):
     print("已更新订阅策略，代理核心未重启。请在使用主链接和独立链接的设备上刷新订阅。")
 
 
-def show_capacity(cfg, cred, *, listing=False):
+def show_capacity(cfg, cred, *, listing=False, supplied=False):
     pem = live_pem() if (LIVE / "web.json").is_file() else {}
+    if supplied:
+        # Price a replacement chain and key without reading their contents during --plan.
+        for field, option in (("certificate", "cert"), ("key", "key")):
+            path = Path(cfg[option])
+            if path.is_file():
+                size = path.stat().st_size
+                if size > p.budget("web.json"):
+                    raise ValueError("web.json 预计超过 systemd 凭据预算，请检查证书链和私钥大小。")
+                pem[field] = "x" * size
     try:
         sizes, room = p.estimate(cfg, cred, pem)
     except ModuleNotFoundError as exc:
@@ -675,7 +684,7 @@ def show_capacity(cfg, cred, *, listing=False):
         elif p.budget(name) - size < 32768:
             print(f"{name} 接近容量上限，证书长度和设备名可能影响结果。")
     if not listing:
-        print("按现有证书或示例长度估算，最终以安装时的实际字节数为准。")
+        print("按所选、现有或示例证书长度估算，最终以安装时的实际字节数为准。")
 
 
 def device(args, cfg, cred):
@@ -988,26 +997,17 @@ def migration_notice(previous, cfg):
         return "首次安装后请导入主订阅或独立设备订阅。"
     messages = []
     moved = previous["host"] != cfg["host"] or previous["ports"]["web"] != cfg["ports"]["web"]
+    how = "主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名。"
     if moved:
-        messages.append("订阅地址已变更。主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名，"
-                        "在各客户端用新链接重新导入，旧 Beta 地址也需更新。")
-    elif previous.get("naive_port") and cfg.get("naive_port"):
-        messages.append("旧 Beta 的 mihomo-naive.yaml 仍指向主订阅，原链接可继续使用。")
-    changed = {}
-    for device, label in ((False, "主订阅"), (True, "独立设备订阅")):
-        active = p.subscription_formats(cfg, device=device)
-        retired = p.subscription_formats(previous, device=device) - active
-        if retired:
-            changed.setdefault((tuple(sorted(retired)), bool(active)), []).append(label)
-    for (retired, usable), labels in changed.items():
-        names = "、".join("旧 Beta 的 " + n if n == "mihomo-naive.yaml" else n for n in retired)
-        advice = "请改用支持现有节点的客户端重新导入 clash.yaml。" if usable else "请保留支持独立设备的协议。"
-        messages.append("和".join(labels) + "不再提供 " + names + "，" + advice)
-    if not moved:
-        keys = ("nodes", "ports", "naive_port", "hy2_hop", "egress", *POLICY_KEYS)
-        same = all(previous.get(k) == cfg.get(k) for k in keys) and previous.get("allow_domains") == cfg.get("allow_domains")
-        messages.append("订阅地址及设置未变，无需重新导入。" if same else
-                        "仍提供的主订阅和独立设备链接保持不变，刷新即可。")
+        messages.append("订阅地址已变更，请获取新链接并重新导入 clash.yaml。" + how)
+    else:
+        keys = ("nodes", "ports", "naive_port", "hy2_hop", "egress", *POLICY_KEYS, "allow_domains")
+        same = all(previous.get(k) == cfg.get(k) for k in keys)
+        messages.append("clash.yaml 地址及设置未变，无需重新导入。" if same else
+                        "clash.yaml 地址保持不变，请刷新订阅。")
+        messages.append("本版仅提供 clash.yaml。使用其他旧订阅地址的设备需要重新导入。" + how)
+    if p.DEVICE_NODES.intersection(previous["nodes"]) and not p.DEVICE_NODES.intersection(cfg["nodes"]):
+        messages.append("所选协议不支持独立设备。要保留设备订阅，请选择支持独立身份的协议。")
     for node, filename in (("wg", "wg.conf"), ("ovpn", "client.ovpn")):
         if node in previous["nodes"] and node not in cfg["nodes"]:
             messages.append(filename + " 将停用，请改用其他节点。")
@@ -1116,9 +1116,11 @@ def install_plan(args, previous, limited=False, credentials=None):
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
     if cfg.get("naive"):
-        print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash，苹果端推荐 Clash 1.0.22+。FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
+        print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash。"
+              "FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
     elif previous and previous.get("naive_port"):
         print("将停用 NaiveProxy，移除专用监听和密码。")
+    print("iPhone 和 iPad 推荐 Shadowrocket（小火箭），使用同一份通用订阅。")
     if (previous and "reality" in previous["nodes"] and "reality" in cfg["nodes"]
             and p.is_ip(previous["host"]) and (LIVE / "server.json").is_file()):
         old = json.loads((LIVE / "server.json").read_text(encoding="utf-8"))
@@ -1173,7 +1175,7 @@ def install_plan(args, previous, limited=False, credentials=None):
     print("订阅和下载使用 HTTPS（HTTP/2，兼容 HTTP/1.1），网页仅监听 TCP。")
     if args.plan:
         exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
-        show_capacity(cfg, credentials)
+        show_capacity(cfg, credentials, supplied=bool(args.cert))
     return cfg, interactive
 
 

@@ -27,13 +27,13 @@ def isolated():
         sys.exit("expected an empty network namespace")
     run("ip", "link", "set", "lo", "up")
     run("ip", "route", "add", "default", "dev", "lo")
-    env = dict(os.environ, SR_GEO=os.environ["RULES"])
     for agent in ([], ["--concord"]):
         for flags in (["--ip", "--naive", "--split-naive"], ["--naive"], ["--ip"],
-                      ["--shadowrocket", "--uris"], ["--shadowrocket", "--ip", "--recommended", "--uris"],
-                      ["--ip", "--recommended", "--naive", "--bdp"]):
+                      ["--shadowrocket", "--naive"],
+                      ["--shadowrocket", "--ip", "--recommended", "--naive"],
+                      ["--ip", "--recommended", "--naive", "--split-naive"]):
             cmd = [sys.executable, "-B", str(Path(__file__).with_name("smoke.py")), *flags, *agent]
-            probe = sp.run(cmd, env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=120)
+            probe = sp.run(cmd, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=120)
             assert probe.returncode == 0, (*flags, *agent)
             print("PASS", "Concord" if agent else "Mihomo", *flags,
                   sum(line.endswith(b" OK") for line in probe.stdout.splitlines()), "paths", flush=True)

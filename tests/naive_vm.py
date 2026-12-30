@@ -14,6 +14,7 @@ import threading
 import time
 
 import yaml
+from subscription_paths import RETIRED
 
 TARGET = "192.0.2.99"
 LIVE = Path("/var/lib/onevpn/current")
@@ -157,7 +158,7 @@ def rotate(cfg, cred):
         return doc
 
     def retired(item):
-        for path in (filename, "mihomo-naive.yaml"):
+        for path in (filename, *RETIRED):
             fetch(cfg, item["token"], path, 404)
 
     def no_longer_served(item):
@@ -228,15 +229,14 @@ def main():
             assert len(clients) <= 64
             token = identity["token"]
             main = fetch(cfg, token, "clash.yaml")
+            for path in RETIRED:
+                fetch(cfg, token, path, 404)
             nodes = yaml.safe_load(main)["proxies"]
             parse(root, "mihomo", main)
             if not cfg.get("naive_port"):
                 assert all(n["type"] != "naive" for n in nodes)
                 parse(root, "mihomo35", main)
-                fetch(cfg, token, "mihomo-naive.yaml", 404)
                 continue
-            assert fetch(cfg, token, "mihomo-naive.yaml") == main
-            fetch(cfg, token, "compat.yaml", 404)
             parse(root, "mihomo35", main, ok=False)
             pair = [n for n in nodes if n["type"] == "naive"]
             assert [n["protocol"] for n in pair] == ["https", "quic"]
@@ -254,7 +254,8 @@ def main():
                 node["name"] = label + "-" + node["protocol"]
                 clients.append(node)
             print("PASS client versions and device credentials", label, len(nodes), flush=True)
-        fetch(cfg, "invalid", "mihomo-naive.yaml", 404)
+        for path in ("clash.yaml", *RETIRED):
+            fetch(cfg, "invalid", path, 404)
         if clients:
             sessions(root, clients)
         else:

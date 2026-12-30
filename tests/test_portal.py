@@ -59,7 +59,7 @@ class Browser(unittest.TestCase):
     def test_b12_noscript_platform_headings(self):
         for key, title in (("win", "Windows"), ("android", "安卓"), ("ios", "iPhone 与 iPad"),
                            ("mac", "macOS"), ("linux", "Linux")):
-            panel = portal.panel(key, True, True)
+            panel = portal.panel(key, True)
             self.assertIn(f"<noscript><h2>{title} 客户端</h2></noscript>", panel)
             self.assertIn('class="get"', panel)
             self.assertIn('class="open"', panel)
@@ -97,7 +97,7 @@ class Browser(unittest.TestCase):
     def test_download_and_import_choices(self):
         desktop = {"fl", "verge", "party", "mi", "karing"}
         expected = dict(win=desktop | {"oc"}, android={"oc", "fl", "meta", "mi", "karing"},
-                        mac=desktop | {"clash"}, ios={"clash", "sr", "mi", "karing"}, linux=desktop)
+                        mac=desktop | {"clash"}, ios={"sr", "mi", "karing"}, linux=desktop)
         actions, installers = {}, {}
         for platform, app, tag, a in self.records():
             if tag == "a" and app and a.get("class") in ("open", "get"):
@@ -113,7 +113,7 @@ class Browser(unittest.TestCase):
                                           "karing": "karing", "mi": "clashmi", "sr": "shadowrocket",
                                           "clash": "hako"}[app])
             if app == "sr":
-                self.assertEqual(a["href"], "shadowrocket://config/add/" + base + "shadowrocket.yaml")
+                self.assertEqual(a["href"], "shadowrocket://config/add/" + base + "clash.yaml")
             else:
                 self.assertEqual(url.netloc, "install-config")
                 params = {"url": [base + "clash.yaml"]}
@@ -133,16 +133,26 @@ class Browser(unittest.TestCase):
                 self.assertEqual(get["href"], get["data-packages"].split(",")[0])
                 self.assertIn("download", get)
 
-    def test_native_clash_recommended_on_ios(self):
+    def test_shadowrocket_first_on_ios_and_native_clash_only_on_mac(self):
         page = self.route()["handle"][0]["body"]
-        for platform, app in (("ios", "clash"), ("mac", "fl"), ("android", "oc"), ("win", "oc"), ("linux", "fl")):
+        for platform, app in (("ios", "sr"), ("mac", "fl"), ("android", "oc"), ("win", "oc"), ("linux", "fl")):
             panel = page.split(f'<section id="{platform}"', 1)[1].split("</section>", 1)[0]
             self.assertEqual(panel.count("<em>推荐</em>"), 1)
             first = panel.split("</article>", 1)[0]
             self.assertIn(f'data-app="{app}"', first)
             self.assertIn("<em>推荐</em>", first)
-        self.assertEqual(page.count("hako://install-config?rules=original&amp;url="), 2)
-        self.assertIn("1.0.22+", page)
+        self.assertEqual(page.count("hako://install-config?rules=original&amp;url="), 1)
+        self.assertNotIn("苹果端", page)
+        self.assertIn("1.0.22+", portal.panel("mac", True))
+        for naive in (False, True):
+            panel = portal.panel("ios", naive)
+            for item in ('data-app="clash"', 'value="clash"', 'id6794257189', 'hako://', '1.0.22+', "专用配置"):
+                self.assertNotIn(item, panel)
+            self.assertEqual(panel.count("<em>推荐</em>"), 1)
+            self.assertIn("shadowrocket://config/add/", panel)
+            self.assertIn("id932747118", panel)
+            self.assertIn("通用订阅", panel)
+            self.assertIn("全局路由", panel)
 
     def test_segmented_downloads_only_for_known_oneclash_assets(self):
         html = self.route()["handle"][0]["body"]

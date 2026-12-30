@@ -482,14 +482,11 @@ def preflight(settings, previous, fixed=(), credentials=None):
 def verify_web(settings, token, documents, *, leaf=None):
     context = ssl.create_default_context()
     host = settings["host"]
-    checks = [(filename, body, "OneVPN") for filename, body in documents.items()]
-    if "shadowrocket.yaml" in documents:
-        checks.append(("clash.yaml", documents["shadowrocket.yaml"], "Shadowrocket"))
-    checks.append(("clash.yaml", None, "OneVPN"))
+    main = documents["clash.yaml"]
+    checks = [("clash.yaml", main, "OneVPN"), ("clash.yaml", main, "Shadowrocket"),
+              ("clash.yaml", None, "OneVPN")]
     if settings.get("naive_port"):
-        checks.extend([("mihomo-naive.yaml", documents["clash.yaml"], "Mihomo"),
-                       ("clash.yaml", documents["clash.yaml"], "FlClash/0.9.7"),
-                       ("mihomo-naive.yaml", None, "OneVPN")])
+        checks.append(("clash.yaml", main, "FlClash/0.9.7"))
     for filename, expected, agent in checks:
         path = f"/s/{token if expected is not None else 'invalid'}/{filename}"
         with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
@@ -531,11 +528,8 @@ def verify_assets(settings):
 
 
 def verify_naive(settings, docs):
-    # Detect a stale Beta layout and incorrect transport flags before trusting
-    # an HTTPS response that happens to match an equally stale on-disk file.
+    # Check the transport flags before trusting an equally stale HTTPS response.
     enabled = bool(settings.get("naive_port"))
-    if "mihomo-naive.yaml" in docs or (enabled and "compat.yaml" in docs):
-        raise RuntimeError("NaiveProxy 仍有旧版独立订阅文件。")
     if not enabled and "type: naive" not in docs["clash.yaml"]:
         return
     import yaml
@@ -555,12 +549,15 @@ def verify_naive(settings, docs):
 
 
 def web_evidence(settings, directory=LIVE):
-    docs = {f.name: f.read_text(encoding="utf-8") for f in directory.glob("*.yaml")}
-    for name in ("shadowrocket.txt", "shadowrocket.conf"):
-        if (directory / name).is_file():
-            docs[name] = (directory / name).read_text(encoding="utf-8")
-    if "clash.yaml" not in docs:
+    # A rollback runs the previous release's own validator in a fresh interpreter.
+    # Never read or request a stray credential file as a subscription.
+    if any(f.suffix in (".yaml", ".conf", ".txt") and f.name not in ("clash.yaml", "wg.conf")
+           for f in directory.iterdir()):
+        raise RuntimeError("检测到多余的旧订阅文件，请用当前安装包覆盖升级。")
+    path = directory / "clash.yaml"
+    if path.is_symlink() or not path.is_file():
         raise RuntimeError("缺少完整订阅。")
+    docs = {"clash.yaml": path.read_text(encoding="utf-8")}
     verify_naive(settings, docs)
     leaf = None
     assets = False

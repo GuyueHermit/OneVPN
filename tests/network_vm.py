@@ -3,7 +3,6 @@ import contextlib
 import hashlib
 import http.client
 import http.server
-import json
 from pathlib import Path
 import socket
 import ssl
@@ -82,8 +81,7 @@ def check_policy(conn, original):
     pid = lambda service: run("systemctl", "show", "-p", "MainPID", "--value", service).strip()
     core, sock = pid(svc.CORE), conn.sock
     before = (svc.LIVE / "server.json").read_bytes()
-    filenames = ["clash.yaml"] + (["mihomo-bdp.yaml"] if "hy2" in cfg["nodes"] else [])
-    docs = {(t, name): fetch(t, name) for t in (cred["token"], peer("phone")) for name in filenames}
+    docs = {t: fetch(t, "clash.yaml") for t in (cred["token"], peer("phone"))}
     hop = (svc.LIVE / "hop.json").read_bytes()
     redirect = run("nft", "-nn", "list", "table", "inet", app.exposure.NFT)
 
@@ -99,29 +97,29 @@ def check_policy(conn, original):
         still_connected()
         assert (svc.LIVE / "hop.json").read_bytes() == hop
         assert run("nft", "-nn", "list", "table", "inet", app.exposure.NFT) == redirect
-        for (token, filename), before_doc in docs.items():
+        for token, before_doc in docs.items():
             expected = yaml.safe_load(before_doc)
             hy = next(x for x in expected["proxies"] if x["type"] == "hysteria2")
             assert hy.pop("hop-interval") == 30
             assert hy.pop("ports")
-            assert yaml.safe_load(fetch(token, filename)) == expected
+            assert yaml.safe_load(fetch(token, "clash.yaml")) == expected
         web = pid(svc.WEB)
         cli("subscription", "--hy2-client", "fixed")
         assert pid(svc.WEB) == web
         cli("subscription", "--hy2-client", "auto")
-        assert all(fetch(*key) == body for key, body in docs.items())
+        assert all(fetch(key, "clash.yaml") == body for key, body in docs.items())
         still_connected()
         cli("install", "--health-check", "off")
         still_connected()
         for key in docs:
-            assert len(yaml.safe_load(fetch(*key))["proxy-groups"]) == 1
+            assert len(yaml.safe_load(fetch(key, "clash.yaml"))["proxy-groups"]) == 1
         web = pid(svc.WEB)
         cli("subscription", "--health-check", "off")
         assert pid(svc.WEB) == web
         cli("subscription", "--health-check", "all", "--ads", "off", "--probe", "cloudflare")
         still_connected()
         for key in docs:
-            data = yaml.safe_load(fetch(*key))
+            data = yaml.safe_load(fetch(key, "clash.yaml"))
             assert "onevpn-ads" not in data["rule-providers"]
             assert data["proxy-groups"][1]["url"] == app.p.CHECK_URLS["cloudflare"]
     finally:
@@ -129,7 +127,7 @@ def check_policy(conn, original):
             "--hy2-client", "auto")
     still_connected()
     assert app.read_state() == original
-    assert all(fetch(*key) == body for key, body in docs.items())
+    assert all(fetch(key, "clash.yaml") == body for key, body in docs.items())
     print("PASS policy changes, same socket and core, unchanged retry, original main and phone restored", flush=True)
 
 

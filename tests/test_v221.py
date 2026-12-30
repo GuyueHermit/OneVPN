@@ -130,7 +130,7 @@ class History(Isolated):
             self.assertNotIn(("udp", port), p.bindings(old))
             self.assertEqual(app.previous_ports(old) - set(p.bindings(active)), {("udp", port)})
             self.assertEqual(app.previous_ports(active), set(p.bindings(active)))
-            web = p.web_config(old, "test", "cert", "key", {})["apps"]["http"]["servers"]["subscription"]
+            web = p.web_config(old, "test", "cert", "key", {"clash.yaml": "proxies: []"})["apps"]["http"]["servers"]["subscription"]
             self.assertEqual(web["protocols"], ["h1", "h2"])
 
     def test_hy2_keeps_same_number_as_web(self):

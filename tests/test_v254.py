@@ -1,13 +1,10 @@
 """Regression coverage for IP identities, upgrades and background checks."""
-import base64
 import copy
 import json
 from pathlib import Path
-import re
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
 
@@ -31,30 +28,18 @@ class SaferDefaults(unittest.TestCase):
         return onevpn.check_params(args, old)
 
     def check_groups(self, docs, keys):
-        for file in ("clash.yaml", "mihomo-bdp.yaml", "compat.yaml", "shadowrocket.yaml"):
-            if file not in docs:
-                continue
-            doc = yaml.safe_load(docs[file])
-            manual, *automatic = doc["proxy-groups"]
-            names = [n["name"] for n in doc["proxies"]]
-            self.assertEqual(manual["type"], "select")
-            self.assertEqual(manual["proxies"], [g["name"] for g in automatic] + names + ["DIRECT"])
-            expected = {name for name in names if any(name.endswith(p.NODES[k][2]) for k in keys)}
-            self.assertEqual([g["type"] for g in automatic], ["fallback", "url-test"] if expected else [])
-            for group in automatic:
-                self.assertTrue(group["lazy"])
-                self.assertEqual(set(group["proxies"]), expected)
-                self.assertEqual(len(expected), len(group["proxies"]))
-            self.assertIn("RULE-SET,onevpn-ads,REJECT", doc["rules"])
-        legacy = docs["shadowrocket.conf"]
-        pattern = re.search(r"policy-regex-filter=([^,\n]+)", legacy)[1]
-        # The legacy share format supports fewer protocols than the YAML export.
-        links = base64.b64decode(docs.get("shadowrocket.txt", "")).decode().splitlines()
-        names = [unquote(urlsplit(link).fragment) for link in links]
-        matched = {name for name in names if re.match(pattern, name)}
+        doc = yaml.safe_load(docs["clash.yaml"])
+        manual, *automatic = doc["proxy-groups"]
+        names = [n["name"] for n in doc["proxies"]]
+        self.assertEqual(manual["type"], "select")
+        self.assertEqual(manual["proxies"], [g["name"] for g in automatic] + names + ["DIRECT"])
         expected = {name for name in names if any(name.endswith(p.NODES[k][2]) for k in keys)}
-        self.assertEqual(matched, expected or set(names))
-        self.assertEqual("OneVPN = url-test," in legacy, bool(expected))
+        self.assertEqual([g["type"] for g in automatic], ["fallback", "url-test"] if expected else [])
+        for group in automatic:
+            self.assertTrue(group["lazy"])
+            self.assertEqual(set(group["proxies"]), expected)
+            self.assertEqual(len(expected), len(group["proxies"]))
+        self.assertIn("RULE-SET,onevpn-ads,REJECT", doc["rules"])
 
     def test_ip_and_domain_handshake_consistent_across_exports(self):
         for host in ("8.8.8.8", "vpn.example.org"):
@@ -66,13 +51,10 @@ class SaferDefaults(unittest.TestCase):
             self.assertEqual(inbound["tls"].get("server_name", ""), "" if p.is_ip(host) else host)
             self.assertEqual(inbound["tls"]["reality"]["handshake"]["server"], "127.0.0.1")
             self.assertNotIn("onevpn.invalid", str(docs))
-            for file in ("proxies.yaml", "clash.yaml", "compat.yaml", "shadowrocket.yaml", "mihomo-bdp.yaml"):
-                proxies = yaml.safe_load(docs[file])["proxies"]
-                node = next(n for n in proxies if n["type"] == "vless")
-                self.assertEqual(node["servername"], host)
-                self.assertFalse(any(n.get("skip-cert-verify") for n in proxies))
-            uri = base64.b64decode(docs["shadowrocket.txt"]).decode().splitlines()[0]
-            self.assertEqual(parse_qs(urlsplit(uri).query)["sni"], [host])
+            proxies = yaml.safe_load(docs["clash.yaml"])["proxies"]
+            node = next(n for n in proxies if n["type"] == "vless")
+            self.assertEqual(node["servername"], host)
+            self.assertFalse(any(n.get("skip-cert-verify") for n in proxies))
 
     def test_old_seven_survive_upgrade_without_checking_optional_nodes(self):
         old = config("--only", ",".join(self.old_nodes))
@@ -93,7 +75,7 @@ class SaferDefaults(unittest.TestCase):
             docs = p.render(cfg, cred, "cert", "key")
             self.check_groups(docs, ())
             self.assertIn("手动选择", p.import_route(cfg, cred["token"])["handle"][0]["body"])
-            self.assertNotIn("generate_204", docs["shadowrocket.conf"])
+            self.assertNotIn("generate_204", docs["clash.yaml"])
 
     def test_explicit_checks_are_scoped_to_each_subscription(self):
         cfg = config("--only", ",".join(self.old_nodes), "--health-check", "ss, anytls")
