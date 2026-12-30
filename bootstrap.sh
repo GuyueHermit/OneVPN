@@ -47,7 +47,7 @@ onevpn_options() {
     while (( $# )); do
         case "$1" in
             --version|--plan|--help|-h) preview=1 ;;
-            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
+            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--enable-ufw|--no-ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
             --host|--email|--cert|--key|--mode|--health-check|--probe|--client-ipv6|--hy2-client|--ads|--allow-domain|--remove-domain|--only|--port|--hy2-hop|--egress|--bbr|--cache)
                 if (( $# < 2 )) || [[ "$2" == -* || -z "$2" ]]; then
                     echo "安装选项缺少参数，请运行 --help。" >&2

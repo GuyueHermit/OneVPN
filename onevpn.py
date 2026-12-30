@@ -27,6 +27,7 @@ import certs
 import deployment
 import downloads
 import exposure
+import firewall as fw
 import kernel
 import performance
 import portal
@@ -40,7 +41,7 @@ from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, 
 SOURCE = Path(__file__).resolve().parent
 VERSION = "v2.7.1"
 MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
-           "deployment.py", "performance.py", "exposure.py", "downloads.py", "renewal.py", "removal.py",
+           "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
 CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
@@ -93,7 +94,13 @@ def parser():
     hop.add_argument("--hy2-hop", metavar="auto|START-END", help="新装自动选择 8 个连续 HY2 跳跃端口，需 nft 和云端放行")
     hop.add_argument("--no-hy2-hop", action="store_true", help="关闭受管跳跃，保留固定 HY2 端口")
     deploy.add_argument("--no-http3", action="store_true", help=argparse.SUPPRESS)
-    deploy.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
+    rules = deploy.add_mutually_exclusive_group()
+    rules.add_argument("--ufw", action="store_true", help="给已启用的 UFW 添加所需入站规则")
+    rules.add_argument("--enable-ufw", action="store_true", help="安装后开启 UFW，首次启用需在新 SSH 连接中确认")
+    rules.add_argument("--no-ufw", action="store_true", help="跳过防火墙询问，保留现有规则管理方式")
+    protection = cmds.add_parser("firewall", help="检查、启用和确认主机防火墙")
+    protection.add_argument("operation", choices=("status", "plan", "enable", "confirm", "rollback"),
+                            nargs="?", default="status")
     deploy.add_argument("--egress", choices=p.EGRESS, help="明确指定出口，升级默认保留原策略。单栈不可用时停止")
     tuning = deploy.add_mutually_exclusive_group()
     tuning.add_argument("--no-bbr", action="store_true", help="本次不调整 TCP 和内核")
@@ -1342,6 +1349,8 @@ def install_plan(args, previous, limited=False, credentials=None):
     interactive = not args.plan and sys.stdin.isatty() and not (args.accept_tos or args.cert or args.acme or args.port)
     if limited:
         print("权限受限，未读取已有安装。按全新安装预览，无法确认升级条件。请用 sudo bash OneVPN.sh --plan 核对升级。")
+        if args.enable_ufw or args.ufw:
+            print("未检查防火墙或 SSH 端口，须在目标主机以 root 预览。")
         return cfg, interactive
     previous_family = previous.get("egress", "dual") if previous else None
     available = network_status()
@@ -1387,7 +1396,9 @@ def install_plan(args, previous, limited=False, credentials=None):
             print("自动选择 HY2 跳跃范围，请在云安全组额外放行 UDP %d-%d。" % tuple(span))
     print("订阅和下载使用 HTTPS（HTTP/2，兼容 HTTP/1.1），网页仅监听 TCP。")
     if args.plan:
-        exposure.plan(cfg, svc.ports_for(cfg), args.ufw, preview=True)
+        ports = svc.ports_for(cfg)
+        trial_fw = fw.offer(ports, explicit=args.enable_ufw, preview=True)
+        exposure.plan(cfg, ports, args.ufw or args.enable_ufw and not trial_fw, preview=True)
         show_capacity(cfg, credentials, supplied=bool(args.cert))
     return cfg, interactive
 
@@ -1400,10 +1411,14 @@ def execute_command(args, resources):
         inspect_performance(args)
         return
     op = args.action
+    if (op in ("install", "uninstall") or op == "kernel" and args.operation == "install") and fw.pending():
+        raise RuntimeError("防火墙待确认，请先运行 sudo onevpn firewall status，再确认或回退。")
     if op == "uninstall":
         return uninstall()
     if op == "status":
         performance.notice()
+        if fw.pending():
+            fw.status()
         if removal.pending():
             print(removal.remaining(removal.pending()))
     limited = op == "install" and args.plan and (not sys.platform.startswith("linux") or os.geteuid() != 0)
@@ -1448,8 +1463,10 @@ def execute_command(args, resources):
         if cfg.get("challenge") == "tls":
             print("已为证书签发和续期预留 TCP 443，订阅使用 TCP " + str(cfg["ports"]["web"]) + "。")
         print("请在云安全组放行  " + svc.port_summary(cfg), flush=True)
-        network_docs = firewall(cfg, ports) if args.ufw else exposure.plan(
-            cfg, ports, interactive=not args.accept_tos and sys.stdin.isatty())
+        ask = not (args.accept_tos or args.no_ufw or args.ufw) and sys.stdin.isatty()
+        trial_fw = fw.offer(ports, interactive=ask, explicit=args.enable_ufw)
+        add = args.ufw or args.enable_ufw and not trial_fw
+        network_docs = firewall(cfg, ports) if add else exposure.plan(cfg, ports, interactive=ask)
         protected = set()
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
@@ -1463,6 +1480,10 @@ def execute_command(args, resources):
     else:
         cfg = previous
 
+    if op == "firewall":
+        if args.operation == "enable" and kernel.read_state().get("phase") == "trial":
+            raise RuntimeError("请先确认或回退内核试启动。")
+        return fw.command(args.operation, cfg, svc.ports_for(cfg))
     if op == "device":
         device(args, cfg, cred)
     elif op == "egress":
@@ -1588,7 +1609,10 @@ def execute_command(args, resources):
                 print(migration_notice(previous, cfg))
         if op != "renew":
             urls(cfg, cred)
-        if op == "install" and not args.no_bbr:
+        if op == "install" and trial_fw:
+            print("OneVPN 已安装。现在单独设置主机防火墙。", flush=True)
+            fw.activate(ports, trial_fw)
+        elif op == "install" and not args.no_bbr:
             kernel.offer(args.bbr, previous is None and interactive)
 
 
@@ -1600,7 +1624,7 @@ def readonly(args):
             or args.action == "subscription" and (args.plan or not policy_requested(args))
             or args.action == "performance" and (args.plan or args.operation == "status")
             or args.action == "install" and args.plan
-            or args.action == "kernel" and args.operation in ("plan", "status"))
+            or args.action in ("kernel", "firewall") and args.operation in ("plan", "status"))
 
 
 def interrupted_removal(action, *, preview):

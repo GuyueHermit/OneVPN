@@ -86,6 +86,7 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 已启用 WG、HY2、OpenVPN 和 HTTPS，无独立设备 | `priority`、`integrity`、`integrity -- --burst` | P1 对照、只读查询、文件和快速重启 |
 | 已启用 WG 和 HY2 跳跃，实验 CA 和私钥在本机 | `revocation` | TLS 过期、续签失败、旧设备拒绝和保留设备连接 |
 | 无 OneVPN 安装、有双栈防火墙和独立测试网卡 | `firewall` | UFW 规则缺失与端口交接 |
+| UFW 未启用、允许独立 SSH 登录的专用测试机 | `firewall_activation` | 启用、回退及卸载。每个阶段须从新的 SSH 连接单独运行 |
 | 具备实验 CA 和两个内核 | `udp_routing`、`udp_routing -- --burst` | 独立网络空间内按标签和规则日志核对路径 |
 | 启用 Naive，无独立设备 | `health -- --repeat 20` | 分设备数统计激活、回滚耗时和连接数 |
 | 已安装、无托管 UFW 和跳跃，UDP 未调优，带 `/root/.onevpn-lab` 标记 | `retry` | 切换配置后强制中断，连续两次恢复失败，解除故障后再核对配置及系统参数 |
@@ -95,6 +96,8 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 内核、tc、wsproto 和 h11 固定版本 | `application` | 单次应用会话实验，参数见[脚本](tests/application_vm.py) |
 | 推荐配置、IPv4 出口、HY2 跳跃、无独立设备 | `endurance` | 持续请求以及单独发起的维护事件 |
 | 连续观察，不同故障分别计时 | `soak` | 默认 86400 秒，`--output` 指向新的 JSONL 文件 |
+
+`firewall_activation` 只在可丢弃且使用独立 SSH 连接的虚拟机内运行。每次从新 SSH 会话运行 `python3 -B tests/firewall_activation_vm.py --disposable-qemu 阶段名`，依次执行 `start`、`interrupt`、`open`、`confirm`、`filter`、`remove`。`start` 用伪终端实测回车跳过、同意开启和手动回退，`interrupt` 在 UFW 开启后立即强制终止进程。测试真实超时或重启另用一轮 `open`，随后执行 `expired`，再从 `open` 继续。最后一阶段会卸载实验环境中的 OneVPN，请再用新连接核对 SSH 仍可登录。
 
 要在两种内核上逐一核对主账号与独立设备的新连接，可先运行 `python3 -B tests/verify.py vm --disposable-qemu --case identity`，再追加 `-- --concord` 运行一次。两种客户端用各自的命令和本地证书校验参数，不会跳过 TLS 验证。
 

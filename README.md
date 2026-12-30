@@ -35,7 +35,10 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 | 检测到公网 IP，或请输入服务器公网 IPv4 或域名 | 告诉电脑和手机去哪里连接 | 和服务器详情页一致就**直接回车**。不同或没检测到，就填刚才记下的公网 IPv4 |
 | 同意条款并开始安装？ | 申请保护订阅链接的 HTTPS 证书，之后自动续期 | 阅读 [Let’s Encrypt 条款](https://letsencrypt.org/repository/)，同意后输入 `y` 并回车 |
 | 选择代理访问网站时使用的出口 | 决定服务器用 IPv4 还是 IPv6 访问网站 | **直接回车**保留默认设置。即使只检测到一种网络，问是否禁用另一种时也可以回车 |
-| 检测到 UFW，允许放行缺少的端口？ | 允许设备通过服务器自带的防火墙连接 | 核对列出的端口，同意后输入 `y` 并回车 |
+| 安装成功后开启 UFW 防火墙？ | 首次启用会先保留 SSH 和 OneVPN 端口，其他服务可能无法从外部访问 | 先核对端口。只有 OneVPN 的专用服务器可输入 `y`，回车保持现状 |
+| 检测到 UFW，允许放行缺少的端口？ | 已开启防火墙时，只询问缺少的 OneVPN 端口 | 核对后输入 `y` 并回车 |
+
+**首次开启防火墙时，请保留原来的窗口。** 看到「UFW 已临时开启」后，用同一账号另开一个 SSH 连接，在 5 分钟内执行 `sudo onevpn firewall confirm`。如果连不上，等它自动撤销，或在原窗口运行 `sudo onevpn firewall rollback`。云安全组仍需单独放行。[检查与回退方法](docs/advanced.md#ufw-放行与撤销)
 
 精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 Trojan TLS 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 AnyTLS、TUIC v5、Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
 

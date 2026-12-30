@@ -221,13 +221,14 @@ def preflight(names):
 
 
 def stop(units):
+    import firewall
     import kernel
     import services as svc
-    enabled = (svc.TIMER, kernel.TIMER, svc.CORE, svc.WEB)
+    enabled = (svc.TIMER, kernel.TIMER, firewall.TIMER, svc.CORE, svc.WEB)
     for name in enabled:
         if name in units:
             svc.ctl("disable", name)
-    for name in (svc.TIMER, kernel.TIMER, svc.RENEW, "onevpn-boot-check.service", svc.CORE, svc.WEB,
+    for name in (svc.TIMER, kernel.TIMER, firewall.TIMER, firewall.SERVICE, svc.RENEW, "onevpn-boot-check.service", svc.CORE, svc.WEB,
                  "onevpn-hop.service", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE):
         if name in units:
             svc.ctl("stop", name)

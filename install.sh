@@ -8,7 +8,7 @@ onevpn_options() {
     while (( $# )); do
         case "$1" in
             --version|--plan|--help|-h) preview=1 ;;
-            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
+            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--enable-ufw|--no-ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
             --host|--email|--cert|--key|--mode|--health-check|--probe|--client-ipv6|--hy2-client|--ads|--allow-domain|--remove-domain|--only|--port|--hy2-hop|--egress|--bbr|--cache)
                 if (( $# < 2 )) || [[ "$2" == -* || -z "$2" ]]; then
                     echo "安装选项缺少参数，请运行 --help。" >&2
@@ -23,7 +23,7 @@ onevpn_options() {
 }
 
 onevpn_start() {
-    local wanted='b78befa587b2273ff76b6dcb993195ea5b8e20691f14fd5848f1f43a8ba34d2f'
+    local wanted='49096f6144d780db8e478fd521d0ac77cc98bbe54cedfde0a797b6a7e3df4728'
     local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh'
     local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.7.1/OneVPN.sh'
     local file='' script_dir='' preview=0

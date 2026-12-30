@@ -147,6 +147,20 @@ Steam 清单随 OneVPN 版本更新，参考 [Steam 域名清单](https://github
 
 ### UFW 放行与撤销
 
+交互安装会检查 UFW。若未开启，安装器列出实际 SSH 监听端口、OneVPN 端口和可能受影响的其他监听服务。回车保留现状。无交互终端、使用 `--accept-tos` 或 `--no-ufw` 时跳过询问，现有受管规则继续按端口变化维护。已安装的主机可随时单独检查和开启。
+
+```bash
+sudo onevpn firewall status
+sudo onevpn firewall plan
+sudo onevpn firewall enable
+```
+
+- 适合用 OpenSSH 管理的专用服务器。先确认云控制台可用，检查 SSH 和其他业务是否需要额外来源限制。存在自定义防火墙规则、独立防火墙服务、旧的受限放行或无法核实 SSH 时，自动启用会停止。请手动维护这类主机的策略。
+- 选择开启或指定 `--enable-ufw` 后，OneVPN 安装和自检先完成。缺少 UFW 或核对规则所需的 nft 工具时会通过 APT 安装，保留已安装的软件包。再次预检后先放行实际 SSH 和 OneVPN 端口，再启用 UFW。要求 IPv4 和 IPv6 的默认入站及转发策略均为拒绝，出站允许。其他监听服务不会自动放行。这样做不会更改云安全组。
+- **保留原窗口**，用同一账号新建 SSH 连接，核实订阅和其他必要服务后，5 分钟内执行 `sudo onevpn firewall confirm`。开启 SSH 复用时可用 `ssh -o ControlMaster=no -o ControlPath=none …` 另建连接。原连接或复用会话无法确认。若 SSH 主机密钥不符，请先核实主机身份。
+- 立即撤销请执行 `sudo onevpn firewall rollback`。超时、首次启用中断或确认前重启时，独立的 systemd 定时器会停用本次开启的 UFW，移除仍可核实归属的本次新增规则。每约 10 秒检查一次。若 systemd 或磁盘故障导致回退失败，需通过云控制台检查 `systemctl status onevpn-firewall-guard.service` 和 `ufw status verbose`。等待确认期间请勿更改防火墙，暂停软件更新、卸载和安装新内核。
+- 确认后，SSH 放行和防火墙在卸载 OneVPN 后仍保留。SSH 端口变更时，务必先为新端口配置安全的访问范围，验证能登录后手动收回旧端口授权。
+
 `--ufw` 仅用于已启用 UFW 的服务器，先用 `sudo onevpn install --plan --ufw` 核对。预览只读核对持久规则与当前 IPv4、IPv6 放行。出站、转发和来源端口不算入站目标。已保存却未生效的规则会单独提示，先核对差异，避免重置整套防火墙。确认管理 UFW 后，先放行本次[证书验证](https://letsencrypt.org/docs/challenge-types/)需要的 TCP 80 或 443，其余规则随部署生效。签发或部署中断时，恢复程序会撤销本次新增且仍能确认归属的放行。成功后保留验证端口供续期。
 
 发现受管规则缺失时，交互安装可确认恢复，无人值守安装请先核对预览，再用 `sudo onevpn install --ufw` 补齐。修改过的受管规则或冲突的拒绝规则会阻止需要改写这些规则的操作。已有外部规则不会被接管，请用 `sudo ufw status numbered` 自行确认来源、顺序与适用范围。
@@ -332,7 +346,7 @@ sudo onevpn device url phone
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh -o OneVPN.sh
-echo 'b78befa587b2273ff76b6dcb993195ea5b8e20691f14fd5848f1f43a8ba34d2f  OneVPN.sh' | sha256sum -c -
+echo '49096f6144d780db8e478fd521d0ac77cc98bbe54cedfde0a797b6a7e3df4728  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

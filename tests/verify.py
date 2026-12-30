@@ -21,7 +21,7 @@ BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
             "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
             "transports", "revocation", "health", "firewall", "udp_routing", "integrity", "kernel", "measurement",
-            "endurance", "priority", "application", "retry", "openvpn", "rule_host")
+            "endurance", "priority", "application", "retry", "openvpn", "rule_host", "firewall_activation")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 
@@ -78,6 +78,8 @@ def cases(args):
         if args.case == "application":
             prefix = ("unshare", "--net", "--")
             needs += ("SB", "MIHOMO", "CONCORD", "CADDY", "openssl", "ip", "tc", "unshare", "wsproto", "h11")
+        if args.case == "firewall_activation":
+            needs += ("systemctl", "ss", "ip", "nft", "openssl", "ufw", "curl")
         if args.case == "priority":
             needs += ("openssl", "systemctl")
         yield args.case, (*prefix, *PY, f"tests/{args.case}_vm.py", *operation), timeout, needs

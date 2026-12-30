@@ -194,6 +194,10 @@ def challenge(cfg):
 
 
 def network_rules(attr):
+    if attr == "ufw":
+        import firewall
+        if firewall.pending():
+            return "warn", "UFW 待确认，请在新 SSH 连接执行 sudo onevpn firewall confirm，超时自动撤销"
     rules = exposure.load(svc.LIVE)
     if not rules.get(attr):
         return "na", "未托管此类规则"

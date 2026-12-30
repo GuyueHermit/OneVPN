@@ -13,6 +13,7 @@ import ssl
 import subprocess
 import time
 from pathlib import Path
+import firewall
 import kernel
 import portal
 
@@ -82,7 +83,7 @@ WantedBy=multi-user.target
 
 
 def service_files():
-    return {**kernel.unit_files(), WEB: service(WEB), CORE: service(CORE),
+    return {**kernel.unit_files(), **firewall.units(), WEB: service(WEB), CORE: service(CORE),
             DOWNLOAD_SOCKET: f"""{MARKER}
 [Unit]
 Description=OneVPN client downloads (local socket)
