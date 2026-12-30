@@ -6,7 +6,7 @@
 
 ## 同一台设备、同一地址，只换规则
 
-独立设备开启 Hysteria 2 与 HTTPS CONNECT，OneClash 保持「规则」模式。把同一份测试身份分别交给 v2.7.0 和 v2.7.1 生成配置。逐项解析后，唯一差异是 `rules` 由 51 条变成 83 条。通过同一个实验 HTTPS 地址先后返回两份文件，确认服务端确实已送出新版本。选择 HTTPS CONNECT，使用另一个 Android 应用向同一目的地址发送 TCP 和 UDP。
+独立设备开启 Hysteria 2 与 HTTPS CONNECT，OneClash 保持「规则」模式。把同一份测试身份分别交给 v2.7.0 和 v2.7.1 早期候选 ce57fd7 生成配置。逐项解析后，唯一差异是 `rules` 由 51 条变成 83 条。通过同一个实验 HTTPS 地址先后返回两份文件，确认服务端确实已送出新版本。选择 HTTPS CONNECT，使用另一个 Android 应用向同一目的地址发送 TCP 和 UDP。
 
 | CSV 行号 n | 当时的操作 | TCP 到达方式 | UDP 到达方式 |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@
 | Android-x86 64 位 ISO | `f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e` |
 | OneClash x86_64 APK | `686b5173026d4362145df92bc81184fcceaf6400a926b7af1280eb1f876c7988` |
 | APK 内的 libmihomo.so | `5e98b763b385268655ac85a922fe1409f64d0795c11a758f674f186d6e118b35` |
-| OneVPN.sh | `7e5937025b6650b40a1dbe9b52bcef8cdeb6be99965c5c627dc8c53b6145f840` |
+| OneVPN.sh（早期候选 ce57fd7） | `7e5937025b6650b40a1dbe9b52bcef8cdeb6be99965c5c627dc8c53b6145f840` |
 
 [测试源文件](../../tests/interop/android/)给出独立应用、实验接收端和配对脚本。没有发布测试身份、签名密钥或带密钥的配置。复现要点如下。
 

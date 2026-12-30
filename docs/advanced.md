@@ -106,7 +106,11 @@ sudo onevpn subscription --ads on                       # 恢复过滤
 
 客户端先处理局域网、常用国内服务和 Steam 例外，然后按 [MetaCubeX 广告域名表](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 拒绝匹配的连接，最后处理通用国内外分流。过滤只对客户端接管的流量生效。它不解密 HTTPS，也无法区分同一域名下的正常内容和广告。
 
-Mihomo 通过 OneVPN 请求广告域名、中国大陆域名、[常用境外域名](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 和中国大陆 IP 规则，分别缓存为 `onevpn-ads`、`onevpn-geosite-cn`、`onevpn-proxy-web`、`onevpn-geoip-cn` 四份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/)，每 24 小时检查更新。首次下载失败时，已有的内置规则继续生效，尚未下载的名单暂不参与匹配。请检查节点连接并刷新规则集。更新失败会保留旧缓存。
+订阅中所有远程规则都指向当前订阅服务器。Mihomo 直连该服务器获取广告域名、中国大陆域名、[常用境外域名](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geosite) 和中国大陆 IP 规则，分别缓存为 `onevpn-ads`、`onevpn-geosite-cn`、`onevpn-proxy-web`、`onevpn-geoip-cn` 四份 [MRS 规则集](https://wiki.metacubex.one/config/rule-providers/)，每 24 小时检查更新。首次下载失败时，已有的内置规则继续生效，尚未下载的名单暂不参与匹配。请检查订阅服务器是否可达、服务器能否访问上游，再刷新规则集。更新失败会保留旧缓存。
+
+同一身份的客户端拿到完全相同的 `clash.yaml`。服务器只按请求头协商规则数据。识别到 `Shadowrocket` 时提供 [RULE-SET 文本](https://github.com/LOWERTOP/Shadowrocket/wiki#规则集url)，其他请求返回标准 MRS。规则地址不含订阅令牌。下载进程只从 [MetaCubeX 的四个固定来源](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo) 获取规则，不跟随跳转，不向上游发送客户端请求头或订阅路径。关闭广告过滤后，订阅只引用另外三份。
+
+服务器端按需下载，在工作进程内缓存一小时。上游故障时，同一进程可继续使用不超过 24 小时的缓存。进程空闲退出或重启后，需要重新访问上游。规则集与安装包分别限制并发，规则数据不占用安装包磁盘配额。
 
 规则模式先处理上表中的直连例外、广告过滤和国内域名，再匹配 `gfw.mrs` 和订阅内置的常用域名，最后检查中国大陆 IP。这样 YouTube、Fast.com、Pinterest 及部分图片和视频服务在没有远程缓存时也能按域名选路。[Mihomo 的目标 IP 规则](https://wiki.metacubex.one/config/rules/#no-resolve)可能触发 DNS 查询，未分类域名仍然通过这一层保留国内 IP 直连。全局模式跳过规则。HTTP/3 等 UDP 连接可能还需要在本机内核解析目标地址。
 
@@ -274,7 +278,7 @@ OneClash 的网页分段下载只使用当前站点。Windows Chrome 和 Edge �
 
 在 iPhone 或 iPad 上用 Safari 打开通用链接，点「一键导入」，在 Shadowrocket 中确认下载并选用配置。无法唤起时，复制同一个链接，在「配置 → ＋」中粘贴。
 
-小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
+小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。旧配置提示 `cn.mrs` 无法连接或显示 0/4 时，先更新远程配置，再点「编译配置」。若仍指向 GitHub，请用通用链接重新导入。核对「规则集 URL」达到 4/4，关闭广告过滤时为 3/3。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
 同一身份在不同客户端收到的 YAML 内容完全一致。主账号在精简、推荐、完整模式下默认包含 **2、5、14 个节点**。已启用的 Naive、OpenVPN 和其他节点都原样保留。独立设备只包含支持独立身份的节点。客户端实际支持的协议、分流、广告过滤、DNS 和自动测速能力可能不同。
 
@@ -524,6 +528,7 @@ sudo onevpn doctor --client /path/to/client.json --json
 | --- | --- |
 | `sudo onevpn url` | 查看主订阅链接 |
 | `sudo onevpn doctor` | 分层诊断，默认不联网、不执行修复 |
+| `sudo onevpn firewall` | 查看主机防火墙和待确认状态，参见 [UFW 放行与撤销](#ufw-放行与撤销) |
 | `sudo onevpn cache` | 查看本机安装包缓存和配额 |
 | `sudo onevpn status` | 查看安装模式、系统默认 TCP 拥塞控制、服务状态、端口、证书剩余时间和最近续期结果 |
 | `sudo onevpn subscription` | 查看自动测速范围、检测网址、广告过滤和例外列表 |

@@ -168,7 +168,8 @@ def timeout():
 
 def expired(seconds=335):
     end = time.monotonic() + seconds
-    while fw.pending() and time.monotonic() < end:
+    # The journal is unlinked before systemd finishes disabling the timer.
+    while (fw.pending() or svc.active(fw.TIMER)) and time.monotonic() < end:
         time.sleep(1)
     control()
     assert not svc.active(fw.TIMER)

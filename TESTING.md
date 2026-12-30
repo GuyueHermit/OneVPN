@@ -58,9 +58,11 @@ python tests/verify.py browser --json "$out/browser.json"
 python tests/verify.py engine --json "$out/engine.json"
 ```
 
-Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`failover --quick`、`routing --snapshot` 和 `cold_rules --snapshot`。另以 Mihomo 执行 `dns_failover`，共 11 项。`--quick` 只验证行为，不能用来报告默认探测周期下的恢复耗时。
+Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`failover --quick`、`routing --snapshot`、`rule_mirror` 和 `cold_rules --snapshot`。另以 Mihomo 执行 `dns_failover`，共 13 项。`--quick` 只验证行为，不能用来报告默认探测周期下的恢复耗时。
 
 每个身份只有 `clash.yaml`。在同一隔离环境中，可用 `python tests/smoke.py --shadowrocket --ip --recommended --naive` 检查 Shadowrocket 请求头收到的订阅。脚本逐字节核对通用 YAML，再交给实际代理内核。浏览器检查唤起链接、复制和无脚本交互。以上均不能代替 iPhone 或 iPad 真机导入。9 个退役地址见[反向测试清单](tests/subscription_paths.py)。升级测试要求主账号及独立设备请求这些地址均为 404。
+
+用 [rule_mirror.py](tests/rule_mirror.py) 分别检查两套内核读取订阅域名下的规则。装好推荐模式、自备证书和独立测试设备后，可用 [rule_host_vm.py](tests/rule_host_vm.py) 复测实际 Caddy、systemd 套接字和下载工作进程。用 `--disposable-qemu --snapshot 目录` 指定离线样本。目录包含 `geoip-cn`、`geosite-cn`、`geosite-gfw`、`geosite-category-ads` 各自的 `.mrs` 和 `.list`。只对上游地址作测试替换，分别检查主账号、设备、两种响应格式、并发、条件请求、失败重试与跳转拒绝。
 
 分流测试先让本地规则源返回 503，验证冷启动行为，再恢复下载。文件校验通过后，还需在回环控制接口核对各规则集已装载。每条策略请求只发一次。广告拦截还须取得该次请求对应的规则名与 REJECT 日志。测试使用临时密钥，生产配置不开放此测试接口。
 
@@ -86,6 +88,7 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 受控门户、有独立设备且空缓存 | `portal`、`portal -- --pressure`、`portal -- --slow` | 55 个包、配额、并发、慢读和慢上游 |
 | 已启用 WG、HY2、OpenVPN 和 HTTPS，无独立设备 | `priority`、`integrity`、`integrity -- --burst` | P1 对照、只读查询、文件和快速重启 |
 | 已启用 WG 和 HY2 跳跃，实验 CA 和私钥在本机 | `revocation` | TLS 过期、续签失败、旧设备拒绝和保留设备连接 |
+| 推荐模式、有独立设备和本地规则样本 | `rule_host -- --snapshot 目录` | 同一身份的两种规则格式和跨身份隔离 |
 | 无 OneVPN 安装、有双栈防火墙和独立测试网卡 | `firewall` | UFW 规则缺失与端口交接 |
 | UFW 未启用、允许独立 SSH 登录的专用测试机 | `firewall_activation` | 启用、回退及卸载。每个阶段须从新的 SSH 连接单独运行 |
 | 具备实验 CA 和两个内核 | `udp_routing`、`udp_routing -- --burst` | 独立网络空间内按标签和规则日志核对路径 |

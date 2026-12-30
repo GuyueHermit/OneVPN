@@ -179,6 +179,6 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 若从更早的纯 IP 版本升级，看到 REALITY 握手名称变更提示时，请在每台设备刷新订阅，单独导入的 REALITY 节点需要重新导入。
 
-小火箭用户可在「配置」里刷新已有的通用订阅。如果用的是旧专用地址，请用 Safari 打开新链接，选择 Shadowrocket 并重新导入。
+**小火箭提示 `cn.mrs` 无法连接，或「规则集 URL」显示 0/4 时**，先在「配置」中更新远程配置，再点「编译配置」。新版从自己的订阅服务器取规则。默认检查 4/4，关闭广告过滤时检查 3/3，最后将「全局路由」设为「配置」。如果仍看到 `raw.githubusercontent.com`，请用 Safari 重新导入原来的 `clash.yaml`。旧专用地址需要换为通用链接。
 
 [进阶设置与技术说明](docs/advanced.md) · [性能与测速](PERFORMANCE.md) · [测试记录](TESTING.md) · [GitHub Releases](https://github.com/GuyueHermit/OneVPN/releases)
