@@ -1225,7 +1225,7 @@ def legacy_files(web):
     return result
 
 
-def plan(manifest, web, installed):
+def plan(manifest, web, installed, *, available=None):
     """Derive the active and previous generations and retire older, unmodified files only."""
     if (ROOT.is_symlink() or ROOT.exists() and (not ROOT.is_dir() or os.name == "posix"
             and (ROOT.stat().st_mode & 0o022 or ROOT.stat().st_uid != os.geteuid()))
@@ -1247,9 +1247,12 @@ def plan(manifest, web, installed):
                 or hashlib.sha256(path.read_bytes()).hexdigest() != name.split(".")[0]):
             raise RuntimeError("检测到被替换的门户静态资源，保留现场，请核对 " + name)
         if name in previous and name not in data:
-            if not path.is_file():
+            if path.is_file():
+                data[name] = path.read_bytes()
+            elif available and name in available:
+                data[name] = available[name]
+            else:
                 raise RuntimeError("上一版门户静态资源缺失，请先恢复备份。")
-            data[name] = path.read_bytes()
     for name, content in data.items():
         if not valid_name(name) or hashlib.sha256(content).hexdigest() != name.split(".")[0]:
             raise ValueError("门户资源摘要不符。")

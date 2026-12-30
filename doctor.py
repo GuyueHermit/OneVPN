@@ -120,10 +120,8 @@ def programs(app):
 def candidate(app, cfg, cred):
     pem = app.live_pem()
     files = profiles.render(cfg, cred, pem["certificate"], pem["key"])
-    for name, data in files.items():
-        target = svc.LIVE / name
-        if target.is_symlink() or target.read_bytes() != data.encode("utf-8"):
-            return "fail", "由当前策略和凭据重新生成的候选内容与磁盘不一致"
+    if not app.matches_render(files):
+        return "fail", "由当前策略和凭据重新生成的候选内容与磁盘不一致"
     return "pass", "主配置、设备配置和订阅与本版渲染一致"
 
 
@@ -169,11 +167,13 @@ def history(app, cfg):
     issue = renewal.report(svc.DATA, cfg, expires, svc.RENEW)
     record = renewal.read(svc.DATA, cfg)
     fresh = renewal.freshness(svc.DATA, cfg, record)
-    hours = int((ssl.cert_time_to_seconds(expires) - time.time()) // 3600)
+    seconds = ssl.cert_time_to_seconds(expires) - time.time()
     state = {"first": "待首次检查", "fresh": "未逾期", "overdue": "已逾期", "severe": "严重逾期",
-             "clock": "时钟异常", "catchup": "开机补跑期"}[fresh]
-    details = f"{state}，连续失败 {record.get('failures', 0)} 次，证书剩余 {hours} 小时"
-    return ("fail" if issue else "warn" if fresh == "overdue" or hours <= renewal.WARN_HOURS else "pass"), details
+             "clock": "时钟异常", "catchup": "开机补跑期", "unknown": "无法确认时效"}[fresh]
+    details = f"{state}，连续失败 {record.get('failures', 0)} 次，证书剩余 {seconds/3600:.1f} 小时"
+    if fresh == "unknown" and seconds > 0 and issue.startswith("没有可核验"):
+        return "unknown", details
+    return ("fail" if issue else "warn" if fresh == "overdue" or seconds <= renewal.WARN_HOURS * 3600 else "pass"), details
 
 
 def challenge(cfg):
@@ -194,6 +194,8 @@ def network_rules(attr):
         return "pass", "受管规则与实际状态相符"
     if "unknown" in issues.values():
         return "unknown", "防火墙未运行、工具不可用或无权读取"
+    if unloaded := [v.split("-", 1)[-1] for v in issues.values() if v.startswith("unloaded")]:
+        return "fail", "UFW 持久配置仍在，运行规则缺失，涉及 " + "、".join(sorted(set(unloaded)))
     return "fail", "受管规则缺失、冲突或被修改"
 
 
@@ -265,6 +267,9 @@ def checks(report, app, cfg, cred):
     test(2, "timer", "续期计划", schedule, "自动续期可能停止", "请核对 systemctl status onevpn-renew.timer。")
     test(2, "renewal", "证书与续期历史", lambda: history(app, cfg), "证书可能不能按期更换",
          "请运行 sudo onevpn status 查看记录，核对验证端口或外部签发工具后再续期。")
+    if "ovpn" in cfg["nodes"]:
+        test(2, "openvpn", "OpenVPN 独立证书", lambda: app.ovpn_status(cred["ovpn"]),
+             "原生客户端可能无法建立新连接", "核对最近轮换时间，重新导入 client.ovpn。")
     test(2, "challenge", "验证端口", lambda: challenge(cfg), "下次签发可能失败", "请核对占用者和续期进程。")
     test(2, "ufw", "UFW", lambda: network_rules("ufw"), "主机入站规则可能不符",
          "请核对 ufw show added，缺失时先预览 sudo onevpn install --plan --ufw。")

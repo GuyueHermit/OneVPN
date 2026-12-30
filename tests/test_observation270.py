@@ -86,8 +86,10 @@ class Staleness(Local):
         self.assertFalse(renewal.report(self.root, self.cfg, "test", app.RENEW))
 
     def test_b10_first_install_and_timer(self):
-        self.assertEqual(renewal.freshness(self.root, self.cfg, {}), "first")
+        self.assertEqual(renewal.freshness(self.root, self.cfg, {}), "unknown")
+        self.assertIn("无法确认时效", renewal.report(self.root, self.cfg, "test", app.RENEW))
         renewal.mark_start(self.root, self.cfg)
+        self.assertEqual(renewal.freshness(self.root, self.cfg, {}), "first")
         with patch.object(renewal.time, "time", return_value=self.now+renewal.SEVERE+1):
             self.assertEqual(renewal.freshness(self.root, self.cfg, {}), "severe")
         with patch.object(renewal.subprocess, "check_output",

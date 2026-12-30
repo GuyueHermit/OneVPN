@@ -256,9 +256,10 @@ def undo(values, nonce=None):
             if data["before"] != values or (nonce is not None and data["nonce"] != nonce):
                 raise ValueError("回滚事务与现存记录不匹配")
             revert(data)
+        return True
     except ValueError as exc:
-        # Never prevent a software rollback just because the admin edited sysctl.d.
         print(conflict(exc))
+        return False
 
 
 def recover(protected=None):
@@ -322,7 +323,7 @@ def restore(preview=False):
         data = record()
         if not data:
             print("没有受管 UDP 参数。")
-            return
+            return True
         if incomplete(data):
             print(guidance(data))
         for k in rollback_keys(data):
@@ -331,10 +332,12 @@ def restore(preview=False):
         if not preview:
             revert(data)
             print("已移除受管 UDP 配置，保留其他系统设置。")
+        return True
     except (ValueError, OSError) as exc:
         print(conflict(exc))
         if not preview and isinstance(exc, OSError):
             raise
+        return False
 
 
 def counters():

@@ -269,6 +269,7 @@ class Firewall(Isolated):
         self.ports = {("tcp", 80): "acme"}
         self.lines = []
         self.read = self.mock(fw, "ufw_state", return_value=self.lines)
+        self.mock(fw, "ufw_enabled", return_value=True)
         self.write = self.mock(fw, "run", return_value="Status: active\n")
         self.mock(fw.shutil, "which", return_value="/usr/sbin/ufw")
         fw.LIVE.mkdir()

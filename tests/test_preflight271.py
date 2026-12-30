@@ -132,7 +132,8 @@ class Plans(unittest.TestCase):
         with patch.object(app, "DATA", self.root), patch.object(app, "LIVE", self.root / "current"), \
              patch.object(os, "geteuid", return_value=0), patch.object(app.deployment, "JOURNAL", self.root / "pending"), \
              patch.object(removal, "pending", return_value=None), patch.object(app, "setup_dirs") as setup, \
-             patch.object(app.deployment, "recover") as recovery, patch.object(app, "execute") as run:
+             patch.object(app.deployment, "recover") as recovery, patch.object(app, "preflight_installation"), \
+             patch.object(app, "execute") as run:
             for cmd in commands:
                 with patch.object(sys, "argv", ["onevpn", *cmd.split()]):
                     app.main()

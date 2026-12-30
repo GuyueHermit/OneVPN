@@ -103,16 +103,26 @@ def standalone():
 
 
 def inspect_units(names):
+    from services import resource_limits
     for name in names:
         probe = subprocess.run(["systemctl", "show", name, "-p",
                                 "LoadState,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload"],
                                text=True, timeout=8, capture_output=True)
         info = dict(line.split("=", 1) for line in probe.stdout.splitlines() if "=" in line)
         path = UNITS / name
+        overrides = set(info.get("DropInPaths", "").split())
+        # A unit that has never been loaded can still have local overrides.
+        local = {str(file) for file in (UNITS / (name + ".d")).glob("*.conf")}
+        for item in sorted(overrides | local):
+            if not name.endswith(".service") or not resource_limits(item):
+                raise RuntimeError(f"{name} 存在无法确认的附加定义 {item}，请核对 systemctl cat {name}。")
+            print("保留服务资源限制", item)
+        if info.get("NeedDaemonReload") == "yes" or path.is_file() and not local <= overrides:
+            raise RuntimeError(f"{name} 有待加载的配置，请先核对并运行 sudo systemctl daemon-reload。")
         if (not path.exists() and info.get("LoadState") == "not-found"
-                and info.get("ActiveState") == "inactive" and not info.get("DropInPaths")):
+                and info.get("ActiveState") == "inactive"):
             continue
-        if (probe.returncode or info.get("LoadState") != "loaded" or info.get("DropInPaths")
+        if (probe.returncode or info.get("LoadState") != "loaded" or path.is_symlink()
                 or info.get("FragmentPath") != str(path) or info.get("NeedDaemonReload") != "no"):
             raise RuntimeError(f"无法确认 {name} 归属或服务有自定义配置，请核对 systemctl cat 和 daemon-reload。")
 
@@ -183,12 +193,14 @@ def preflight(names):
         programs[str(downloads.QUOTA)] = fingerprint(downloads.QUOTA)
     recorded = exposure.load(svc.LIVE)
     actual = exposure.current_network(svc.LIVE, {})
+    review = {}
     for key, tag in recorded.get("ufw", {}).items():
         if not re.fullmatch(r"\d{1,5}/(tcp|udp)", key) or not re.fullmatch(r"OneVPN-[a-f0-9]{16}", tag):
             raise ValueError("防火墙记录受损，请先核对。")
         if key == "22/tcp":
             actual.get("ufw", {}).pop(key, None)
         if key not in actual.get("ufw", {}):
+            review[key] = tag
             print("跳过缺失、已变更或受保护的 UFW 规则", key)
     if recorded.get("hop"):
         exposure.nft_body(recorded["hop"])
@@ -196,7 +208,7 @@ def preflight(names):
     refs = {name: fingerprint(DATA / current / name) for name in ("hop.json", "ufw.json")}
     return dict(schema=1, step="ufw", programs=programs, units=units, refs=refs, set=current,
                 cli=fingerprint(CLI), helper=[fingerprint(Path(__file__))[0], 0o755],
-                rules=actual.get("ufw", {}), hop=recorded.get("hop"))
+                rules=actual.get("ufw", {}), review=review, hop=recorded.get("hop"))
 
 
 def stop(units):
@@ -215,6 +227,25 @@ def stop(units):
             raise RuntimeError(f"{name} 仍在运行。")
 
 
+def save_review(entries):
+    """Retain evidence of unresolved rules. Never use it to authorize a deletion."""
+    if not entries:
+        return
+    import deployment
+    path = DATA / "ufw-review.json"
+    if path.is_symlink():
+        raise RuntimeError("UFW 待核对清单被重定向。")
+    prior = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(prior, dict):
+        raise ValueError("UFW 待核对清单格式不符。")
+    for key, tag in entries.items():
+        if not re.fullmatch(r"[0-9]{1,5}/(tcp|udp)", key) or not re.fullmatch(r"OneVPN-[0-9a-f]{16}", tag):
+            raise ValueError("待核对的 UFW 规则记录无效。")
+        prior[tag] = key
+    deployment.atomic(path, json.dumps(prior, sort_keys=True))
+    print("请自行核对保留的 UFW 记录", "、".join(sorted(entries)), path)
+
+
 def step(log):
     import bbr
     import deployment
@@ -231,11 +262,19 @@ def step(log):
             if fingerprint(UNITS / name) != stamp:
                 raise RuntimeError(f"卸载期间服务定义 {name} 发生变化。")
     if stage == "ufw":
+        unresolved = dict(log.get("review", {}))
+        if log["rules"]:
+            before = exposure.ufw_state()
+            unresolved.update((key, tag) for key, tag in log["rules"].items()
+                              if not exposure.owned(before, key, tag) and exposure.matches(before, key))
+        save_review(unresolved)
         exposure.allow_diff(log["rules"], {})
         if log["rules"]:
             lines = exposure.ufw_state()
             if any(exposure.owned(lines, key, tag) for key, tag in log["rules"].items()):
                 raise RuntimeError("仍有受管 UFW 放行规则。")
+            save_review({key: tag for key, tag in log["rules"].items()
+                         if any(tag in line for line in lines)})
     elif stage == "hop":
         exposure.redirect(log["hop"], None)
         if log["hop"] and exposure.nft_present():

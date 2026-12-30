@@ -292,6 +292,7 @@ class Renewal(Local):
             self.assertIn("TCP 80", issue)
         self.assertIn("TCP 443", renewal.report(self.root, dict(self.cfg, challenge="tls"), "test", app.RENEW))
         self.assertIn("外部", renewal.report(self.root, dict(self.cfg, cert="x"), "test", app.RENEW))
+        renewal.mark_start(self.root, self.cfg)
         for good in ("ok", "unseen", "running"):
             service.return_value = good
             self.assertFalse(renewal.report(self.root, self.cfg, "test", app.RENEW))
@@ -299,6 +300,9 @@ class Renewal(Local):
         self.assertIn("严重", renewal.report(self.root, self.cfg, "test", app.RENEW))
 
     def test_no_false_check_success_after_failed_renewal_or_broken_socket(self):
+        renewal.mark_start(self.root, self.cfg)
+        for name, body in self.files().items():
+            (self.live / name).write_bytes(body.encode())
         self.mock(renewal, "timer_status", return_value=dict(enabled=True, active=True, next="12:00 UTC"))
         self.mock(app, "read_state", return_value=(self.cfg, self.cred))
         self.mock(app, "live_pem", return_value=self.pem)

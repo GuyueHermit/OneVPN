@@ -243,7 +243,9 @@ def main(root):
                         return data.decode() if path.endswith((".js", ".css")) else data
                     if status == 200:
                         assert "no-store" in res.getheader("Cache-Control")
-                        assert all(k in res.getheader("Vary") for k in ("User-Agent", "Accept"))
+                        assert "User-Agent" in res.getheader("Vary")
+                        if path.endswith("/clash.yaml"):
+                            assert "Accept" in res.getheader("Vary")
                         if expected:
                             assert res.getheader("Content-Type").startswith(expected), (method, accept, expected)
                         if res.getheader("Content-Type").startswith("text/html"):

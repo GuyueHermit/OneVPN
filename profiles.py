@@ -204,6 +204,17 @@ def bindings(settings, pending=()):
     return used
 
 
+def handoff(previous, settings):
+    """Identify cross-process transfers. TCP and UDP on one number are distinct."""
+    if not previous:
+        return set()
+    old, new = bindings(previous), bindings(settings)
+    if previous.get("web_h3"):
+        old["udp", previous["ports"]["web"]] = "web"
+    return {key for key in old.keys() & new.keys()
+            if "acme" not in (old[key], new[key]) and (old[key] == "web") != (new[key] == "web")}
+
+
 def random_key():
     return base64.b64encode(secrets.token_bytes(32)).decode()
 

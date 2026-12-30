@@ -1,9 +1,13 @@
 """Linux service lifecycle, socket ownership and local HTTPS verification."""
+import contextlib
+import contextvars
 import errno
 import http.client
+import io
 import json
 import os
 import random
+import re
 import socket
 import ssl
 import subprocess
@@ -165,8 +169,34 @@ WantedBy=timers.target
 """}
 
 
+_deadline = contextvars.ContextVar("health_deadline", default=None)
+
+
+@contextlib.contextmanager
+def health_budget(seconds):
+    now = time.monotonic()
+    end = now + seconds
+    if _deadline.get() is not None:
+        end = min(end, _deadline.get())
+    token = _deadline.set(end)
+    try:
+        yield end
+    finally:
+        _deadline.reset(token)
+
+
+def remaining(limit, stage):
+    end = _deadline.get()
+    if end is None:
+        return limit
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError(f"{stage} 已超过本次健康检查总时限。")
+    return min(left, limit)
+
+
 def ctl(*args, check=True):
-    return subprocess.run(["systemctl", *args], check=check)
+    return subprocess.run(["systemctl", *args], check=check, timeout=remaining(100, "服务控制"))
 
 
 def active(unit):
@@ -180,6 +210,37 @@ RUNTIME_ISSUES = {"unit": "服务定义被改动或尚未重新加载", "binary"
                   "access": "无法访问服务或进程凭据", "match": "程序、服务定义和加载的配置一致"}
 
 
+# Deliberately small. Never trust Exec*, credential sources, dependencies,
+# identities or environment overrides merely because the main unit matches.
+LIMITS = {"MemoryMax", "MemoryHigh", "TasksMax", "CPUQuota", "CPUWeight", "IOWeight", "LimitNOFILE"}
+
+
+def resource_limits(name):
+    path = Path(name)
+    try:
+        if (not path.is_absolute() or path.suffix != ".conf" or path.is_symlink()
+                or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 16384):
+            return False
+        if os.name == "posix" and any(p.stat().st_uid not in (0, os.geteuid()) or p.stat().st_mode & 0o022
+                                      for p in (path.parent, path)):
+            return False
+        service_section = False
+        for raw in path.read_text(encoding="utf-8").split("\n"):
+            line = raw.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line == "[Service]":
+                service_section = True
+                continue
+            key, sep, value = line.partition("=")
+            if (not service_section or not sep or key.strip() not in LIMITS
+                    or not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?[KMGT%]?|infinity)", value.strip())):
+                return False
+        return True
+    except (ValueError, OSError):
+        return False
+
+
 def runtime_state(unit, candidate=None, binaries=None):
     """Use stable systemd snapshots on both sides of the process credential read."""
     program, document = ("caddy", "web.json") if unit == WEB else ("sing-box", "server.json")
@@ -188,7 +249,7 @@ def runtime_state(unit, candidate=None, binaries=None):
     def snapshot():
         info = subprocess.check_output(["systemctl", "show", unit, "-p",
                                         "MainPID,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload,InvocationID"],
-                                       text=True, timeout=5, stderr=subprocess.DEVNULL)
+                                       text=True, timeout=remaining(5, "加载凭据核对"), stderr=subprocess.DEVNULL)
         return dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
 
     for _ in range(2):
@@ -199,7 +260,8 @@ def runtime_state(unit, candidate=None, binaries=None):
                 return "unknown", "access"
             if pid == "0" or fields["ActiveState"] != "active":
                 result = ("stopped", "inactive")
-            elif (fields.get("NeedDaemonReload") != "no" or fields.get("DropInPaths")
+            elif (fields.get("NeedDaemonReload") != "no"
+                  or not all(resource_limits(n) for n in fields.get("DropInPaths", "").split())
                   or fields.get("FragmentPath") != str(UNITS / unit) or (UNITS / unit).is_symlink()
                   or (UNITS / unit).read_text(encoding="utf-8") != service(unit)):
                 result = ("stale", "unit")
@@ -229,6 +291,7 @@ def running_matches(unit, candidate, binaries):
 
 
 def assert_loaded(strict=True):
+    verified = True
     for unit in (CORE, WEB):
         status, reason = runtime_state(unit)
         if status == "ok":
@@ -238,10 +301,12 @@ def assert_loaded(strict=True):
             message += "。请在主机以 root 核对 /proc 权限后执行 sudo onevpn check。"
             if not strict:
                 print("未能完整核验：" + message)
+                verified = False
                 continue
         else:
             message += "。请核对服务定义和程序版本，修复后执行 sudo onevpn restart。"
         raise RuntimeError(message)
+    return verified
 
 
 def proc_ports():
@@ -262,7 +327,7 @@ def proc_ports():
 
 def service_sockets(unit):
     pid = subprocess.check_output(["systemctl", "show", "-p", "MainPID", "--value", unit],
-                                  text=True).strip()
+                                  text=True, timeout=remaining(5, "监听进程查询")).strip()
     if not pid.isdigit() or pid == "0":
         return set()
     inodes = set()
@@ -479,52 +544,76 @@ def preflight(settings, previous, fixed=(), credentials=None):
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
 
-def verify_web(settings, token, documents, *, leaf=None):
-    context = ssl.create_default_context()
+class ResponseStream(io.RawIOBase):
+    """Recompute the budget before each raw read, even for slowly arriving headers."""
+    def __init__(self, connection):
+        self.connection = connection
+
+    def makefile(self, mode):
+        return io.BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, data):
+        self.connection.settimeout(remaining(4, "HTTPS 响应"))
+        return self.connection.recv_into(data)
+
+
+@contextlib.contextmanager
+def local_response(settings, context, path, agent, leaf=None):
     host = settings["host"]
-    main = documents["clash.yaml"]
-    checks = [("clash.yaml", main, "OneVPN"), ("clash.yaml", main, "Shadowrocket"),
-              ("clash.yaml", None, "OneVPN")]
-    if settings.get("naive_port"):
-        checks.append(("clash.yaml", main, "FlClash/0.9.7"))
-    for filename, expected, agent in checks:
-        path = f"/s/{token if expected is not None else 'invalid'}/{filename}"
-        with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
-            with context.wrap_socket(tcp, server_hostname=host) as conn:
-                if leaf is not None and conn.getpeercert(binary_form=True) != leaf:
-                    raise RuntimeError("当前 HTTPS 服务证书与部署记录不一致。")
-                conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
-                              "Connection: close\r\n\r\n").encode())
-                response = http.client.HTTPResponse(conn)
+    target = ("127.0.0.1", settings["ports"]["web"])
+    with health_budget(5), socket.create_connection(target, timeout=remaining(5, "HTTPS 建连")) as tcp:
+        tcp.settimeout(remaining(5, "TLS 握手"))
+        with context.wrap_socket(tcp, server_hostname=host) as conn:
+            if leaf is not None and conn.getpeercert(binary_form=True) != leaf:
+                raise RuntimeError("当前 HTTPS 服务证书与部署记录不一致。")
+            conn.settimeout(remaining(5, "HTTPS 请求"))
+            conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
+                          "Connection: close\r\n\r\n").encode())
+            with http.client.HTTPResponse(ResponseStream(conn)) as response:
                 response.begin()
-                if expected is None:
-                    if response.status != 404:
-                        raise RuntimeError("无效订阅令牌没有被拒绝。")
-                elif (response.status != 200 or "no-store" not in response.getheader("Cache-Control", "")
-                      or response.read(1024 * 1024) != expected.encode("utf-8")):
-                    raise RuntimeError("HTTPS 订阅校验未通过 " + filename)
+                yield response
+                remaining(5, "HTTPS 校验")
+
+
+def verify_web(settings, token, documents, *, leaf=None, rejected=None, invalid=True, context=None):
+    context = context or ssl.create_default_context()
+    main = documents["clash.yaml"].encode("utf-8")
+    checks = [(token, main, "OneVPN"), (token, main, "Shadowrocket")]
+    if settings.get("naive_port"):
+        checks.append((token, main, "FlClash/0.9.7"))
+    if invalid:
+        checks.append(("invalid", None, "OneVPN"))
+    if rejected:
+        checks.append((rejected, None, "OneVPN"))
+    for identity, expected, agent in checks:
+        with local_response(settings, context, f"/s/{identity}/clash.yaml", agent, leaf) as response:
+            if expected is None:
+                if response.status != 404:
+                    raise RuntimeError("无效或已撤销的订阅令牌没有被拒绝。")
+            elif (response.status != 200 or "no-store" not in response.getheader("Cache-Control", "")
+                  or not response.getheader("Content-Type", "").startswith("text/yaml")
+                  or response.read(len(expected) + 1) != expected):
+                raise RuntimeError("HTTPS 订阅校验未通过 clash.yaml")
 
 
 def verify_assets(settings):
     """Check the live responses and their cache boundary independently of private data."""
     context = ssl.create_default_context()
-    host = settings["host"]
     for name, expected in portal.ASSETS.items():
         path = portal.ROOT / name
         if (portal.ROOT.is_symlink() or path.is_symlink() or not path.is_file()
                 or path.stat().st_size != len(expected) or path.read_bytes() != expected):
             raise RuntimeError("门户资源丢失或被替换，请核对 /opt/onevpn/assets。")
-        with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=4) as tcp:
-            with context.wrap_socket(tcp, server_hostname=host) as conn:
-                conn.sendall((f"GET /assets/{name} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").encode())
-                response = http.client.HTTPResponse(conn)
-                response.begin()
-                if (response.status != 200 or response.getheader("Cache-Control") != "public, max-age=31536000, immutable"
-                        or response.getheader("Referrer-Policy") != "no-referrer"
-                        or response.getheader("Content-Type") != portal.MIME[name.split(".")[-1]]
-                        or response.getheader("X-Content-Type-Options") != "nosniff"
-                        or response.read(len(expected) + 1) != expected):
-                    raise RuntimeError("门户资源内容或响应头异常，请核对 Caddy 配置。")
+        with local_response(settings, context, "/assets/" + name, "OneVPN") as response:
+            if (response.status != 200 or response.getheader("Cache-Control") != "public, max-age=31536000, immutable"
+                    or response.getheader("Referrer-Policy") != "no-referrer"
+                    or response.getheader("Content-Type") != portal.MIME[name.split(".")[-1]]
+                    or response.getheader("X-Content-Type-Options") != "nosniff"
+                    or response.read(len(expected) + 1) != expected):
+                raise RuntimeError("门户资源内容或响应头异常，请核对 Caddy 配置。")
 
 
 def verify_naive(settings, docs):
@@ -571,15 +660,23 @@ def web_evidence(settings, directory=LIVE):
     return docs, leaf, assets
 
 
-def https_health(settings, token, evidence):
+def https_health(settings, token, evidence, rejected=None):
     docs, leaf, assets = evidence
-    verify_web(settings, token, docs, leaf=leaf)
+    verify_web(settings, token, docs, leaf=leaf, **({"rejected": rejected} if rejected else {}))
     if assets:
         verify_assets(settings)
 
 
-def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True):
-    deadline = time.monotonic() + seconds
+def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True, rejected=None):
+    # Nonpositive seconds continues to mean a single attempt (used in tests).
+    with health_budget(seconds if seconds > 0 else 15):
+        result = _health(settings, token, directory, seconds, retired, strict, rejected)
+        remaining(1, "运行状态核验")
+        return result
+
+
+def _health(settings, token, directory, seconds, retired, strict, rejected):
+    deadline = min(time.monotonic() + seconds, _deadline.get())
     evidence = web_evidence(settings, directory)
     while True:
         try:
@@ -594,14 +691,17 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
             stale = [(net, port) for net, port in retired if table.get((net, port), set()) & owned]
             if stale:
                 raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
-            https_health(settings, token, evidence)
+            https_health(settings, token, evidence, **({"rejected": rejected} if rejected else {}))
             break
         except (OSError, RuntimeError, http.client.HTTPException):
-            if time.monotonic() > deadline:
+            # Leave enough time for another attempt. A sleep that consumes
+            # the remaining budget would hide the original diagnostic.
+            if deadline - time.monotonic() <= 0.5:
                 raise
             time.sleep(0.5)
     if directory == LIVE:
-        assert_loaded(strict=strict)
+        return assert_loaded(strict=strict)
+    return True
 
 
 def validate(directory, binaries=BIN, *, readonly=False):

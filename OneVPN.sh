@@ -1307,7 +1307,7 @@ def legacy_files(web):
     return result
 
 
-def plan(manifest, web, installed):
+def plan(manifest, web, installed, *, available=None):
     """Derive the active and previous generations and retire older, unmodified files only."""
     if (ROOT.is_symlink() or ROOT.exists() and (not ROOT.is_dir() or os.name == "posix"
             and (ROOT.stat().st_mode & 0o022 or ROOT.stat().st_uid != os.geteuid()))
@@ -1329,9 +1329,12 @@ def plan(manifest, web, installed):
                 or hashlib.sha256(path.read_bytes()).hexdigest() != name.split(".")[0]):
             raise RuntimeError("检测到被替换的门户静态资源，保留现场，请核对 " + name)
         if name in previous and name not in data:
-            if not path.is_file():
+            if path.is_file():
+                data[name] = path.read_bytes()
+            elif available and name in available:
+                data[name] = available[name]
+            else:
                 raise RuntimeError("上一版门户静态资源缺失，请先恢复备份。")
-            data[name] = path.read_bytes()
     for name, content in data.items():
         if not valid_name(name) or hashlib.sha256(content).hexdigest() != name.split(".")[0]:
             raise ValueError("门户资源摘要不符。")
@@ -1543,6 +1546,17 @@ def bindings(settings, pending=()):
                 raise ValueError(f"NaiveProxy 端口 {port}/{net} 无效或冲突。")
             used[net, port] = "naive"
     return used
+
+
+def handoff(previous, settings):
+    """Identify cross-process transfers. TCP and UDP on one number are distinct."""
+    if not previous:
+        return set()
+    old, new = bindings(previous), bindings(settings)
+    if previous.get("web_h3"):
+        old["udp", previous["ports"]["web"]] = "web"
+    return {key for key in old.keys() & new.keys()
+            if "acme" not in (old[key], new[key]) and (old[key] == "web") != (new[key] == "web")}
 
 
 def random_key():
@@ -2283,11 +2297,15 @@ def install_bins(folder, cache=None, reuse=None):
 ONEVPN_RELEASE_END
 cat > "$src/services.py" <<'ONEVPN_SERVICES_END'
 """Linux service lifecycle, socket ownership and local HTTPS verification."""
+import contextlib
+import contextvars
 import errno
 import http.client
+import io
 import json
 import os
 import random
+import re
 import socket
 import ssl
 import subprocess
@@ -2449,8 +2467,34 @@ WantedBy=timers.target
 """}
 
 
+_deadline = contextvars.ContextVar("health_deadline", default=None)
+
+
+@contextlib.contextmanager
+def health_budget(seconds):
+    now = time.monotonic()
+    end = now + seconds
+    if _deadline.get() is not None:
+        end = min(end, _deadline.get())
+    token = _deadline.set(end)
+    try:
+        yield end
+    finally:
+        _deadline.reset(token)
+
+
+def remaining(limit, stage):
+    end = _deadline.get()
+    if end is None:
+        return limit
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError(f"{stage} 已超过本次健康检查总时限。")
+    return min(left, limit)
+
+
 def ctl(*args, check=True):
-    return subprocess.run(["systemctl", *args], check=check)
+    return subprocess.run(["systemctl", *args], check=check, timeout=remaining(100, "服务控制"))
 
 
 def active(unit):
@@ -2464,6 +2508,37 @@ RUNTIME_ISSUES = {"unit": "服务定义被改动或尚未重新加载", "binary"
                   "access": "无法访问服务或进程凭据", "match": "程序、服务定义和加载的配置一致"}
 
 
+# Deliberately small. Never trust Exec*, credential sources, dependencies,
+# identities or environment overrides merely because the main unit matches.
+LIMITS = {"MemoryMax", "MemoryHigh", "TasksMax", "CPUQuota", "CPUWeight", "IOWeight", "LimitNOFILE"}
+
+
+def resource_limits(name):
+    path = Path(name)
+    try:
+        if (not path.is_absolute() or path.suffix != ".conf" or path.is_symlink()
+                or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 16384):
+            return False
+        if os.name == "posix" and any(p.stat().st_uid not in (0, os.geteuid()) or p.stat().st_mode & 0o022
+                                      for p in (path.parent, path)):
+            return False
+        service_section = False
+        for raw in path.read_text(encoding="utf-8").split("\n"):
+            line = raw.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line == "[Service]":
+                service_section = True
+                continue
+            key, sep, value = line.partition("=")
+            if (not service_section or not sep or key.strip() not in LIMITS
+                    or not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?[KMGT%]?|infinity)", value.strip())):
+                return False
+        return True
+    except (ValueError, OSError):
+        return False
+
+
 def runtime_state(unit, candidate=None, binaries=None):
     """Use stable systemd snapshots on both sides of the process credential read."""
     program, document = ("caddy", "web.json") if unit == WEB else ("sing-box", "server.json")
@@ -2472,7 +2547,7 @@ def runtime_state(unit, candidate=None, binaries=None):
     def snapshot():
         info = subprocess.check_output(["systemctl", "show", unit, "-p",
                                         "MainPID,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload,InvocationID"],
-                                       text=True, timeout=5, stderr=subprocess.DEVNULL)
+                                       text=True, timeout=remaining(5, "加载凭据核对"), stderr=subprocess.DEVNULL)
         return dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
 
     for _ in range(2):
@@ -2483,7 +2558,8 @@ def runtime_state(unit, candidate=None, binaries=None):
                 return "unknown", "access"
             if pid == "0" or fields["ActiveState"] != "active":
                 result = ("stopped", "inactive")
-            elif (fields.get("NeedDaemonReload") != "no" or fields.get("DropInPaths")
+            elif (fields.get("NeedDaemonReload") != "no"
+                  or not all(resource_limits(n) for n in fields.get("DropInPaths", "").split())
                   or fields.get("FragmentPath") != str(UNITS / unit) or (UNITS / unit).is_symlink()
                   or (UNITS / unit).read_text(encoding="utf-8") != service(unit)):
                 result = ("stale", "unit")
@@ -2513,6 +2589,7 @@ def running_matches(unit, candidate, binaries):
 
 
 def assert_loaded(strict=True):
+    verified = True
     for unit in (CORE, WEB):
         status, reason = runtime_state(unit)
         if status == "ok":
@@ -2522,10 +2599,12 @@ def assert_loaded(strict=True):
             message += "。请在主机以 root 核对 /proc 权限后执行 sudo onevpn check。"
             if not strict:
                 print("未能完整核验：" + message)
+                verified = False
                 continue
         else:
             message += "。请核对服务定义和程序版本，修复后执行 sudo onevpn restart。"
         raise RuntimeError(message)
+    return verified
 
 
 def proc_ports():
@@ -2546,7 +2625,7 @@ def proc_ports():
 
 def service_sockets(unit):
     pid = subprocess.check_output(["systemctl", "show", "-p", "MainPID", "--value", unit],
-                                  text=True).strip()
+                                  text=True, timeout=remaining(5, "监听进程查询")).strip()
     if not pid.isdigit() or pid == "0":
         return set()
     inodes = set()
@@ -2763,52 +2842,76 @@ def preflight(settings, previous, fixed=(), credentials=None):
     settings["port_history"] = sorted(used_nodes(previous, credentials).union(settings["nodes"]))
 
 
-def verify_web(settings, token, documents, *, leaf=None):
-    context = ssl.create_default_context()
+class ResponseStream(io.RawIOBase):
+    """Recompute the budget before each raw read, even for slowly arriving headers."""
+    def __init__(self, connection):
+        self.connection = connection
+
+    def makefile(self, mode):
+        return io.BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, data):
+        self.connection.settimeout(remaining(4, "HTTPS 响应"))
+        return self.connection.recv_into(data)
+
+
+@contextlib.contextmanager
+def local_response(settings, context, path, agent, leaf=None):
     host = settings["host"]
-    main = documents["clash.yaml"]
-    checks = [("clash.yaml", main, "OneVPN"), ("clash.yaml", main, "Shadowrocket"),
-              ("clash.yaml", None, "OneVPN")]
-    if settings.get("naive_port"):
-        checks.append(("clash.yaml", main, "FlClash/0.9.7"))
-    for filename, expected, agent in checks:
-        path = f"/s/{token if expected is not None else 'invalid'}/{filename}"
-        with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=5) as tcp:
-            with context.wrap_socket(tcp, server_hostname=host) as conn:
-                if leaf is not None and conn.getpeercert(binary_form=True) != leaf:
-                    raise RuntimeError("当前 HTTPS 服务证书与部署记录不一致。")
-                conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
-                              "Connection: close\r\n\r\n").encode())
-                response = http.client.HTTPResponse(conn)
+    target = ("127.0.0.1", settings["ports"]["web"])
+    with health_budget(5), socket.create_connection(target, timeout=remaining(5, "HTTPS 建连")) as tcp:
+        tcp.settimeout(remaining(5, "TLS 握手"))
+        with context.wrap_socket(tcp, server_hostname=host) as conn:
+            if leaf is not None and conn.getpeercert(binary_form=True) != leaf:
+                raise RuntimeError("当前 HTTPS 服务证书与部署记录不一致。")
+            conn.settimeout(remaining(5, "HTTPS 请求"))
+            conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n"
+                          "Connection: close\r\n\r\n").encode())
+            with http.client.HTTPResponse(ResponseStream(conn)) as response:
                 response.begin()
-                if expected is None:
-                    if response.status != 404:
-                        raise RuntimeError("无效订阅令牌没有被拒绝。")
-                elif (response.status != 200 or "no-store" not in response.getheader("Cache-Control", "")
-                      or response.read(1024 * 1024) != expected.encode("utf-8")):
-                    raise RuntimeError("HTTPS 订阅校验未通过 " + filename)
+                yield response
+                remaining(5, "HTTPS 校验")
+
+
+def verify_web(settings, token, documents, *, leaf=None, rejected=None, invalid=True, context=None):
+    context = context or ssl.create_default_context()
+    main = documents["clash.yaml"].encode("utf-8")
+    checks = [(token, main, "OneVPN"), (token, main, "Shadowrocket")]
+    if settings.get("naive_port"):
+        checks.append((token, main, "FlClash/0.9.7"))
+    if invalid:
+        checks.append(("invalid", None, "OneVPN"))
+    if rejected:
+        checks.append((rejected, None, "OneVPN"))
+    for identity, expected, agent in checks:
+        with local_response(settings, context, f"/s/{identity}/clash.yaml", agent, leaf) as response:
+            if expected is None:
+                if response.status != 404:
+                    raise RuntimeError("无效或已撤销的订阅令牌没有被拒绝。")
+            elif (response.status != 200 or "no-store" not in response.getheader("Cache-Control", "")
+                  or not response.getheader("Content-Type", "").startswith("text/yaml")
+                  or response.read(len(expected) + 1) != expected):
+                raise RuntimeError("HTTPS 订阅校验未通过 clash.yaml")
 
 
 def verify_assets(settings):
     """Check the live responses and their cache boundary independently of private data."""
     context = ssl.create_default_context()
-    host = settings["host"]
     for name, expected in portal.ASSETS.items():
         path = portal.ROOT / name
         if (portal.ROOT.is_symlink() or path.is_symlink() or not path.is_file()
                 or path.stat().st_size != len(expected) or path.read_bytes() != expected):
             raise RuntimeError("门户资源丢失或被替换，请核对 /opt/onevpn/assets。")
-        with socket.create_connection(("127.0.0.1", settings["ports"]["web"]), timeout=4) as tcp:
-            with context.wrap_socket(tcp, server_hostname=host) as conn:
-                conn.sendall((f"GET /assets/{name} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").encode())
-                response = http.client.HTTPResponse(conn)
-                response.begin()
-                if (response.status != 200 or response.getheader("Cache-Control") != "public, max-age=31536000, immutable"
-                        or response.getheader("Referrer-Policy") != "no-referrer"
-                        or response.getheader("Content-Type") != portal.MIME[name.split(".")[-1]]
-                        or response.getheader("X-Content-Type-Options") != "nosniff"
-                        or response.read(len(expected) + 1) != expected):
-                    raise RuntimeError("门户资源内容或响应头异常，请核对 Caddy 配置。")
+        with local_response(settings, context, "/assets/" + name, "OneVPN") as response:
+            if (response.status != 200 or response.getheader("Cache-Control") != "public, max-age=31536000, immutable"
+                    or response.getheader("Referrer-Policy") != "no-referrer"
+                    or response.getheader("Content-Type") != portal.MIME[name.split(".")[-1]]
+                    or response.getheader("X-Content-Type-Options") != "nosniff"
+                    or response.read(len(expected) + 1) != expected):
+                raise RuntimeError("门户资源内容或响应头异常，请核对 Caddy 配置。")
 
 
 def verify_naive(settings, docs):
@@ -2855,15 +2958,23 @@ def web_evidence(settings, directory=LIVE):
     return docs, leaf, assets
 
 
-def https_health(settings, token, evidence):
+def https_health(settings, token, evidence, rejected=None):
     docs, leaf, assets = evidence
-    verify_web(settings, token, docs, leaf=leaf)
+    verify_web(settings, token, docs, leaf=leaf, **({"rejected": rejected} if rejected else {}))
     if assets:
         verify_assets(settings)
 
 
-def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True):
-    deadline = time.monotonic() + seconds
+def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=True, rejected=None):
+    # Nonpositive seconds continues to mean a single attempt (used in tests).
+    with health_budget(seconds if seconds > 0 else 15):
+        result = _health(settings, token, directory, seconds, retired, strict, rejected)
+        remaining(1, "运行状态核验")
+        return result
+
+
+def _health(settings, token, directory, seconds, retired, strict, rejected):
+    deadline = min(time.monotonic() + seconds, _deadline.get())
     evidence = web_evidence(settings, directory)
     while True:
         try:
@@ -2878,14 +2989,17 @@ def health(settings, token, directory=LIVE, seconds=15, retired=(), *, strict=Tr
             stale = [(net, port) for net, port in retired if table.get((net, port), set()) & owned]
             if stale:
                 raise RuntimeError("OneVPN 仍在监听已停用的端口 " + format_ports(stale))
-            https_health(settings, token, evidence)
+            https_health(settings, token, evidence, **({"rejected": rejected} if rejected else {}))
             break
         except (OSError, RuntimeError, http.client.HTTPException):
-            if time.monotonic() > deadline:
+            # Leave enough time for another attempt. A sleep that consumes
+            # the remaining budget would hide the original diagnostic.
+            if deadline - time.monotonic() <= 0.5:
                 raise
             time.sleep(0.5)
     if directory == LIVE:
-        assert_loaded(strict=strict)
+        return assert_loaded(strict=strict)
+    return True
 
 
 def validate(directory, binaries=BIN, *, readonly=False):
@@ -3933,7 +4047,9 @@ def challenge(rules):
     guard_owned()
     TX.mkdir(mode=0o700)
     try:
-        arm({"challenge": rules})
+        import performance
+        arm({"challenge": rules, "boot": performance.boot_id(),
+             "drift": exposure.drift({"hop": exposure.load(LIVE).get("hop")})})
         exposure.allow_diff({}, rules)
         yield
     finally:
@@ -3958,7 +4074,7 @@ def listener_layout(folder):
     return profiles.bindings(settings), settings.get("hy2_hop"), listeners, sites
 
 
-def prepare(candidate, files, udp, *, web_only=False, content_only=False):
+def prepare(candidate, files, udp, *, web_only=False, content_only=False, revoke=False):
     guard_owned()
     early = JOURNAL.exists()
     if early:
@@ -3969,6 +4085,12 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
                installed=Path("/opt/onevpn/onevpn.py").is_file())
     if log["old"]:
         log["baseline"] = snapshot(DATA / log["old"])
+    if revoke:
+        if not content_only or web_only or early or files or udp or not log["old"]:
+            raise RuntimeError("紧急停用只能独立更新现有设备身份。")
+        # This transaction has no file publication or network/system changes.
+        # Once armed, interruption must NEVER re-enable the revoked credentials.
+        log["revocation"] = snapshot(candidate)
     if web_only:
         if not log["old"] or files or udp or fingerprint(candidate / "server.json") != log["baseline"].get("server.json"):
             raise RuntimeError("代理核心配置已变，不能只更新订阅。")
@@ -4002,6 +4124,8 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
         sync(d)
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
     import exposure
+    import performance
+    log["boot"] = performance.boot_id()
     target_network = exposure.load(candidate)
     if content_only or web_only:
         if (early or not log["old"] or files or udp or exposure.load(LIVE) != target_network
@@ -4010,6 +4134,12 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
         log["drift"] = exposure.drift(target_network)
         exposure.report_drift(log["drift"])
     else:
+        if log["old"] and (LIVE / "state.json").is_file() and (candidate / "state.json").is_file():
+            import profiles
+            old_cfg = json.loads((LIVE / "state.json").read_bytes())["settings"]
+            new_cfg = json.loads((candidate / "state.json").read_bytes())["settings"]
+            if profiles.handoff(old_cfg, new_cfg):
+                log["handoff"] = True
         network = [exposure.current_network(LIVE, target_network), target_network]
         if any(network):
             log["network"] = network
@@ -4050,7 +4180,10 @@ def restored_check():
     cfg, cred = onevpn.read_state()
     services.validate(LIVE)
     try:
-        if hasattr(services, "assert_loaded"):
+        if hasattr(onevpn, "verify_endpoints"):
+            if onevpn.verify_endpoints(cfg, cred, strict=False) is False:
+                raise RuntimeError("恢复后无法核实进程加载的凭据，运行 sudo onevpn check 前请先核对 /proc 权限。")
+        elif hasattr(services, "assert_loaded"):
             services.health(cfg, cred["token"], strict=False)
         else:
             services.health(cfg, cred["token"])
@@ -4058,7 +4191,7 @@ def restored_check():
         if exc.verify_code == 10:  # X509_V_ERR_CERT_HAS_EXPIRED
             return EXPIRED
         raise
-    if cred.get("devices"):
+    if cred.get("devices") and not hasattr(onevpn, "verify_endpoints"):
         onevpn.verify_devices(cfg, cred)
     if hasattr(services, "DOWNLOAD_SOCKET"):
         ctl("is-active", "--quiet", services.DOWNLOAD_SOCKET)
@@ -4131,8 +4264,8 @@ def stage_certificate(candidate):
 def helper(*args, timeout):
     # The guard may run from .transaction, the upgrade from /tmp. Import the old modules
     # only after restoring them. A stale process must never reuse its own module cache.
-    return subprocess.run(["/usr/bin/python3", "-IB", str(TX / "verify.py"), *args],
-                          timeout=timeout)
+    frozen = TX / "deployment.py"
+    return subprocess.run(["/usr/bin/python3", "-IB", str(frozen), *args], timeout=timeout)
 
 
 def old_health():
@@ -4169,13 +4302,60 @@ def repair_certificate(log):
         raise RuntimeError("替换后的证书仍然过期。")
 
 
+def finish_revocation(log):
+    """A durable, forward-only decision. Retry both loads after any interruption."""
+    active = current()
+    target = DATA / log["new"]
+    if (active not in (log["old"], log["new"]) or not log["old"] or log["files"] or log["udp"]
+            or "network" in log or not re.fullmatch(r"set-[a-z0-9_]{8}", log["new"])
+            or snapshot(target) != log["revocation"]):
+        raise RuntimeError("撤销目标与记录不符，请核对目录和文件归属。")
+    if active != log["new"]:
+        if snapshot(DATA / log["old"]) != log["baseline"]:
+            raise RuntimeError("配置在撤销期间发生变化，请核对原配置。")
+        switch_to(target)
+    errors = []
+    for unit in (UNITS[1], UNITS[0]):
+        try:
+            ctl("restart", unit)
+            ctl("is-active", "--quiet", unit)
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            errors.append(unit)
+    if errors:
+        raise RuntimeError("已写入停用决定，服务加载未确认 " + "、".join(errors))
+    close()
+
+
+def restore_hop(log):
+    """Same boot restores observed state. Across boots the oneshot may have been skipped."""
+    import exposure
+    import performance
+    if "boot" in log:
+        old, now = log["boot"], performance.boot_id()
+        if not old or not now:
+            if exposure.load(LIVE).get("hop"):
+                raise RuntimeError("无法确认本次启动，已保留 HY2 规则。")
+            return
+        if old == now and "hop" in log.get("drift", {}):
+            issues = exposure.drift({"hop": exposure.load(LIVE).get("hop")})
+            if issues.get("hop") != log["drift"]["hop"]:
+                raise RuntimeError("HY2 规则与操作前现场不一致，请核对现有规则。")
+            exposure.report_drift(issues)
+            return
+    exposure.reconcile_hop()
+
+
 def rollback(repair_tls=False):
     log = json.loads(JOURNAL.read_text())
+    if "revocation" in log:
+        finish_revocation(log)
+        print("已继续上次设备停用并重启服务。请使用 sudo onevpn check 确认运行凭据及 HTTPS。", file=sys.stderr)
+        return True
     import exposure
     if "challenge" in log:
         exposure.allow_diff(log["challenge"], {})
         exposure.verify_restored({}, {"ufw": log["challenge"]})
-        exposure.reconcile_hop()
+        restore_hop(log)
         close()
         print("已撤销本次证书验证的临时放行。", file=sys.stderr)
         return
@@ -4188,41 +4368,73 @@ def rollback(repair_tls=False):
     if repaired and snapshot(DATA / active) != log["repaired_files"]:
         raise RuntimeError("证书修复目录已被修改，保留恢复记录。")
     restart = log["old"] and log["installed"]
-    if restart:
-        # Publishing the original files below may even replace this interpreter's
-        # source with an older deployment.py that does not understand helper mode.
-        atomic(TX / "verify.py", Path(__file__).read_text(encoding="utf-8"))
     if not restart and current() == log["new"]:
         ctl("disable", "--now", *UNITS)
-    for item in reversed(log["files"]):
-        target = Path(item["target"])
-        now = fingerprint(target)
-        if now == item["before"]:
-            continue
-        if now != item["after"]:
-            raise RuntimeError(f"检测到外部修改，保留文件 {target}")
-        if item["before"]:
-            backup = Path(item["staged"] + ".original")
-            if fingerprint(backup) != item["before"]:
+    # Validate the entire restore set before replacing even one program.
+    # Keep independent system settings recoverable despite unrelated failures.
+    errors, progress = [], {}
+
+    def attempt(stage, operation):
+        try:
+            if operation() is False:
+                raise RuntimeError("归属冲突，已保留现场")
+            progress[stage] = "ok"
+            return True
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            progress[stage] = type(exc).__name__
+            errors.append((stage, exc))
+            return False
+
+    def restore_files():
+        todo = []
+        for item in reversed(log["files"]):
+            target = Path(item["target"])
+            now = fingerprint(target)
+            if now == item["before"]:
+                continue
+            if now != item["after"]:
+                raise RuntimeError(f"检测到外部修改，保留文件 {target}")
+            backup = Path(item["staged"] + ".original") if item["before"] else None
+            if backup and fingerprint(backup) != item["before"]:
                 raise RuntimeError(f"备份不完整 {target}")
-            backup.replace(target)
-        else:
-            target.unlink()
-        sync(target.parent)
+            todo.append((target, backup, item))
+        for target, backup, item in todo:
+            if fingerprint(target) != item["after"]:
+                raise RuntimeError(f"恢复期间文件被修改，保留 {target}")
+            if backup:
+                backup.replace(target)
+            else:
+                target.unlink()
+            sync(target.parent)
+
+    files_ok = attempt("受管文件", restore_files)
     if log["udp"]:
         import performance
-        performance.undo(log["udp"], log.get("udp_id"))
-    if log.get("network"):
-        exposure.transition(*reversed(log["network"]), restoring=True)
-    if not repaired:
-        switch_to(DATA / log["old"] if log["old"] else None)
-    if log.get("network"):
-        exposure.verify_restored(*log["network"])
-    elif log.get("old") and (log.get("web_only") or "drift" in log):
-        exposure.reconcile_hop()
-    ctl("daemon-reload")
-    if restart:
+        attempt("UDP 参数", lambda: performance.undo(log["udp"], log.get("udp_id")))
+    network = log.get("network")
+    if network:
+        import performance
+        before, after = network
+        if log["old"] and log.get("boot") and performance.boot_id() not in ("", log["boot"]):
+            old_hop = exposure.load(DATA / log["old"]).get("hop")
+            if old_hop:
+                before = {**before, "hop": old_hop}
+        attempt("网络规则", lambda: exposure.transition(after, before, restoring=True))
+    switched = files_ok and (repaired or attempt("配置与身份", lambda: switch_to(DATA / log["old"] if log["old"] else None)))
+    if switched:
+        if network:
+            attempt("网络核验", lambda: exposure.verify_restored(before, after))
+        elif log.get("old") and (log.get("web_only") or "drift" in log):
+            attempt("HY2 跳跃", lambda: restore_hop(log))
+
+    def restore_services():
+        nonlocal repaired
+        ctl("daemon-reload")
+        if not restart:
+            return
         units = UNITS[:1] if log.get("web_only") and not repaired else UNITS
+        if log.get("handoff"):
+            ctl("stop", UNITS[1])
         ctl("reset-failed", *units)
         if units == UNITS:
             ctl("enable", *UNITS)
@@ -4234,6 +4446,22 @@ def rollback(repair_tls=False):
                 switch_to(DATA / log["old"])
             repair_certificate(log)
             repaired = True
+
+    if switched:
+        attempt("服务与运行凭据", restore_services)
+    else:
+        progress["服务与运行凭据"] = "skipped"
+    if errors:
+        # Keep the original undo data. Persist only stage results, not command
+        # output, paths to credential files, tokens or exceptions.
+        log["recovery"] = progress
+        try:
+            atomic(JOURNAL, json.dumps(log))
+        except OSError:
+            print("无法追加恢复进度，原始恢复记录仍需保留。", file=sys.stderr)
+        done = "、".join(k for k, v in progress.items() if v == "ok") or "无"
+        failed = "、".join(k for k, v in progress.items() if v != "ok")
+        raise RuntimeError(f"已恢复或核验 {done}。待处理 {failed}。{errors[0][1]}") from errors[0][1]
     close()
     print("已恢复上一套程序及配置，旧版健康检查通过。" if restart else "已撤销本次部署。", file=sys.stderr)
     return TLS_REPAIRED if repaired else True
@@ -4244,7 +4472,7 @@ def recover(repair_tls=False):
         try:
             return rollback(repair_tls=repair_tls) or True
         except Exception as exc:
-            raise RuntimeError(f"联合回滚失败，保留 {TX}。请排除故障后运行 systemctl restart {GUARD.name} 并检查日志。{exc}") from exc
+            raise RuntimeError(f"联合回滚失败或停用未完成，保留 {TX}。请排除故障后运行 systemctl restart {GUARD.name} 并检查日志。{exc}") from exc
     return False
 
 
@@ -4518,9 +4746,10 @@ def undo(values, nonce=None):
             if data["before"] != values or (nonce is not None and data["nonce"] != nonce):
                 raise ValueError("回滚事务与现存记录不匹配")
             revert(data)
+        return True
     except ValueError as exc:
-        # Never prevent a software rollback just because the admin edited sysctl.d.
         print(conflict(exc))
+        return False
 
 
 def recover(protected=None):
@@ -4584,7 +4813,7 @@ def restore(preview=False):
         data = record()
         if not data:
             print("没有受管 UDP 参数。")
-            return
+            return True
         if incomplete(data):
             print(guidance(data))
         for k in rollback_keys(data):
@@ -4593,10 +4822,12 @@ def restore(preview=False):
         if not preview:
             revert(data)
             print("已移除受管 UDP 配置，保留其他系统设置。")
+        return True
     except (ValueError, OSError) as exc:
         print(conflict(exc))
         if not preview and isinstance(exc, OSError):
             raise
+        return False
 
 
 def counters():
@@ -4947,7 +5178,9 @@ if __name__ == "__main__":
 ONEVPN_PERFORMANCE_END
 cat > "$src/exposure.py" <<'ONEVPN_EXPOSURE_END'
 """Least-privilege host rules. Only act on known, unmodified OneVPN objects."""
+import configparser
 import json
+import shlex
 import os
 from pathlib import Path
 import re
@@ -5032,34 +5265,108 @@ def redirect(old, new, preview=False):
                 raise RuntimeError("无法确认跳跃规则。")
 
 
-def ufw_state():
+class UfwSnapshot(list):
+    """Persistent rules with distinct, observed unrestricted accepts per family."""
+    def __init__(self, records, families):
+        super().__init__(records)
+        self.families = families
+
+    def absent(self, key):
+        return [family for family, ports in self.families.items() if key not in ports]
+
+
+def ufw_enabled():
     if not shutil.which("ufw"):
-        raise RuntimeError("未找到 UFW，无法确认放行规则。")
-    if not run("ufw", "status").startswith("Status: active"):
+        return False
+    try:
+        lines = Path("/etc/ufw/ufw.conf").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError("无法读取 UFW 启用状态，请核对权限。") from exc
+    state = re.search(r"(?im)^\s*ENABLED\s*=\s*[\"']?(yes|no)[\"']?\s*(?:#.*)?$", lines)
+    if not state:
+        raise RuntimeError("无法确认 UFW 启用状态。")
+    return state[1].lower() == "yes"
+
+
+def ufw_state():
+    if not ufw_enabled():
         raise RuntimeError("UFW 未启用，无法确认放行规则。")
-    return run("ufw", "show", "added").splitlines()
+    records, loaded = inspect_ufw()
+    return records if isinstance(records, UfwSnapshot) else UfwSnapshot(records, {"运行中": loaded})
+
+
+def port_in(spec, key):
+    port, proto = key.split("/")
+    numbers, sep, net = spec.partition("/")
+    if sep and net != proto:
+        return False
+    if not re.fullmatch(r"\d+(?::\d+)?(?:,\d+(?::\d+)?)*", numbers):
+        return None
+    return any(int(item.split(":")[0]) <= int(port) <= int(item.split(":")[-1]) for item in numbers.split(","))
+
+
+def application(name, key):
+    # Only read local UFW profile metadata. An unknown service must not be
+    # mistaken for permission to create a new, unrestricted grant.
+    profiles = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        profiles.read(Path("/etc/ufw/applications.d").glob("*"), encoding="utf-8")
+        if profiles.has_option(name, "ports"):
+            return any(port_in(part.strip(), key) is not False for part in profiles.get(name, "ports").split("|"))
+    except (configparser.Error, OSError, UnicodeError):
+        pass
+    return True
+
+
+def applies(line, key):
+    if not line.strip().startswith("ufw "):
+        return False
+    try:
+        words = shlex.split(line)[1:]
+    except ValueError:
+        return True
+    if "comment" in words:
+        words = words[:words.index("comment")]
+    if not words or words[0] == "route" or words[1:2] == ["out"]:
+        return False
+    if words[0] not in ("allow", "deny", "reject", "limit"):
+        return True
+    if "proto" in words:
+        pos = words.index("proto")
+        if words[pos+1:pos+2] not in ([key.split("/")[1]], ["any"]):
+            return False
+        del words[pos:pos+2]
+    if "to" in words:
+        # A source port is never a destination. A rule with no destination
+        # port may apply to *all* ports for a limited source or interface.
+        target = words[words.index("to")+1:]
+        if "port" in target and target.index("port")+1 < len(target):
+            return port_in(target[target.index("port")+1], key) is not False
+        if "app" in target and target.index("app")+1 < len(target):
+            return application(target[target.index("app")+1], key)
+        return True
+    if "from" in words:
+        return True
+    item = words[-1]
+    match = port_in(item, key)
+    return application(item, key) if match is None else match
 
 
 def matches(lines, key):
-    # Respect existing allows, denials, scoped rules and numeric port ranges.
-    port, proto = key.split("/")
-    matched = []
-    for line in lines:
-        rule = line.partition(" comment ")[0]
-        if re.search(r"\bproto (?:tcp|udp)\b", rule) and f"proto {proto}" not in rule:
-            continue
-        for span, net in re.findall(r"(?<![\d./:,])(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)"
-                                    r"(?:/(tcp|udp))?(?=\s|$)", rule):
-            if net and net != proto:
-                continue
-            if any(int(r.split(":")[0]) <= int(port) <= int(r.split(":")[-1]) for r in span.split(",")):
-                matched.append(line.strip())
-                break
-    return matched
+    return [line.strip() for line in lines if applies(line, key)]
 
 
 def owned(lines, key, tag):
-    return matches(lines, key) in ([f"ufw allow {key} comment '{tag}'"], [f"ufw allow {key} comment {tag}"])
+    # UFW deletes by rule shape. A scoped, outbound or forwarded rule on
+    # this number is not the same rule. Duplicate unscoped rules are ambiguous.
+    same = [s.strip() for s in lines if s.strip().partition(" comment ")[0] == f"ufw allow {key}"]
+    return len(same) == 1 and same[0] in (f"ufw allow {key} comment '{tag}'", f"ufw allow {key} comment {tag}")
+
+
+def require_loaded(lines, key):
+    if isinstance(lines, UfwSnapshot) and (missing := lines.absent(key)):
+        raise RuntimeError(f"UFW 配置中有 {key}，但 {'、'.join(missing)} 未加载这条入站规则。"
+                           "请先核对实际防火墙规则和 SSH 放行，手动修复后重试。未重置 UFW。")
 
 
 def allow_diff(before, after, *, restoring=False):
@@ -5075,6 +5382,7 @@ def allow_diff(before, after, *, restoring=False):
         args = ("allow", key, "comment", tag)
         if key in after:
             if owned(lines, key, tag):
+                require_loaded(lines, key)
                 continue
             if matches(lines, key):
                 if restoring:
@@ -5082,8 +5390,10 @@ def allow_diff(before, after, *, restoring=False):
                     continue
                 raise RuntimeError("UFW 规则已变化，停止添加 " + key)
             run("ufw", *args)
-            if not owned(ufw_state(), key, tag):
+            applied = ufw_state()
+            if not owned(applied, key, tag):
                 raise RuntimeError("无法核验新增 UFW 规则 " + key)
+            require_loaded(applied, key)
         elif owned(lines, key, tag):
             run("ufw", "--force", "delete", *args)
             if owned(ufw_state(), key, tag):
@@ -5103,8 +5413,10 @@ def current_network(folder, target):
     if data.get("ufw"):
         lines = ufw_state()
         for key, tag in data["ufw"].items():
-            if target.get("ufw", {}).get(key) == tag and not owned(lines, key, tag):
-                raise RuntimeError("预检后 UFW 规则已变化，请重新核对 " + key)
+            if target.get("ufw", {}).get(key) == tag:
+                if not owned(lines, key, tag):
+                    raise RuntimeError("预检后 UFW 规则已变化，请重新核对 " + key)
+                require_loaded(lines, key)
         data["ufw"] = {k: v for k, v in data["ufw"].items() if owned(lines, k, v)}
     return data
 
@@ -5123,7 +5435,7 @@ def inspect_ufw():
     if family[1].lower() == "yes":
         checks.append(("ip6tables-save", "ufw6-user-"))
     records = run("ufw", "--dry-run", "show", "added").splitlines()
-    allowed = []
+    allowed = {}
     for binary, prefix in checks:
         lines = run(binary).splitlines()
         if not all(any(s.startswith(":" + prefix + suffix + " ") for s in lines)
@@ -5134,8 +5446,8 @@ def inspect_ufw():
             match = re.fullmatch(r"-A " + prefix + r"input -p (tcp|udp) -m \1 --dport (\d+) -j ACCEPT", line)
             if match:
                 ports.add(f"{match[2]}/{match[1]}")
-        allowed.append(ports)
-    return records, set.intersection(*allowed)
+        allowed["IPv4" if binary == "iptables-save" else "IPv6"] = ports
+    return UfwSnapshot(records, allowed), set.intersection(*allowed.values())
 
 
 def drift(data, *, readonly=False):
@@ -5159,10 +5471,12 @@ def drift(data, *, readonly=False):
             issues["ufw"] = "unknown"
         else:
             for key, tag in data["ufw"].items():
-                if loaded is not None and key not in loaded:
-                    issues["ufw:" + key] = "missing"
-                elif not owned(lines, key, tag):
+                if not owned(lines, key, tag):
                     issues["ufw:" + key] = "conflict" if matches(lines, key) else "missing"
+                elif isinstance(lines, UfwSnapshot) and lines.absent(key):
+                    issues["ufw:" + key] = "unloaded-" + "+".join(lines.absent(key))
+                elif loaded is not None and key not in loaded:
+                    issues["ufw:" + key] = "unloaded"
     return issues
 
 
@@ -5207,13 +5521,16 @@ def plan(cfg, ports, add=False, preview=False, interactive=False):
     rules = old.get("ufw", {})
     desired = {f"{port}/{net}" for net, port in ports}
     keep = {}
-    if add or rules or (desired and shutil.which("ufw") and run("ufw", "status").startswith("Status: active")):
+    if add or rules or desired and ufw_enabled():
         lines = ufw_state()
         missing = []
         conflicts = []
         for key in sorted(desired):
             existing = matches(lines, key)
-            if key in rules and owned(lines, key, rules[key]):
+            if any(re.match(r"ufw (deny|reject|limit)\b", item) for item in existing):
+                conflicts.append(key)
+            elif key in rules and owned(lines, key, rules[key]):
+                require_loaded(lines, key)
                 keep[key] = rules[key]
             elif not existing:
                 missing.append(key)
@@ -5223,9 +5540,13 @@ def plan(cfg, ports, add=False, preview=False, interactive=False):
                 conflicts.append(key)
                 print("保留外部修改的 UFW 规则", key)
             else:
-                print("保留已有 UFW 规则，请自行核对", key)
-                if any(re.search(r"\b(deny|reject|limit)\b", line.partition(" comment ")[0]) for line in existing):
-                    conflicts.append(key)
+                broad = any(s.partition(" comment ")[0] in ("ufw allow " + key, "ufw allow " + key.split("/")[0])
+                            for s in existing)
+                if broad:
+                    require_loaded(lines, key)
+                    print("保留已有 UFW 规则，请自行核对", key)
+                else:
+                    print("UFW 涉及限定来源、接口、地址族、端口范围或未知应用，未扩大放行。请核对入站范围", key)
         if conflicts:
             raise RuntimeError("UFW 规则冲突或归属变化，请先核对 ufw show added 和 ufw status："
                                + ", ".join(conflicts))
@@ -5264,7 +5585,13 @@ def challenge_rules(ports, documents):
 
 
 def transition(old, new, *, restoring=False):
-    redirect(old.get("hop"), new.get("hop"))
+    try:
+        redirect(old.get("hop"), new.get("hop"))
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+        if restoring:
+            # A foreign nft table must never block withdrawal of unrelated grants.
+            allow_diff(old.get("ufw", {}), new.get("ufw", {}), restoring=True)
+        raise
     allow_diff(old.get("ufw", {}), new.get("ufw", {}), restoring=restoring)
 
 
@@ -5273,8 +5600,10 @@ def verify(*, inspect_live=False):
     if data.get("hop") and not (nft_present() and nft_owned(data["hop"])):
         raise RuntimeError("HY2 跳跃规则缺失或已修改，请运行安装器核对。")
     if data.get("ufw"):
-        if any(k.startswith("ufw") for k in drift({"ufw": data["ufw"]}, readonly=inspect_live)):
-            raise RuntimeError("UFW 受管规则不匹配，请核对 ufw show added。")
+        issues = drift({"ufw": data["ufw"]}, readonly=inspect_live)
+        if issues:
+            detail = "、".join(k + " " + v for k, v in issues.items())
+            raise RuntimeError("UFW 受管规则不匹配，请核对持久配置和已加载的入站规则。" + detail)
 
 
 if __name__ == "__main__":
@@ -6185,7 +6514,7 @@ def mark_start(data, cfg):
 def freshness(data, cfg, record):
     stamp = record.get("last") or start_time(data, cfg)
     if not stamp:
-        return "first"
+        return "unknown"
     now = time.time()
     if max(stamp, record.get("success", 0)) > now + 60:
         return "clock"
@@ -6233,8 +6562,10 @@ def track(data, read_state):
                          success=now if state == "ok" else prior.get("success", 0),
                          failures=0 if state == "ok" else missed)
             deployment.atomic(data / "renewal.json", json.dumps(entry))
+            return True
         except (OSError, ValueError, RuntimeError, KeyError):
             print("无法更新续期记录，请检查数据目录及磁盘空间。", file=sys.stderr)
+            return False
 
     save("running")
     try:
@@ -6243,7 +6574,8 @@ def track(data, read_state):
         save("failed")
         raise
     else:
-        save("ok")
+        if save("ok") is False:
+            raise RuntimeError("续期操作已结束，但记录未保存。请核对磁盘空间并重新运行 sudo onevpn renew。")
 
 
 def service_result(unit):
@@ -6297,7 +6629,7 @@ def report(data, cfg, expires, unit, *, timer=None):
         return "无法读取续期记录，请检查数据目录并重新执行 sudo onevpn renew。"
     failures = record.get("failures", 0)
     state = record.get("state")
-    print("检查时效  " + {"fresh": "正常", "first": "等待首次检查", "overdue": "已逾期",
+    print("检查时效  " + {"fresh": "正常", "first": "等待首次检查", "unknown": "缺少时间基准", "overdue": "已逾期",
           "severe": "严重逾期", "catchup": "开机补跑宽限期内", "clock": "系统时钟可能回拨"}[age])
     if record:
         print("最近检查  " + timestamp(record["last"]) + "  ·  " +
@@ -6322,6 +6654,8 @@ def report(data, cfg, expires, unit, *, timer=None):
                 f"修复后可执行 sudo systemctl start {unit}。")
     if timer is not None and not (timer["enabled"] and timer["active"] and timer["next"]):
         return "续期定时器未启用、未运行或无法确认下次计划。请检查 systemctl status onevpn-renew.timer。"
+    if age == "unknown":
+        return "没有可核验的续期起点或近期记录，无法确认时效。请运行 sudo onevpn renew。"
     if age == "clock":
         return "续期记录晚于当前系统时钟，请核对时间同步，校时后执行 sudo onevpn renew。"
     if age == "severe":
@@ -6438,16 +6772,26 @@ def standalone():
 
 
 def inspect_units(names):
+    from services import resource_limits
     for name in names:
         probe = subprocess.run(["systemctl", "show", name, "-p",
                                 "LoadState,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload"],
                                text=True, timeout=8, capture_output=True)
         info = dict(line.split("=", 1) for line in probe.stdout.splitlines() if "=" in line)
         path = UNITS / name
+        overrides = set(info.get("DropInPaths", "").split())
+        # A unit that has never been loaded can still have local overrides.
+        local = {str(file) for file in (UNITS / (name + ".d")).glob("*.conf")}
+        for item in sorted(overrides | local):
+            if not name.endswith(".service") or not resource_limits(item):
+                raise RuntimeError(f"{name} 存在无法确认的附加定义 {item}，请核对 systemctl cat {name}。")
+            print("保留服务资源限制", item)
+        if info.get("NeedDaemonReload") == "yes" or path.is_file() and not local <= overrides:
+            raise RuntimeError(f"{name} 有待加载的配置，请先核对并运行 sudo systemctl daemon-reload。")
         if (not path.exists() and info.get("LoadState") == "not-found"
-                and info.get("ActiveState") == "inactive" and not info.get("DropInPaths")):
+                and info.get("ActiveState") == "inactive"):
             continue
-        if (probe.returncode or info.get("LoadState") != "loaded" or info.get("DropInPaths")
+        if (probe.returncode or info.get("LoadState") != "loaded" or path.is_symlink()
                 or info.get("FragmentPath") != str(path) or info.get("NeedDaemonReload") != "no"):
             raise RuntimeError(f"无法确认 {name} 归属或服务有自定义配置，请核对 systemctl cat 和 daemon-reload。")
 
@@ -6518,12 +6862,14 @@ def preflight(names):
         programs[str(downloads.QUOTA)] = fingerprint(downloads.QUOTA)
     recorded = exposure.load(svc.LIVE)
     actual = exposure.current_network(svc.LIVE, {})
+    review = {}
     for key, tag in recorded.get("ufw", {}).items():
         if not re.fullmatch(r"\d{1,5}/(tcp|udp)", key) or not re.fullmatch(r"OneVPN-[a-f0-9]{16}", tag):
             raise ValueError("防火墙记录受损，请先核对。")
         if key == "22/tcp":
             actual.get("ufw", {}).pop(key, None)
         if key not in actual.get("ufw", {}):
+            review[key] = tag
             print("跳过缺失、已变更或受保护的 UFW 规则", key)
     if recorded.get("hop"):
         exposure.nft_body(recorded["hop"])
@@ -6531,7 +6877,7 @@ def preflight(names):
     refs = {name: fingerprint(DATA / current / name) for name in ("hop.json", "ufw.json")}
     return dict(schema=1, step="ufw", programs=programs, units=units, refs=refs, set=current,
                 cli=fingerprint(CLI), helper=[fingerprint(Path(__file__))[0], 0o755],
-                rules=actual.get("ufw", {}), hop=recorded.get("hop"))
+                rules=actual.get("ufw", {}), review=review, hop=recorded.get("hop"))
 
 
 def stop(units):
@@ -6550,6 +6896,25 @@ def stop(units):
             raise RuntimeError(f"{name} 仍在运行。")
 
 
+def save_review(entries):
+    """Retain evidence of unresolved rules. Never use it to authorize a deletion."""
+    if not entries:
+        return
+    import deployment
+    path = DATA / "ufw-review.json"
+    if path.is_symlink():
+        raise RuntimeError("UFW 待核对清单被重定向。")
+    prior = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(prior, dict):
+        raise ValueError("UFW 待核对清单格式不符。")
+    for key, tag in entries.items():
+        if not re.fullmatch(r"[0-9]{1,5}/(tcp|udp)", key) or not re.fullmatch(r"OneVPN-[0-9a-f]{16}", tag):
+            raise ValueError("待核对的 UFW 规则记录无效。")
+        prior[tag] = key
+    deployment.atomic(path, json.dumps(prior, sort_keys=True))
+    print("请自行核对保留的 UFW 记录", "、".join(sorted(entries)), path)
+
+
 def step(log):
     import bbr
     import deployment
@@ -6566,11 +6931,19 @@ def step(log):
             if fingerprint(UNITS / name) != stamp:
                 raise RuntimeError(f"卸载期间服务定义 {name} 发生变化。")
     if stage == "ufw":
+        unresolved = dict(log.get("review", {}))
+        if log["rules"]:
+            before = exposure.ufw_state()
+            unresolved.update((key, tag) for key, tag in log["rules"].items()
+                              if not exposure.owned(before, key, tag) and exposure.matches(before, key))
+        save_review(unresolved)
         exposure.allow_diff(log["rules"], {})
         if log["rules"]:
             lines = exposure.ufw_state()
             if any(exposure.owned(lines, key, tag) for key, tag in log["rules"].items()):
                 raise RuntimeError("仍有受管 UFW 放行规则。")
+            save_review({key: tag for key, tag in log["rules"].items()
+                         if any(tag in line for line in lines)})
     elif stage == "hop":
         exposure.redirect(log["hop"], None)
         if log["hop"] and exposure.nft_present():
@@ -6759,10 +7132,8 @@ def programs(app):
 def candidate(app, cfg, cred):
     pem = app.live_pem()
     files = profiles.render(cfg, cred, pem["certificate"], pem["key"])
-    for name, data in files.items():
-        target = svc.LIVE / name
-        if target.is_symlink() or target.read_bytes() != data.encode("utf-8"):
-            return "fail", "由当前策略和凭据重新生成的候选内容与磁盘不一致"
+    if not app.matches_render(files):
+        return "fail", "由当前策略和凭据重新生成的候选内容与磁盘不一致"
     return "pass", "主配置、设备配置和订阅与本版渲染一致"
 
 
@@ -6808,11 +7179,13 @@ def history(app, cfg):
     issue = renewal.report(svc.DATA, cfg, expires, svc.RENEW)
     record = renewal.read(svc.DATA, cfg)
     fresh = renewal.freshness(svc.DATA, cfg, record)
-    hours = int((ssl.cert_time_to_seconds(expires) - time.time()) // 3600)
+    seconds = ssl.cert_time_to_seconds(expires) - time.time()
     state = {"first": "待首次检查", "fresh": "未逾期", "overdue": "已逾期", "severe": "严重逾期",
-             "clock": "时钟异常", "catchup": "开机补跑期"}[fresh]
-    details = f"{state}，连续失败 {record.get('failures', 0)} 次，证书剩余 {hours} 小时"
-    return ("fail" if issue else "warn" if fresh == "overdue" or hours <= renewal.WARN_HOURS else "pass"), details
+             "clock": "时钟异常", "catchup": "开机补跑期", "unknown": "无法确认时效"}[fresh]
+    details = f"{state}，连续失败 {record.get('failures', 0)} 次，证书剩余 {seconds/3600:.1f} 小时"
+    if fresh == "unknown" and seconds > 0 and issue.startswith("没有可核验"):
+        return "unknown", details
+    return ("fail" if issue else "warn" if fresh == "overdue" or seconds <= renewal.WARN_HOURS * 3600 else "pass"), details
 
 
 def challenge(cfg):
@@ -6833,6 +7206,8 @@ def network_rules(attr):
         return "pass", "受管规则与实际状态相符"
     if "unknown" in issues.values():
         return "unknown", "防火墙未运行、工具不可用或无权读取"
+    if unloaded := [v.split("-", 1)[-1] for v in issues.values() if v.startswith("unloaded")]:
+        return "fail", "UFW 持久配置仍在，运行规则缺失，涉及 " + "、".join(sorted(set(unloaded)))
     return "fail", "受管规则缺失、冲突或被修改"
 
 
@@ -6904,6 +7279,9 @@ def checks(report, app, cfg, cred):
     test(2, "timer", "续期计划", schedule, "自动续期可能停止", "请核对 systemctl status onevpn-renew.timer。")
     test(2, "renewal", "证书与续期历史", lambda: history(app, cfg), "证书可能不能按期更换",
          "请运行 sudo onevpn status 查看记录，核对验证端口或外部签发工具后再续期。")
+    if "ovpn" in cfg["nodes"]:
+        test(2, "openvpn", "OpenVPN 独立证书", lambda: app.ovpn_status(cred["ovpn"]),
+             "原生客户端可能无法建立新连接", "核对最近轮换时间，重新导入 client.ovpn。")
     test(2, "challenge", "验证端口", lambda: challenge(cfg), "下次签发可能失败", "请核对占用者和续期进程。")
     test(2, "ufw", "UFW", lambda: network_rules("ufw"), "主机入站规则可能不符",
          "请核对 ufw show added，缺失时先预览 sudo onevpn install --plan --ufw。")
@@ -7082,6 +7460,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
+import ssl
 
 import bbr
 import certs
@@ -7661,9 +8041,12 @@ def urls(cfg, cred):
     subscription_links(cfg, cred["token"])
     print("用浏览器打开可下载客户端并一键导入，也可直接粘贴到客户端。")
     print("再次查看请运行 sudo onevpn url")
-    for name in ("wg.conf", "client.ovpn"):
-        if (LIVE / name).exists():
-            print("原生客户端配置  " + str(LIVE / name))
+    for name, content in p.native_files(cfg, cred).items():
+        path = LIVE / name
+        if not path.is_symlink() and path.is_file() and path.read_bytes() == content.encode("utf-8"):
+            print("原生客户端配置  " + str(path))
+        else:
+            print(name + " 缺失或已改变，请先执行 sudo onevpn check。")
 
 
 def policy_requested(args):
@@ -7676,23 +8059,31 @@ def policy_install(args):
         return False
     defaults = vars(parser().parse_args(["install"]))
     if any(value != defaults[key] for key, value in vars(args).items()
-           if key not in (*POLICY_KEYS, "no_bbr", "plan")):
+           if key not in (*POLICY_KEYS, "no_bbr", "plan", "asset_repairs")):
         return False
     return SOURCE == APP or all((APP / name).is_file() and (APP / name).read_bytes() == (SOURCE / name).read_bytes()
                                 for name in MODULES)
 
 
+def matches_render(files):
+    for name, body in files.items():
+        path = LIVE / name
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != body.encode("utf-8"):
+            return False
+    for name in ("wg.conf", "client.ovpn"):
+        if name not in files and ((LIVE / name).is_symlink() or (LIVE / name).exists()):
+            return False
+    return True
+
+
 def unchanged(cfg, cred, files):
     """A no-op requires a matching renderer, disk, live credentials and useful services."""
-    if not all((LIVE / name).is_file() and not (LIVE / name).is_symlink()
-               and (LIVE / name).read_bytes() == body.encode("utf-8") for name, body in files.items()):
+    if not matches_render(files):
         raise RuntimeError("磁盘配置与当前版本不符，请先预览并执行完整升级。")
     for unit in (CORE, WEB, TIMER, svc.DOWNLOAD_SOCKET):
         if not svc.active(unit):
             raise RuntimeError(f"{unit} 未运行，请执行 sudo onevpn check 并修复服务。")
-    svc.health(cfg, cred["token"], seconds=3)
-    if cred.get("devices"):
-        verify_devices(cfg, cred)
+    verify_endpoints(cfg, cred, seconds=3)
     exposure.report_drift(exposure.drift(exposure.load(LIVE)))
 
 
@@ -7797,21 +8188,86 @@ def device(args, cfg, cred):
     elif name not in devices:
         raise ValueError("设备不存在。")
     elif op == "remove":
-        del devices[name]
+        # Never turn a revocation into a repair of unrelated identity drift.
+        import doctor
+        if doctor.candidate(sys.modules[__name__], cfg, cred)[0] != "pass":
+            raise RuntimeError("尚未撤销，当前配置与保存的身份不一致，请先执行 sudo onevpn doctor。")
+        revoked = devices.pop(name)["token"]
     elif op == "rotate":
         devices[name] = p.new_device(devices[name]["slot"])
     if op != "url":
         pem = live_pem()
         p.credentials(cfg["host"], BIN / "sing-box", nodes=p.protocols(cfg), existing=cred)
-        activate(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]))
+        expired = activate(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]), revoke=op == "remove")
     if op == "remove":
-        print("已撤销设备链接和凭据", name)
+        try:
+            svc.assert_loaded()
+            if expired:
+                print("已从运行中的代理和网页凭据移除设备", name)
+                print("网页证书已过期，未通过 HTTPS 验证旧链接。请修复证书并运行 sudo onevpn renew 和 sudo onevpn check。")
+                return
+            verify_endpoints(cfg, cred, rejected=revoked)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("设备停用已写入磁盘，尚未完整核实运行状态或旧链接。"
+                               "请运行 sudo onevpn check 并检查服务。") from exc
+        print("已撤销设备链接和凭据", name, "。已核对运行配置和旧链接拒绝响应。")
     else:
         print("设备", name, "独立节点", p.selection_summary(device_cfg))
         if op == "rotate":
             print("原设备链接及凭据已失效，请重新导入新的 clash.yaml。")
         print("私密订阅，请勿分享")
         subscription_links(cfg, devices[name]["token"])
+
+
+def preflight_installation(*, preview=False):
+    """Keep incompatible systemd overrides and damaged shared files out of the journal."""
+    removal.inspect_units([*svc.service_files(), deployment.GUARD.name])
+    manifest = DATA / "managed.json"
+    if manifest.is_symlink() or portal.ROOT.is_symlink():
+        raise RuntimeError("拒绝使用被重定向的资源目录或安装清单。")
+    if not manifest.is_file():
+        return
+    known = json.loads(manifest.read_bytes())
+    entries = known.get("_programs", {})
+    missing = []
+    for name in known.get("_assets", ()):
+        if not portal.valid_name(name):
+            raise RuntimeError("安装清单中的门户资源名称无效。")
+        path = portal.ROOT / name
+        expected = [path.stem, 0o644]
+        if entries.get(str(path)) != expected or path.is_symlink() or path.exists() and not path.is_file():
+            raise RuntimeError(f"无法确认门户资源归属 {name}。")
+        if not path.exists():
+            missing.append(path)
+        elif deployment.fingerprint(path) != expected:
+            raise RuntimeError(f"门户资源内容或权限发生变化 {name}，请核对安装清单，未切换配置。")
+    if not known.get("_assets"):
+        return
+    if (not portal.ROOT.is_dir() or os.name == "posix" and
+            (portal.ROOT.stat().st_mode & 0o7777 != 0o755 or portal.ROOT.stat().st_uid != os.geteuid())):
+        raise RuntimeError("门户资源目录归属或权限不符，请检查 /opt/onevpn/assets。")
+    repairs = {}
+    for path in missing:
+        content = portal.ASSETS.get(path.name)
+        if content is None and SOURCE != APP:
+            # A new bundle may have different assets. Only use the old renderer
+            # after verifying its code and local import against its manifest.
+            for module in ("portal.py", "downloads.py"):
+                code = APP / module
+                if code.is_symlink() or not code.is_file() or deployment.fingerprint(code) != entries.get(str(code)):
+                    raise RuntimeError("未找到可核验的同版门户资源，请恢复备份。")
+            content = subprocess.check_output([
+                sys.executable, "-IB", "-c", "import sys; sys.path.insert(0,sys.argv[1]); "
+                "import portal; sys.stdout.buffer.write(portal.ASSETS[sys.argv[2]])", str(APP), path.name],
+                stderr=subprocess.DEVNULL, timeout=10)
+        if content is None or hashlib.sha256(content).hexdigest() != path.stem:
+            raise RuntimeError(f"没有与安装清单相符的资源 {path.name}，未切换配置。")
+        repairs[path] = content
+    for path, content in repairs.items():
+        if not preview:
+            deployment.atomic(path, content, 0o644, exclusive=True)
+        print("将从同版资源补齐" if preview else "已从同版资源补齐", path.name)
+    return {path.name: data for path, data in repairs.items()}
 
 
 def check_owned():
@@ -7890,12 +8346,29 @@ def live_pem():
 
 def expiry(pem):
     result = subprocess.run(["openssl", "x509", "-noout", "-enddate"], input=pem,
-                            text=True, capture_output=True, check=True)
+                            text=True, capture_output=True, check=True, timeout=5)
     return result.stdout.strip().split("=", 1)[-1]
 
 
+def ovpn_status(identity):
+    try:
+        dates = {kind: ssl.cert_time_to_seconds(expiry(identity[name])) for kind, name in (
+            ("CA", "ca.crt"), ("服务端", "server.crt"), ("客户端", "client.crt"))}
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+        return "unknown", "OpenVPN 独立证书无法核验，请检查本机配置和 OpenSSL。"
+    left = min(dates.values()) - time.time()
+    status = "fail" if left <= 0 else "warn" if left <= 7 * 86400 else "pass"
+    message = "OpenVPN 证书到期  " + "，".join(f"{kind} {renewal.timestamp(ts)}" for kind, ts in dates.items())
+    if identity.get("rotated"):
+        message += "。最近轮换 " + renewal.timestamp(identity["rotated"]) + "，使用旧文件的设备请重新导入 client.ovpn"
+    if status != "pass":
+        message += ("。已过期" if status == "fail" else "。7 天内到期")
+        message += "，请检查续期任务。轮换后需刷新订阅或重新导入 client.ovpn"
+    return status, message + "。"
+
+
 def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable_bbr=False,
-             binaries=BIN, udp=None):
+             binaries=BIN, udp=None, revoke=False):
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
     try:
         if not install:
@@ -7906,10 +8379,23 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             deployment.atomic(candidate / name, body)
         state = json.dumps({"schema": 1, "settings": cfg, "credentials": cred}, indent=2)
         deployment.atomic(candidate / "state.json", state)
+        expired = False
         if "web.json" in files:
             leaf = json.loads(files["web.json"])["apps"]["tls"]["certificates"]["load_pem"][0]["certificate"]
-            deployment.verify_chain(cfg["host"], leaf)
+            try:
+                deployment.verify_chain(cfg["host"], leaf)
+            except RuntimeError:
+                if not revoke or leaf != live_pem()["certificate"]:
+                    raise
+                deployment.verify_chain(cfg["host"], leaf, expired=True)
+                expired = True
         svc.validate(candidate, binaries)
+        if revoke:
+            if install or web_only or udp:
+                raise RuntimeError("停用设备不能与其他变更同时提交。")
+            log = deployment.prepare(candidate, [], None, content_only=True, revoke=True)
+            deployment.finish_revocation(log)
+            return expired
         reuse_core = install and not udp and svc.running_matches(CORE, candidate, binaries)
         reuse_web = ((install or web_only) and svc.running_matches(WEB, candidate, binaries)
                      and svc.active(svc.DOWNLOAD_SOCKET))
@@ -7927,6 +8413,10 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         if udp:
             performance.apply(udp, log["udp_id"])
         deployment.switch_to(candidate)
+        if log.get("handoff"):
+            # Free all destination sockets before Caddy's first bind.
+            svc.ctl("stop", CORE)
+            reuse_web = reuse_core = False
         if not reuse_web:
             svc.ctl("restart", WEB)
         if not web_only and not reuse_core:
@@ -7937,9 +8427,7 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             if reuse_web:
                 print("订阅服务及运行配置一致，保留 HTTPS 进程。")
             print("正在自检本机端口和 HTTPS 订阅…", flush=True)
-        svc.health(cfg, cred["token"], retired=retired, strict=False)
-        if cred.get("devices"):
-            verify_devices(cfg, cred)
+        verified = verify_endpoints(cfg, cred, retired=retired, strict=False)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
             svc.ctl("restart", TIMER)
@@ -7958,11 +8446,17 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             exposure.verify()
         deployment.close()
     except BaseException:
+        if revoke and deployment.JOURNAL.exists():
+            raise RuntimeError("已记录停用决定，尚未确认生效。请排除故障后运行 "
+                               "sudo systemctl restart onevpn-recover.service 并执行 sudo onevpn check。")
         if not deployment.recover():
             deployment.clear()
             if candidate.exists() and candidate != LIVE.resolve():
                 shutil.rmtree(candidate)
         raise
+    if verified is False:
+        raise RuntimeError("磁盘配置已提交，运行凭据尚未核实。请检查 /proc 权限并运行 sudo onevpn check，"
+                           "在此之前不能确认旧身份已停用。")
     if install:
         if cfg.get("host"):
             renewal.mark_start(DATA, cfg)
@@ -7970,11 +8464,43 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             bbr.enable()
 
 
+def verify_endpoints(cfg, cred, **options):
+    with svc.health_budget(60):
+        verified = svc.health(cfg, cred["token"], **options)
+        if cred.get("devices"):
+            verify_devices(cfg, cred)
+        return verified
+
+
 def verify_devices(cfg, cred):
-    pem = live_pem()
-    config, proxies = p.server_and_clients(cfg, cred, pem["certificate"], pem["key"])
-    for _, token, docs in p.device_profiles(cfg, cred, pem["certificate"], pem["key"], config, proxies):
-        svc.verify_web(cfg, token, docs)
+    import concurrent.futures
+    import contextvars
+    if not cred.get("devices"):
+        return
+    with svc.health_budget(45):
+        pem = live_pem()
+        cert, key = pem["certificate"], pem["key"]
+        config, proxies = p.server_and_clients(cfg, cred, cert, key)
+        context = ssl.create_default_context()
+        total = len(cred["devices"])
+        count = 0
+        futures = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, total)) as pool:
+            try:
+                for _, token, docs in p.device_profiles(cfg, cred, cert, key, config, proxies):
+                    svc.remaining(1, "设备订阅生成")
+                    futures.append(pool.submit(contextvars.copy_context().run, svc.verify_web, cfg, token, docs,
+                                               invalid=False, context=context))
+                for future in concurrent.futures.as_completed(futures, timeout=svc.remaining(45, "设备校验")):
+                    future.result()
+                    count += 1
+                if count != total:
+                    raise RuntimeError(f"独立设备校验不完整，已核对 {count}/{total}。")
+            except (TimeoutError, concurrent.futures.TimeoutError) as exc:
+                raise RuntimeError(f"独立设备校验超时，已核对 {count}/{total}。") from exc
+            finally:
+                for future in futures:
+                    future.cancel()
 
 
 def firewall(cfg, ports):
@@ -8026,6 +8552,12 @@ def cache_command(args):
 
 def uninstall():
     check_owned()
+    _, identity = read_state()
+    if identity:
+        count = len(identity.get("devices", {}))
+        print(f"卸载会停止服务并保留证书、主账号及 {count} 台独立设备的身份。重装可能复用原链接和节点凭据。")
+        print("需要永久停用时，请在卸载前用 onevpn device remove 设备名，或用 onevpn rotate-all 轮换全部身份。"
+              "请勿用轮换前的备份恢复访问。", flush=True)
     removal.run(MODULES, managed_files)
 
 
@@ -8126,6 +8658,9 @@ def changes(args, previous, cfg, protected=()):
     new_usage = new_ports | {("udp", n) for n in hop_ports(cfg)}
     print("新增端口", svc.format_ports(new_ports - old_usage) or "无")
     print("停用端口", svc.format_ports(old_ports - new_usage) or "无")
+    transfer = p.handoff(previous, cfg)
+    if transfer:
+        print("网页与代理核心需要交接端口", svc.format_ports(transfer), "，切换时将短暂中断连接。")
     show_hop_changes(previous, cfg)
     print("出口", p.EGRESS[previous.get("egress", "dual")] if previous else "未安装", "→", p.EGRESS[cfg["egress"]])
     print("TCP 拥塞控制", bbr.current(), "→", "保留系统设置" if args.no_bbr else
@@ -8178,7 +8713,8 @@ def inspect_performance(args):
         network_status()
         performance.status(cfg, managed)
     elif args.operation == "restore":
-        performance.restore(args.plan)
+        if performance.restore(args.plan) is False:
+            raise RuntimeError("UDP 参数归属或状态无法确认，未完成恢复。核对记录后重试 sudo onevpn performance restore。")
     else:
         protected = set()
         if not args.plan and not performance.recover(protected):
@@ -8223,7 +8759,7 @@ def install_plan(args, previous, limited=False, credentials=None):
         if not limited:
             release.preview(args.cache, BIN)
     if cfg.get("naive"):
-        print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash。"
+        print("主订阅将包含 NaiveProxy 的 Naive HTTPS 和 Naive QUIC。Windows 和 Android 推荐 OneClash。"
               "FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
     elif previous and previous.get("naive_port"):
         print("将停用 NaiveProxy，移除专用监听和密码。")
@@ -8257,7 +8793,8 @@ def install_plan(args, previous, limited=False, credentials=None):
     if args.plan and deployment.JOURNAL.exists():
         raise RuntimeError("软件更新尚未提交，须先恢复上次部署。")
     history, _ = portal.plan(DATA / "managed.json", LIVE / "web.json",
-                             bool(previous and (LIVE / "web.json").is_file() and CLI.is_file()))
+                             bool(previous and (LIVE / "web.json").is_file() and CLI.is_file()),
+                             available=getattr(args, "asset_repairs", None))
     if history:
         cfg["portal_previous"] = history
     else:
@@ -8396,13 +8933,17 @@ def execute_command(args, resources):
         if issue:
             print(issue)
         if "ovpn" in cfg["nodes"]:
-            print("OpenVPN 证书到期  " + expiry(cred["ovpn"]["client.crt"]))
+            state, message = ovpn_status(cred["ovpn"])
+            print(message)
+            if op != "status" and state in ("fail", "unknown"):
+                raise RuntimeError("OpenVPN 独立证书异常，请核对证书和续期任务。")
         if op != "status":
+            pem = live_pem()
+            if not matches_render(p.render(cfg, cred, pem["certificate"], pem["key"])):
+                raise RuntimeError("当前配置、订阅或原生文件与保存的身份不一致，请核对 sudo onevpn doctor。")
             svc.validate(LIVE, readonly=op == "check")
-            svc.health(cfg, cred["token"])
+            verify_endpoints(cfg, cred)
             exposure.verify(inspect_live=True)
-            if cred.get("devices"):
-                verify_devices(cfg, cred)
             missing = [unit for unit, active in units.items() if not active]
             if missing:
                 raise RuntimeError("服务或套接字未运行，请检查 " + "、".join(missing))
@@ -8410,6 +8951,11 @@ def execute_command(args, resources):
                 raise RuntimeError("当前本机 TLS 和订阅可用，但证书续期检查异常。")
             print("本机检查通过，包含配置、端口归属、TLS 证书、订阅内容与无效令牌。")
     else:
+        prior_ovpn = (cred or {}).get("ovpn") if "ovpn" in cfg["nodes"] else None
+        if prior_ovpn and op in ("renew", "install"):
+            state, message = ovpn_status(prior_ovpn)
+            if state != "pass":
+                print(message, flush=True)
         if op in ("rotate-all", "rotate-link", "rotate-node"):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
@@ -8438,18 +8984,21 @@ def execute_command(args, resources):
         if op == "install" and cred and not cfg.get("naive"):
             p.forget_node(cred, "naive")
         cred = p.credentials(cfg["host"], binaries / "sing-box", nodes=p.protocols(cfg), existing=cred)
+        if prior_ovpn and cred.get("ovpn") != prior_ovpn:
+            cred["ovpn"]["rotated"] = int(time.time())
         if op == "rotate-all" and devices:
             cred["devices"] = devices
             p.credentials(cfg["host"], binaries / "sing-box", nodes=p.protocols(cfg), existing=cred)
         files = p.render(cfg, cred, cert, key)
         if op == "install":
             files.update(network_docs)
-        if op == "renew" and all((LIVE / name).is_file() and
-                                 (LIVE / name).read_bytes() == body.encode("utf-8")
-                                 for name, body in files.items()):
-            # A repeated expired file or a stale running process is not a successful check.
-            svc.health(cfg, cred["token"], seconds=3)
-            print("运行配置未变，无需重启。")
+        if op == "renew" and matches_render(files):
+            # Do not report an unchanged subscription without checking the devices.
+            verify_endpoints(cfg, cred, seconds=3)
+            for unit in (TIMER, svc.DOWNLOAD_SOCKET):
+                if not svc.active(unit):
+                    raise RuntimeError(f"{unit} 未运行，请执行 sudo onevpn check。")
+            print("运行配置、原生文件和订阅已核对，无需重启。")
             return
         activate(cfg, cred, files, install=op == "install", web_only=op == "rotate-link", retired=retired,
                  enable_bbr=op == "install" and not args.no_bbr, binaries=binaries, udp=udp)
@@ -8537,6 +9086,9 @@ def main():
         return
     if readonly(args):
         with query_snapshot(args):
+            if (args.action == "install" and sys.platform.startswith("linux") and not os.geteuid()
+                    and Path("/run/systemd/system").is_dir()):
+                args.asset_repairs = preflight_installation(preview=True)
             return execute(args)
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
@@ -8572,6 +9124,9 @@ def main():
                 raise RuntimeError("已处理上一次中断的事务，请重新执行命令。")
             deployment.clear()
             deployment.gc()
+            if args.action in ("install", "renew", "device", "rotate-link", "rotate-node", "rotate-all",
+                               "egress", "subscription", "restart"):
+                preflight_installation()
             for path in APP.glob(".incoming-*"):
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)

@@ -176,7 +176,9 @@ def challenge(rules):
     guard_owned()
     TX.mkdir(mode=0o700)
     try:
-        arm({"challenge": rules})
+        import performance
+        arm({"challenge": rules, "boot": performance.boot_id(),
+             "drift": exposure.drift({"hop": exposure.load(LIVE).get("hop")})})
         exposure.allow_diff({}, rules)
         yield
     finally:
@@ -201,7 +203,7 @@ def listener_layout(folder):
     return profiles.bindings(settings), settings.get("hy2_hop"), listeners, sites
 
 
-def prepare(candidate, files, udp, *, web_only=False, content_only=False):
+def prepare(candidate, files, udp, *, web_only=False, content_only=False, revoke=False):
     guard_owned()
     early = JOURNAL.exists()
     if early:
@@ -212,6 +214,12 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
                installed=Path("/opt/onevpn/onevpn.py").is_file())
     if log["old"]:
         log["baseline"] = snapshot(DATA / log["old"])
+    if revoke:
+        if not content_only or web_only or early or files or udp or not log["old"]:
+            raise RuntimeError("紧急停用只能独立更新现有设备身份。")
+        # This transaction has no file publication or network/system changes.
+        # Once armed, interruption must NEVER re-enable the revoked credentials.
+        log["revocation"] = snapshot(candidate)
     if web_only:
         if not log["old"] or files or udp or fingerprint(candidate / "server.json") != log["baseline"].get("server.json"):
             raise RuntimeError("代理核心配置已变，不能只更新订阅。")
@@ -245,6 +253,8 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
         sync(d)
         log["files"].append(dict(target=str(target), staged=str(new), before=before, after=after))
     import exposure
+    import performance
+    log["boot"] = performance.boot_id()
     target_network = exposure.load(candidate)
     if content_only or web_only:
         if (early or not log["old"] or files or udp or exposure.load(LIVE) != target_network
@@ -253,6 +263,12 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False):
         log["drift"] = exposure.drift(target_network)
         exposure.report_drift(log["drift"])
     else:
+        if log["old"] and (LIVE / "state.json").is_file() and (candidate / "state.json").is_file():
+            import profiles
+            old_cfg = json.loads((LIVE / "state.json").read_bytes())["settings"]
+            new_cfg = json.loads((candidate / "state.json").read_bytes())["settings"]
+            if profiles.handoff(old_cfg, new_cfg):
+                log["handoff"] = True
         network = [exposure.current_network(LIVE, target_network), target_network]
         if any(network):
             log["network"] = network
@@ -293,7 +309,10 @@ def restored_check():
     cfg, cred = onevpn.read_state()
     services.validate(LIVE)
     try:
-        if hasattr(services, "assert_loaded"):
+        if hasattr(onevpn, "verify_endpoints"):
+            if onevpn.verify_endpoints(cfg, cred, strict=False) is False:
+                raise RuntimeError("恢复后无法核实进程加载的凭据，运行 sudo onevpn check 前请先核对 /proc 权限。")
+        elif hasattr(services, "assert_loaded"):
             services.health(cfg, cred["token"], strict=False)
         else:
             services.health(cfg, cred["token"])
@@ -301,7 +320,7 @@ def restored_check():
         if exc.verify_code == 10:  # X509_V_ERR_CERT_HAS_EXPIRED
             return EXPIRED
         raise
-    if cred.get("devices"):
+    if cred.get("devices") and not hasattr(onevpn, "verify_endpoints"):
         onevpn.verify_devices(cfg, cred)
     if hasattr(services, "DOWNLOAD_SOCKET"):
         ctl("is-active", "--quiet", services.DOWNLOAD_SOCKET)
@@ -374,8 +393,8 @@ def stage_certificate(candidate):
 def helper(*args, timeout):
     # The guard may run from .transaction, the upgrade from /tmp. Import the old modules
     # only after restoring them. A stale process must never reuse its own module cache.
-    return subprocess.run(["/usr/bin/python3", "-IB", str(TX / "verify.py"), *args],
-                          timeout=timeout)
+    frozen = TX / "deployment.py"
+    return subprocess.run(["/usr/bin/python3", "-IB", str(frozen), *args], timeout=timeout)
 
 
 def old_health():
@@ -412,13 +431,60 @@ def repair_certificate(log):
         raise RuntimeError("替换后的证书仍然过期。")
 
 
+def finish_revocation(log):
+    """A durable, forward-only decision. Retry both loads after any interruption."""
+    active = current()
+    target = DATA / log["new"]
+    if (active not in (log["old"], log["new"]) or not log["old"] or log["files"] or log["udp"]
+            or "network" in log or not re.fullmatch(r"set-[a-z0-9_]{8}", log["new"])
+            or snapshot(target) != log["revocation"]):
+        raise RuntimeError("撤销目标与记录不符，请核对目录和文件归属。")
+    if active != log["new"]:
+        if snapshot(DATA / log["old"]) != log["baseline"]:
+            raise RuntimeError("配置在撤销期间发生变化，请核对原配置。")
+        switch_to(target)
+    errors = []
+    for unit in (UNITS[1], UNITS[0]):
+        try:
+            ctl("restart", unit)
+            ctl("is-active", "--quiet", unit)
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            errors.append(unit)
+    if errors:
+        raise RuntimeError("已写入停用决定，服务加载未确认 " + "、".join(errors))
+    close()
+
+
+def restore_hop(log):
+    """Same boot restores observed state. Across boots the oneshot may have been skipped."""
+    import exposure
+    import performance
+    if "boot" in log:
+        old, now = log["boot"], performance.boot_id()
+        if not old or not now:
+            if exposure.load(LIVE).get("hop"):
+                raise RuntimeError("无法确认本次启动，已保留 HY2 规则。")
+            return
+        if old == now and "hop" in log.get("drift", {}):
+            issues = exposure.drift({"hop": exposure.load(LIVE).get("hop")})
+            if issues.get("hop") != log["drift"]["hop"]:
+                raise RuntimeError("HY2 规则与操作前现场不一致，请核对现有规则。")
+            exposure.report_drift(issues)
+            return
+    exposure.reconcile_hop()
+
+
 def rollback(repair_tls=False):
     log = json.loads(JOURNAL.read_text())
+    if "revocation" in log:
+        finish_revocation(log)
+        print("已继续上次设备停用并重启服务。请使用 sudo onevpn check 确认运行凭据及 HTTPS。", file=sys.stderr)
+        return True
     import exposure
     if "challenge" in log:
         exposure.allow_diff(log["challenge"], {})
         exposure.verify_restored({}, {"ufw": log["challenge"]})
-        exposure.reconcile_hop()
+        restore_hop(log)
         close()
         print("已撤销本次证书验证的临时放行。", file=sys.stderr)
         return
@@ -431,41 +497,73 @@ def rollback(repair_tls=False):
     if repaired and snapshot(DATA / active) != log["repaired_files"]:
         raise RuntimeError("证书修复目录已被修改，保留恢复记录。")
     restart = log["old"] and log["installed"]
-    if restart:
-        # Publishing the original files below may even replace this interpreter's
-        # source with an older deployment.py that does not understand helper mode.
-        atomic(TX / "verify.py", Path(__file__).read_text(encoding="utf-8"))
     if not restart and current() == log["new"]:
         ctl("disable", "--now", *UNITS)
-    for item in reversed(log["files"]):
-        target = Path(item["target"])
-        now = fingerprint(target)
-        if now == item["before"]:
-            continue
-        if now != item["after"]:
-            raise RuntimeError(f"检测到外部修改，保留文件 {target}")
-        if item["before"]:
-            backup = Path(item["staged"] + ".original")
-            if fingerprint(backup) != item["before"]:
+    # Validate the entire restore set before replacing even one program.
+    # Keep independent system settings recoverable despite unrelated failures.
+    errors, progress = [], {}
+
+    def attempt(stage, operation):
+        try:
+            if operation() is False:
+                raise RuntimeError("归属冲突，已保留现场")
+            progress[stage] = "ok"
+            return True
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            progress[stage] = type(exc).__name__
+            errors.append((stage, exc))
+            return False
+
+    def restore_files():
+        todo = []
+        for item in reversed(log["files"]):
+            target = Path(item["target"])
+            now = fingerprint(target)
+            if now == item["before"]:
+                continue
+            if now != item["after"]:
+                raise RuntimeError(f"检测到外部修改，保留文件 {target}")
+            backup = Path(item["staged"] + ".original") if item["before"] else None
+            if backup and fingerprint(backup) != item["before"]:
                 raise RuntimeError(f"备份不完整 {target}")
-            backup.replace(target)
-        else:
-            target.unlink()
-        sync(target.parent)
+            todo.append((target, backup, item))
+        for target, backup, item in todo:
+            if fingerprint(target) != item["after"]:
+                raise RuntimeError(f"恢复期间文件被修改，保留 {target}")
+            if backup:
+                backup.replace(target)
+            else:
+                target.unlink()
+            sync(target.parent)
+
+    files_ok = attempt("受管文件", restore_files)
     if log["udp"]:
         import performance
-        performance.undo(log["udp"], log.get("udp_id"))
-    if log.get("network"):
-        exposure.transition(*reversed(log["network"]), restoring=True)
-    if not repaired:
-        switch_to(DATA / log["old"] if log["old"] else None)
-    if log.get("network"):
-        exposure.verify_restored(*log["network"])
-    elif log.get("old") and (log.get("web_only") or "drift" in log):
-        exposure.reconcile_hop()
-    ctl("daemon-reload")
-    if restart:
+        attempt("UDP 参数", lambda: performance.undo(log["udp"], log.get("udp_id")))
+    network = log.get("network")
+    if network:
+        import performance
+        before, after = network
+        if log["old"] and log.get("boot") and performance.boot_id() not in ("", log["boot"]):
+            old_hop = exposure.load(DATA / log["old"]).get("hop")
+            if old_hop:
+                before = {**before, "hop": old_hop}
+        attempt("网络规则", lambda: exposure.transition(after, before, restoring=True))
+    switched = files_ok and (repaired or attempt("配置与身份", lambda: switch_to(DATA / log["old"] if log["old"] else None)))
+    if switched:
+        if network:
+            attempt("网络核验", lambda: exposure.verify_restored(before, after))
+        elif log.get("old") and (log.get("web_only") or "drift" in log):
+            attempt("HY2 跳跃", lambda: restore_hop(log))
+
+    def restore_services():
+        nonlocal repaired
+        ctl("daemon-reload")
+        if not restart:
+            return
         units = UNITS[:1] if log.get("web_only") and not repaired else UNITS
+        if log.get("handoff"):
+            ctl("stop", UNITS[1])
         ctl("reset-failed", *units)
         if units == UNITS:
             ctl("enable", *UNITS)
@@ -477,6 +575,22 @@ def rollback(repair_tls=False):
                 switch_to(DATA / log["old"])
             repair_certificate(log)
             repaired = True
+
+    if switched:
+        attempt("服务与运行凭据", restore_services)
+    else:
+        progress["服务与运行凭据"] = "skipped"
+    if errors:
+        # Keep the original undo data. Persist only stage results, not command
+        # output, paths to credential files, tokens or exceptions.
+        log["recovery"] = progress
+        try:
+            atomic(JOURNAL, json.dumps(log))
+        except OSError:
+            print("无法追加恢复进度，原始恢复记录仍需保留。", file=sys.stderr)
+        done = "、".join(k for k, v in progress.items() if v == "ok") or "无"
+        failed = "、".join(k for k, v in progress.items() if v != "ok")
+        raise RuntimeError(f"已恢复或核验 {done}。待处理 {failed}。{errors[0][1]}") from errors[0][1]
     close()
     print("已恢复上一套程序及配置，旧版健康检查通过。" if restart else "已撤销本次部署。", file=sys.stderr)
     return TLS_REPAIRED if repaired else True
@@ -487,7 +601,7 @@ def recover(repair_tls=False):
         try:
             return rollback(repair_tls=repair_tls) or True
         except Exception as exc:
-            raise RuntimeError(f"联合回滚失败，保留 {TX}。请排除故障后运行 systemctl restart {GUARD.name} 并检查日志。{exc}") from exc
+            raise RuntimeError(f"联合回滚失败或停用未完成，保留 {TX}。请排除故障后运行 systemctl restart {GUARD.name} 并检查日志。{exc}") from exc
     return False
 
 

@@ -63,7 +63,7 @@ def mark_start(data, cfg):
 def freshness(data, cfg, record):
     stamp = record.get("last") or start_time(data, cfg)
     if not stamp:
-        return "first"
+        return "unknown"
     now = time.time()
     if max(stamp, record.get("success", 0)) > now + 60:
         return "clock"
@@ -111,8 +111,10 @@ def track(data, read_state):
                          success=now if state == "ok" else prior.get("success", 0),
                          failures=0 if state == "ok" else missed)
             deployment.atomic(data / "renewal.json", json.dumps(entry))
+            return True
         except (OSError, ValueError, RuntimeError, KeyError):
             print("无法更新续期记录，请检查数据目录及磁盘空间。", file=sys.stderr)
+            return False
 
     save("running")
     try:
@@ -121,7 +123,8 @@ def track(data, read_state):
         save("failed")
         raise
     else:
-        save("ok")
+        if save("ok") is False:
+            raise RuntimeError("续期操作已结束，但记录未保存。请核对磁盘空间并重新运行 sudo onevpn renew。")
 
 
 def service_result(unit):
@@ -175,7 +178,7 @@ def report(data, cfg, expires, unit, *, timer=None):
         return "无法读取续期记录，请检查数据目录并重新执行 sudo onevpn renew。"
     failures = record.get("failures", 0)
     state = record.get("state")
-    print("检查时效  " + {"fresh": "正常", "first": "等待首次检查", "overdue": "已逾期",
+    print("检查时效  " + {"fresh": "正常", "first": "等待首次检查", "unknown": "缺少时间基准", "overdue": "已逾期",
           "severe": "严重逾期", "catchup": "开机补跑宽限期内", "clock": "系统时钟可能回拨"}[age])
     if record:
         print("最近检查  " + timestamp(record["last"]) + "  ·  " +
@@ -200,6 +203,8 @@ def report(data, cfg, expires, unit, *, timer=None):
                 f"修复后可执行 sudo systemctl start {unit}。")
     if timer is not None and not (timer["enabled"] and timer["active"] and timer["next"]):
         return "续期定时器未启用、未运行或无法确认下次计划。请检查 systemctl status onevpn-renew.timer。"
+    if age == "unknown":
+        return "没有可核验的续期起点或近期记录，无法确认时效。请运行 sudo onevpn renew。"
     if age == "clock":
         return "续期记录晚于当前系统时钟，请核对时间同步，校时后执行 sudo onevpn renew。"
     if age == "severe":

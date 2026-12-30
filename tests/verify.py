@@ -20,7 +20,7 @@ PY = (sys.executable, "-B")
 BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
             "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
-            "transports")
+            "transports", "revocation", "health", "firewall", "udp_routing", "integrity")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 
@@ -64,6 +64,8 @@ def cases(args):
             raise ValueError("不同虚拟机用例需要分别准备，请用 --case 指定")
         timeout = None if args.case == "soak" else 3600
         needs = ("yaml",)
+        if args.case == "udp_routing":
+            needs += ("SB", "MIHOMO", "CONCORD", "openssl", "ip", "unshare")
         if args.case == "transports":
             needs += (("ip", "wg", "wg-quick", "openvpn") if "native" in operation
                       else ("SB", "CADDY", "MIHOMO", "CONCORD", "RULES", "openssl", "ip", "unshare"))
