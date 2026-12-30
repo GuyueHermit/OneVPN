@@ -32,7 +32,8 @@ PAIRS = {
 }
 MODES = ("missing", "warm", "downloading", "corrupt", "hot")
 CORES = tuple(k.lower() for k in ex.ENGINES)
-CHECKS = ("cold", "health")
+HEALTH = {"health": "preliminary-2", "health-final": "endurance"}
+CHECKS = ("cold", *HEALTH)
 
 # The running workers are historical inputs. In particular, the two resume
 # helpers changed after the runs started. A later checkout must not relabel
@@ -105,30 +106,40 @@ def inspect_health(row):
             and type(row["devices"]) is int and row["devices"] in (0, 1, 8, 32)
             and row["mode"] in ("update", "rollback"), "unknown health fixture")
     data = row["seconds"]
-    require(len(data) == len(row["connections"]) == 20 and all(metric(x) for x in data)
-            and all(type(n) is int and n > 0 for n in row["connections"])
+    require(type(data) is list and type(row["connections"]) is list
+            and len(data) == len(row["connections"]) == 20 and all(metric(x) for x in data)
+            and all(type(n) is int and n >= 10 + 3 * row["devices"] for n in row["connections"])
+            and all(metric(row[key]) for key in ("p50", "p95", "maximum"))
             and row["p50"] == round(statistics.median(data), 3) and row["p95"] == ex.percentile(data, .95)
             and row["maximum"] == max(data), "health samples disagree")
 
 
+def health_series(folder, stem, pair):
+    rows = list(ex.records(folder/(stem+".jsonl.gz")))
+    for row in rows:
+        inspect_health(row)
+    require(Counter((r["devices"], r["mode"]) for r in rows)
+            == Counter(itertools.product((0, 1, 8, 32), ("update", "rollback"))), "incomplete health checks")
+    _, revision, installer = PAIRS[pair]
+    return dict(revision=revision, installer_sha256=installer, rows=[
+        dict({k: row[k] for k in ("devices", "mode", "p50", "p95", "maximum")},
+             syn_min=min(row["connections"]), syn_max=max(row["connections"]))
+        for row in rows])
+
+
 def checks(folder):
     cold = list(ex.records(folder/"cold.jsonl.gz"))
-    health = list(ex.records(folder/"health.jsonl.gz"))
     for row in cold:
         inspect_cold(row)
-    for row in health:
-        inspect_health(row)
     require(Counter((r["core"], r["scenario"]) for r in cold)
             == Counter({k: 20 for k in itertools.product(CORES, MODES)}), "incomplete rule checks")
-    require(Counter((r["devices"], r["mode"]) for r in health)
-            == Counter(itertools.product((0, 1, 8, 32), ("update", "rollback"))), "incomplete health checks")
     summary = {}
     for core in CORES:
         paths = [r for item in cold if item["core"] == core for r in item["rows"]]
         summary[core] = {stage: dict(Counter(r["path"] for r in paths if r["stage"] == stage))
                          for stage in sorted({r["stage"] for r in paths})}
-    return dict(health=[{k: row[k] for k in ("devices", "mode", "p50", "p95", "maximum")} for row in health],
-                cold=summary)
+    health = {key: health_series(folder, key, pair) for key, pair in HEALTH.items()}
+    return dict(health=health, cold=summary)
 
 
 def document(path, obj):

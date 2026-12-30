@@ -216,7 +216,8 @@ class Evidence(unittest.TestCase):
         row = dict(devices=32, mode="rollback", p50=1.5, p95=2, maximum=2,
                    seconds=[1]*10+[2]*10, connections=[106]*20)
         evidence.inspect_health(row)
-        for change in (dict(p50=2), dict(maximum=3), dict(label="hidden"), dict(connections=["bad"]*20)):
+        for change in (dict(p50=2), dict(maximum=3), dict(label="hidden"),
+                       dict(connections=["bad"]*20), dict(connections=[105]*20), dict(seconds=[True]*20)):
             with self.assertRaises(ValueError):
                 evidence.inspect_health(dict(row, **change))
         steps = ["first", "cached", "active", "active-20", "active-200"]
@@ -228,6 +229,25 @@ class Evidence(unittest.TestCase):
                        dict(rows=[dict(data[0], path="unexpected"), *data[1:]])):
             with self.assertRaises(ValueError):
                 evidence.inspect_cold(dict(record, **change))
+
+    def test_health_timings_belong_to_the_measured_installer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = [dict(devices=n, mode=m, p50=1, p95=1, maximum=1, seconds=[1]*20,
+                         connections=[10 + 3 * n]*20)
+                    for n in (0, 1, 8, 32) for m in ("update", "rollback")]
+            for stem, pair in evidence.HEALTH.items():
+                path = root/(stem + ".jsonl.gz")
+                with gzip.open(path, "wt", encoding="utf-8") as stream:
+                    for row in rows:
+                        stream.write(json.dumps(row)+"\n")
+                data = evidence.health_series(root, stem, pair)
+                self.assertEqual(data["installer_sha256"], evidence.PAIRS[pair][2])
+                self.assertEqual(data["rows"][-1]["syn_min"], 106)
+                with gzip.open(path, "at", encoding="utf-8") as stream:
+                    stream.write(json.dumps(rows[0])+"\n")
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    evidence.health_series(root, stem, pair)
 
     def test_worker_manifest_preserves_original_experiment_versions(self):
         self.assertEqual(len(evidence.WORKERS), 10)
@@ -255,7 +275,7 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 evidence.build(root, root/"new.zip")
             self.assertFalse((root/"new.zip").exists())
-            self.assertEqual(sum(len(files) for _, files in evidence.streams()), 24)
+            self.assertEqual(sum(len(files) for _, files in evidence.streams()), 25)
 
 
 if __name__ == "__main__":
