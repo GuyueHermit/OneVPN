@@ -1,4 +1,4 @@
-// Compile inside an isolated copy of OneClash.Tests (tag v1.3.6).
+// Compile inside an isolated copy of the pinned OneClash.Tests project.
 // File-only renderer. No UI, service, network adapter or user profile is opened.
 using System.IO;
 using OneClash.Engine;

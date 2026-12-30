@@ -1,4 +1,4 @@
-"""O01/O04. Import synthetic HTTPS subscriptions using the actual OneClash 1.3.6 renderers."""
+"""O01/O04. Import synthetic HTTPS subscriptions using the actual OneClash renderers."""
 import argparse
 import contextlib
 import http.client
@@ -23,7 +23,8 @@ POLICY = ("auto", "ipv4", "dual")
 def download(root, port, token):
     tls = ssl.create_default_context(cafile=str(root / "root.pem"))
     with contextlib.closing(http.client.HTTPSConnection(smoke.IP, port, context=tls, timeout=6)) as conn:
-        conn.request("GET", f"/s/{token}/clash.yaml", headers={"User-Agent": "OneClash/1.3.6"})
+        version = os.environ.get("ONECLASH_VERSION", "1.5.0")
+        conn.request("GET", f"/s/{token}/clash.yaml", headers={"User-Agent": "OneClash/" + version})
         result = conn.getresponse()
         assert result.status == 200 and "no-store" in result.getheader("Cache-Control", "")
         return result.read(2**20).decode("utf-8")
@@ -126,6 +127,8 @@ def e2e(root, stack, platform, output):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Cannot produce a client report with assertions disabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("matrix", "e2e"))
     parser.add_argument("platform", choices=("win", "android"))

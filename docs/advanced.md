@@ -435,7 +435,7 @@ sudo onevpn subscription --client-ipv6 legacy    # 恢复旧版行为
 
 主订阅、独立设备、可用的兼容版和 BDP 版均包含这些设置。Shadowrocket 的完整 YAML 也携带设置，实际支持程度取决于应用。只含节点的 `proxies.yaml`、分享链接、旧版专用配置和原生 WireGuard、OpenVPN 文件不能完整表达此策略，原生文件中的隧道与 DNS 继续按 VPS 出口配置。
 
-应用可以覆盖订阅。在 OneClash 1.3.6 Windows 和 Android 的配置联调中，纯 IPv4 网络关闭 IPv6，纯 IPv6 网络启用 IPv6，双栈网络遵循订阅的开关。启用 IPv6 后，TUN 模式会设置 IPv6 地址池，本地代理模式只保留订阅明确指定的池。通用内核不一定自动识别本地网络，需要确定行为时可显式选 `ipv4` 或 `dual`。详见[实测范围](v2.7.0/interop.md)。
+应用可以覆盖订阅。在 OneClash 1.3.6 和 1.5.0 的 Windows 与 Android 配置联调中，纯 IPv4 网络关闭 IPv6，纯 IPv6 网络启用 IPv6，双栈网络遵循订阅的开关。启用 IPv6 后，TUN 模式会设置 IPv6 地址池，本地代理模式只保留订阅明确指定的池。通用内核不一定自动识别本地网络，需要确定行为时可显式选 `ipv4` 或 `dual`。详见[实测范围](v2.7.0/interop.md)。
 
 ## TCP 拥塞控制
 

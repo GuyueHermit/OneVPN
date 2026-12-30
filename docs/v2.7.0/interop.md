@@ -1,15 +1,16 @@
 # 客户端联调与匿名诊断
 
-本版只改动 OneVPN。联调使用 [OneClash v1.3.6](https://github.com/GuyueHermit/OneClash/tree/ec873f7d20bbde8be757826a515ec4aecd7a498f) 的 Windows 和 Android 配置生成代码。所有输入都是临时身份，服务器和测试目标在本机或可销毁客机内。没有安装系统证书、替换设备 VPN 或修改正在使用的客户端。
+本版只改动 OneVPN。联调使用 OneClash [v1.3.6](https://github.com/GuyueHermit/OneClash/tree/ec873f7d20bbde8be757826a515ec4aecd7a498f) 和 [v1.5.0](https://github.com/GuyueHermit/OneClash/tree/786cfc86b8f5c2787080f50f6c57f5e3a9b1e965) 的 Windows 和 Android 配置生成代码。所有输入都是临时身份，服务器和测试目标在本机或可销毁客机内。没有安装系统证书、替换设备 VPN 或修改正在使用的客户端。
 
 ## 结果与边界
 
 | 路径 | 实际检查 | 结果 |
 | --- | --- | --- |
 | 原始订阅 → Mihomo 1.19.36、Concord（FlClash 0.9.7） | 每个内核 3 种服务端出口 × 3 种客户端 IPv6 策略 × 3 种本地网络 | 各 27 组符合预期 |
-| HTTPS → OneClash 配置生成 | 每个平台 9 种策略组合 × 主账号或独立设备 × 3 种本地网络 × TUN 或本地代理 | Windows、Android 各 108 组通过 |
-| OneClash 的 TUN 地址族结果 → 两个实际内核 | 只传递 IPv6、AAAA、地址池及引导解析设置，保留测试网络的本地 DNS 和目标 | 2 个平台 × 2 个内核 × 27 组通过 |
-| HTTPS → OneClash 完整解析 → 代理组与真实节点 | Windows 的 .NET 生成器、Android 的 Java 生成器各接两个内核。真实 Caddy、sing-box、五条推荐路径，默认周期故障切换与回切 | 4 条路径通过 |
+| HTTPS → OneClash 配置生成 | 每个平台 9 种策略组合 × 主账号或独立设备 × 3 种本地网络 × TUN 或本地代理 | 每个版本的 Windows、Android 各 108 组通过 |
+| OneClash 的 TUN 地址族结果 → 两个实际内核 | 只传递 IPv6、AAAA、地址池及引导解析设置，保留测试网络的本地 DNS 和目标 | 每个版本的 2 个平台 × 2 个内核 × 27 组通过 |
+| HTTPS → OneClash 完整解析 → 代理组与真实节点 | Windows 的 .NET 生成器、Android 的 Java 生成器各接两个内核。真实 Caddy、sing-box、五条推荐路径，默认周期故障切换与回切 | 每个版本各 4 条路径通过 |
+| 匿名结果 → Debian 12 上已部署的 `onevpn doctor --client` | 两个版本、两端、两个内核的实际联调结果，比较文本与 JSON | 8 个文件共 16 次调用，退出码均为 0。客户端 4 项通过，公网入站和云安全组仍为未知 |
 | 完整订阅及分享链接 → 两个实际内核 | IP、域名、Naive 两种传输、BDP、Shadowrocket 专用 YAML 与 8 种 URI | 每个内核 6 组通过。完整模式 14 路，专用 YAML 11 路另加 8 种 URI |
 | 原生 WireGuard 和 OpenVPN | 在 Ubuntu 24.04.5 中用真实内核模块、OpenVPN 2.6.19 和已部署的两份原生文件测试 IPv4、IPv6 | 每种隧道各测 3 种出口。仅允许的地址族可达 |
 | 客户端界面、VPN 驱动和操作系统授权 | 未在桌面 UI 或 Android 真机启动 VPN | 未验证 |
@@ -17,7 +18,7 @@
 
 在命名空间中，独立的回显服务标识本地直连和代理出口。使用生成的 Shadowsocks 客户端与服务端，替换外部 DNS、规则提供方和回显目标。另用完整推荐组合验证五种传输。A、AAAA、双记录、IP 字面量和局域网分别测试。应经代理解析的测试域名没有出现在本地 DNS 请求中。双栈客户端可在 VPS 只允许 IPv4 时直连仅有 AAAA 的本地服务。服务端禁止的目标地址族不会改从本地直连。
 
-通用内核按订阅关闭 IPv6 后，可能无法解析只有 AAAA 的节点。客户端也可能按实际网络调整设置。OneClash 1.3.6 的结果如下，Windows 和 Android 一致。
+通用内核按订阅关闭 IPv6 后，可能无法解析只有 AAAA 的节点。客户端也可能按实际网络调整设置。OneClash 1.3.6 和 1.5.0 在下表条件下的结果相同，Windows 和 Android 也一致。
 
 | 本地网络 | 订阅 auto | 订阅 ipv4 | 订阅 dual |
 | --- | --- | --- | --- |
@@ -63,7 +64,7 @@ python tests/interop/run.py android --source ../OneClash --output "$env:TEMP/one
   --json "$env:TEST_LIBS/android-json.jar" --yaml "$env:TEST_LIBS/snakeyaml-2.7.jar"
 ```
 
-每个平台输出 `policies.json`、`mihomo.json`、`concord.json`。不带 `--quick` 才使用正常探测周期。实际引擎测试使用生成的节点与代理组，测试入口、监听端口、信任链、探测目标和本地转发规则按隔离环境替换。仅读取有效的代理响应，不从端口是否开放推断连接成功。
+默认使用 `--oneclash-version 1.5.0`，也可以给两条命令分别加 `--oneclash-version 1.3.6` 并指定新的输出目录。每个平台输出 `policies.json`、`mihomo.json`、`concord.json`。不带 `--quick` 才使用正常探测周期。实际引擎测试使用生成的节点与代理组，测试入口、监听端口、信任链、探测目标和本地转发规则按隔离环境替换。仅读取有效的代理响应，不从端口是否开放推断连接成功。
 
 将两个 `policies.json` 分别命名为 `win.json` 和 `android.json`，只复制这两份匿名策略到已经准备好的 Linux QEMU 客机。使用[客机环境](../../TESTING.md#v270-验证入口)。每次在新的网络命名空间中运行。以下命令仅供该客机使用。
 
@@ -83,6 +84,21 @@ do
     done
 done
 ```
+
+### 将联调结果送入诊断命令
+
+只有在上述联调全部完成后，再将各自输出目录里的 `mihomo.json` 和 `concord.json` 复制到已安装本版的专用客机，分目录保留版本和平台。对每个目录分别运行下面的命令。不需要传递配置、证书或原始订阅。
+
+```bash
+set -euo pipefail
+for result in mihomo.json concord.json
+do
+    sudo onevpn doctor --client "$result"
+    sudo onevpn doctor --client "$result" --json
+done
+```
+
+本次在健康客机上还使用 [doctor_vm.py](../../tests/doctor_vm.py) 中的 `run` 检查两个输出的状态、退出码、摘要和敏感字段，前后对照部署快照。结果文件使用 `lab` 范围，诊断只显示本次的隔离联调证据。在其他环境中，返回码还取决于服务器自身检查结果。
 
 ## 客户端结果格式
 
@@ -104,4 +120,4 @@ done
 - 后四项分别表示设备连接服务器、导入订阅、实际代理请求、自动选线。各项只能为 `pass`、`warn`、`fail`、`unknown` 或 `na`。没有试过的项目填 `unknown`。
 - 使用 UTF-8 普通文件，最多 4096 字节。缺字段、多字段、重复字段、错误类型和符号链接都会被拒绝。请勿加入链接、IP、设备名、账号、令牌、私钥或日志。
 - 在服务器执行 `sudo onevpn doctor --client /path/to/result.json --json`。只有 `public` 中明确的连接成功或失败会影响公网入站一项，云安全组仍显示无法确认。该文件仅代表用户提供的那次测试，无签名、时效性或身份担保。
-- 现有客户端不会自动生成或上传此报告。若后续在 OneClash 增加导出功能，只需在用户主动触发测试后提供上述七个字段，默认预览并由用户决定是否保存。应以实际选择路径、HTTPS 和有效代理响应为依据，拒绝输出原始错误或设备信息。
+- 所测的两个版本未自动生成或上传这种格式的报告。若后续在 OneClash 增加导出功能，只需在用户主动触发测试后提供上述七个字段，默认预览并由用户决定是否保存。应以实际选择路径、HTTPS 和有效代理响应为依据，拒绝输出原始错误或设备信息。

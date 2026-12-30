@@ -1,4 +1,4 @@
-// Compile with the unmodified Android sources from OneClash v1.3.6.
+// Compile with the unmodified Android sources from a pinned OneClash release.
 // Only the pure profile renderer is exercised. Never start VpnService.
 package app.oneclash;
 

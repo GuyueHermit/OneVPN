@@ -30,7 +30,7 @@
 | O01 已通过 | 旧订阅全局 IPv6 跟随 VPS 出口。`profiles.py`、`onevpn.py` 增加独立设置，新装 `auto`，升级 `legacy` | `address_engine.py` 在 Mihomo、Concord 各验 27 组。双栈客户端能经 IPv4 VPS 代理并直连仅 AAAA 的本地服务。`transports native` 用原生客户端核对三种出口。[配置、引擎与真机边界](interop.md) |
 | O02 已通过 | 私密网页内嵌图片、样式和脚本。`portal.py`、`profiles.py`、`services.py`、`deployment.py` 按内容路径安装、切换、保留旧资源 | `portal_cache.py` 3/3，`migration` 与 `capacity` 通过。完整模式 32 个设备，同输入 `web.json` 从 1,164,544 降到 834,423 字节。额外长证书触发拒绝并保留旧部署。[原始对照与口径](portal.md) |
 | O03 已通过 | 旧缓存可无限累积，只看文件状态还可能漏掉同一时刻的等长损坏。`downloads.py`、`onevpn.py` 引入配额、预留、使用记录、读取保护和分块复核 | `portal --pressure`、`portal`、`test_quota270.py`、`test_downloads.py`。实际触及 1 GiB、六路慢读、第七路 5 秒重试、旧包超额迁移及重启后清理通过。ARM64 损坏复现与复测见下 |
-| O04 部分验证 | 检查分散，客户端与服务器证据易混淆。`doctor.py`、`onevpn.py` 新增只读分层报告、JSON 和可选探测 | `doctor`、`doctor runtime`、`doctor network` 和 `test_doctor270.py` 核对四种退出码、超时、双栈 TLS、DNS、定时器、权限、脱敏及未知项。OneClash 两端配置生成器、两种内核 4 条实连通过。未做手机界面与公网入站验证。[联调说明](interop.md) |
+| O04 本地联调通过 | 检查分散，客户端与服务器证据易混淆。`doctor.py`、`onevpn.py` 新增只读分层报告、JSON 和可选探测 | `doctor`、`doctor runtime`、`doctor network` 和 `test_doctor270.py` 核对四种退出码、超时、双栈 TLS、DNS、定时器、权限、脱敏及未知项。OneClash 1.3.6、1.5.0 两端配置生成器接两种内核共 8 条路径通过。匿名报告在已安装实例验证。未做手机界面与公网入站验证。[联调说明](interop.md) |
 | O05 部分验证 | 旧版只有小规模回归。`experiment.py`、`experiment_lab.py`、`experiment_report.py` 按独立种子、周期、实际路径和尝试记录 | 采用缩减后的真实周期实验，保留默认设置。未把先导、对照和复测算进全部 172,800 个正式用例。见[样本和缺口](selection.md)、[服务长稳](soak.md) |
 | O06 已通过 | 旧工作流未直接运行浏览器及真实内核。`tests/verify.py`、`tools/distribution.py`、[GitHub 工作流](../../.github/workflows/verify.yml) 分层验证 | [服务端代码提交的三组 CI](https://github.com/GuyueHermit/OneVPN/actions/runs/52520469349) 全部成功。[包含完整实验工具的分支 CI](https://github.com/GuyueHermit/OneVPN/actions/runs/52530635624) 也已通过。离线、浏览器、真实内核、客机和上游抽查分别记录。需要 root 的客机检查不在 PR 中运行 |
 
@@ -80,5 +80,6 @@
 ## 分发和上游
 
 - [启动器测试](../../tests/launcher.py) 用本地替身核对 5 条路径。发布附件成功、标签回退、同目录离线包、两个来源不可达、摘要不匹配。错误包不会执行。`tools/distribution.py` 从同一提交的 Git 原始字节生成 ZIP。核查方法见[发布文件复验](../../TESTING.md#每次改动)。
-- [2026-12-29 上游记录](upstream.json) 覆盖 7 个仓库、55 个包的版本、长度、格式和摘要元数据，另核对 5 个在线规则文件。元数据 55/55，规则 5/5。包总量为 4,806,934,369 字节。用已取得的 6 个 OneClash 包、2 个 FlClash Linux 包核实正文，8 个通过，另 47 个没有重新下载，避免重复流量。`portal` 中 55 项 HTTP 传输检查使用本地合成包。
+- [12 月 29 日的记录](https://github.com/GuyueHermit/OneVPN/blob/626b4f8300695e7a2b57675719b7e98dac5312d9/docs/v2.7.0/upstream.json) 与 [12 月 30 日的复查](upstream.json) 均在 2026 年进行，涉及 7 个仓库。两次的包元数据均为 55/55，在线规则文件均为 5/5。安装包总量从 4,806,934,369 变为 4,807,305,613 字节，差异仅涉及 OneClash 的 6 个包。
+- OneClash 升至 v1.5.0 后，一份同名本地 Windows x64 构建与上游记录不符，校验器拒绝使用。随后直接取得[官方发布](https://github.com/GuyueHermit/OneClash/releases/tag/v1.5.0)的两份 Windows 和四份 Android 文件，共 376,099,451 字节。6 份正文的格式、长度和 SHA-256 均吻合。另复用已核验的 2 个 FlClash Linux 包。两次各验证 8 个正文，其余 47 个只查元数据。`portal` 中 55 项 HTTP 传输检查使用本地合成包。
 - 上游版本会变化。上述检查只针对记录内当时的版本，不能代替各厂商发布签名或后续版本的兼容性验证。

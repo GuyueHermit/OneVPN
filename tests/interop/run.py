@@ -1,4 +1,4 @@
-"""Build and run the OneClash 1.3.6 bridges from an immutable source archive in a temporary directory."""
+"""Build and run the OneClash bridges from an immutable source archive in a temporary directory."""
 import argparse
 import hashlib
 import os
@@ -10,7 +10,10 @@ import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-REV = "ec873f7d20bbde8be757826a515ec4aecd7a498f"
+REVISIONS = {
+    "1.3.6": "ec873f7d20bbde8be757826a515ec4aecd7a498f",
+    "1.5.0": "786cfc86b8f5c2787080f50f6c57f5e3a9b1e965",
+}
 RESOURCE_SHA256 = {
     ".cache/mihomo/win-x64.br": "a7795d796fc476ab9164d4dd18ed7cc339863817fcc145b0803181a08e8f69d8",
     "vendor/geodata/geoip.metadb.br": "d97d59731033b276fca8757f3eb84be1165ca67ab986cab83907d704ba178e0d",
@@ -79,7 +82,8 @@ def mobile(root, env, args):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("platform", choices=("win", "android"))
-    cli.add_argument("--source", type=Path, required=True, help="read-only OneClash Git repo containing v1.3.6")
+    cli.add_argument("--source", type=Path, required=True, help="read-only OneClash Git repo with the chosen tag")
+    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.5.0", help="pinned OneClash renderer")
     cli.add_argument("--output", type=Path, required=True, help="new directory for anonymous JSON results")
     cli.add_argument("--nuget", type=Path, help="optional offline package feed")
     cli.add_argument("--jdk", type=Path, help="JDK 21 bin directory")
@@ -91,12 +95,15 @@ def main():
         cli.error("Android bridge requires --jdk, --json, --yaml, --sdk")
     args.output = args.output.resolve()
     args.output.mkdir()
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", ONECLASH_VERSION=args.oneclash_version)
+    env.pop("PYTHONOPTIMIZE", None)  # Keep all network and renderer assertions active in the child.
+    print("OneClash", args.oneclash_version, REVISIONS[args.oneclash_version], flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         archive = root / "source.zip"
         execute("pinned source", root, env, "git", "-C", args.source.resolve(), "archive", "--format=zip",
-                "--output", archive, REV, "src", "tests", "global.json", "assets", "vendor", "android/src")
+                "--output", archive, REVISIONS[args.oneclash_version], "src", "tests", "global.json",
+                "assets", "vendor", "android/src")
         with zipfile.ZipFile(archive) as src:
             src.extractall(root)
         (desktop if args.platform == "win" else mobile)(root, env, args)
