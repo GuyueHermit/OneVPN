@@ -18,7 +18,8 @@ import portal
 
 
 PINS = {"v2.5.6": "c9339390e8e2678d4b5cbb1d17ee72f26de0832b4bb612cc5f3e72bd2b91729b",
-        "v2.6.7": "c477fa1dfcacec77818260be69290d207b3e63663d8366cb8e63dea8642578c9"}
+        "v2.6.7": "c477fa1dfcacec77818260be69290d207b3e63663d8366cb8e63dea8642578c9",
+        "v2.7.0": "775b7ed5c1b38934e49dfdd4d4821a1058595e7117fd5443a0f8d83a78678d8a"}
 
 
 def without_naive(cred):
@@ -102,6 +103,64 @@ def exercise_version(original, revoked, revoked_token, *, legacy=None, returned=
           "revoked transports rejected", len(banned), flush=True)
 
 
+def previous_patch(bundle):
+    """Active + removed users, both native files, a guarded route and the same cached object."""
+    from migration_vm import environment
+    run("bash", "OneVPN.sh", *CACHE, "--only", "wg,ovpn,hy2,https,naive", "--ufw",
+        "--hy2-hop", "23000-23007", "--egress", "ipv4")
+    cli("subscription", "--client-ipv6", "dual")
+    cli("cache", "quota", "128")
+    size = fixture()
+    assert "discard" not in profiles()
+    cli("device", "add", "discard")
+    removed = profiles()["discard"]
+    token = app.read_state()[1]["devices"]["discard"]["token"]
+    assert len(removed) == 5
+    verify(removed)
+    cli("device", "remove", "discard")
+    before, credentials = app.read_state()
+    assert credentials["devices"] and "discard" not in credentials["devices"]
+    tokens = [credentials["token"], *(e["token"] for e in credentials["devices"].values())]
+    native = {name: d.fingerprint(svc.LIVE/name) for name in ("wg.conf", "client.ovpn")}
+    network, config, limit = environment(), profiles(), d.fingerprint(downloads.QUOTA)
+    assert len(config["main"]) == 6 and all(len(config[name]) == 5 for name in credentials["devices"])
+    original = [n for group in config.values() for n in group]
+
+    def policy(settings):
+        return {k: v for k, v in settings.items() if k != "portal_previous"}
+
+    for version, installer in ((app.VERSION, None), ("v2.7.0", bundle), (app.VERSION, "OneVPN.sh")):
+        if installer:
+            command = ["bash", installer, *CACHE]
+            start = snapshot()
+            plan = run(*command, "--plan")
+            assert all(t not in plan for t in [token, *tokens])
+            check(start)
+            run(*command)
+        check()
+        assert version == run("onevpn", "--version").strip().split()[-1]
+        cfg, now = app.read_state()
+        assert now == credentials and profiles() == config and network == environment()
+        assert policy(cfg) == policy(before)
+        assert all(d.fingerprint(svc.LIVE/n) == h for n, h in native.items())
+        assert d.fingerprint(downloads.QUOTA) == limit and downloads.limit() == 128 << 20
+        check_links()
+        for t in tokens:
+            doc = yaml.safe_load(fetch(t, "clash.yaml"))
+            assert doc["ipv6"] is True
+            assert doc["rules"][-1] == ("MATCH,OneVPN" if version == "v2.7.0" else "MATCH,REJECT")
+        for filename in ("clash.yaml", "windows", *RETIRED):
+            fetch(token, filename, 404)
+        public_assets(True)
+        cached(200, size)
+        verify(original, removed)
+        print("PASS", version, "same WG and OpenVPN files, network, settings, quota and cache, served",
+              len(original), "revoked", len(removed), flush=True)
+    cli("cache", "clean")
+    cli("cache", "quota", "1024")
+    check()
+
+
 def main(old, bundle):
     require_lab()
     safety()
@@ -111,6 +170,9 @@ def main(old, bundle):
     assert app.VERSION in run("onevpn", "--version")
     check()
     assert app.read_state()[1]["devices"] and app.read_state()[0]["egress"] == "ipv4"
+    if old == "v2.7.0":
+        assert app.VERSION == "v2.7.1"
+        return previous_patch(bundle)
     run("bash", "OneVPN.sh", *CACHE, "--mode", "recommended")
     cli("subscription", "--client-ipv6", "dual")
     cli("cache", "quota", "128")
@@ -202,5 +264,5 @@ def main(old, bundle):
 
 if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[2] not in PINS:
-        sys.exit("usage: --disposable-qemu {v2.5.6,v2.6.7} /root/PINNED/OneVPN.sh")
+        sys.exit("usage: --disposable-qemu {v2.5.6,v2.6.7,v2.7.0} /root/PINNED/OneVPN.sh")
     main(sys.argv[2], Path(sys.argv[3]))
