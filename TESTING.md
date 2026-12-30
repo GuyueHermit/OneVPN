@@ -1,8 +1,10 @@
 # OneVPN 测试说明
 
-## v2.7.0 验证入口
+## v2.7.1 验证入口
 
-[逐项结果和限制](docs/v2.7.0/acceptance.md) · [升级与回退](docs/v2.7.0/release.md) · [OneClash 联调](docs/v2.7.0/interop.md) · [门户对照](docs/v2.7.0/portal.md) · [选线实测](docs/v2.7.0/selection.md) · [长稳记录](docs/v2.7.0/soak.md)
+[逐项结果和限制](docs/v2.7.1/acceptance.md) · [升级与回退](docs/v2.7.1/release.md) · [OneClash 联调](docs/v2.7.1/interop.md) · [Android 系统 VPN](docs/v2.7.1/android.md) · [门户对照](docs/v2.7.1/portal.md) · [选线和应用实测](docs/v2.7.1/selection.md) · [长稳记录](docs/v2.7.1/endurance.md)
+
+GitHub Actions 覆盖快检、浏览器和回环内核。**发布前另查 11 个高优先级回归、真实服务和防火墙、跨版本迁移、换证与停用、异常重启以及长测数据。** 需要特权、重启、专用客户端或固定网络的测试独立报告。只通过 CI 不能证明这些项目已验证。
 
 从源码根目录运行 [tests/verify.py](tests/verify.py)。正常退出为 0，断言失败为 1，缺少必要依赖或不符合隔离条件为 2。`--json` 输出用例标识、结果、耗时和计数，子进程原始输出留在本机内存中。排查失败时可在相同隔离环境中直接执行对应脚本。不要把含订阅、测试私钥、凭据、设备名或访问日志的工作目录上传到 CI。
 
@@ -48,13 +50,15 @@ python tests/verify.py browser --json "$out/browser.json"
 
 若系统缺浏览器库，按工作流在一次性测试镜像内安装系统依赖。只跑浏览器时，依赖准备可加 `--browser-only`。离线时复用已校验的压缩包、规则、Python 环境和浏览器，改用 `python tests/dependencies.py "$out/fixtures" --offline`，任一必需文件缺失即停。三种浏览器分别测试页面、分段传输、HTTPS 缓存与升级，共 9 项。下载夹具只访问本地合成上游。
 
+还可运行 `python tests/portal_wait.py`，三种浏览器同时向同一个缓存请求相同构建，使用真实的 95、105、175 秒准备时间。内存检查需在隔离环境另装 psutil，再运行 `python tests/portal_memory.py`。对照方法、内存边界与数据见[门户实测](docs/v2.7.1/portal.md)。
+
 `engine` 必须在只有 `lo` 且 IPv4、IPv6 回环均可用的 Linux 网络空间内执行。使用上述工作流中的无网络、无额外权限容器，或在隔离客机内创建网络命名空间，开启回环后再由普通用户执行以下命令。不要在生产机上禁用接口。
 
 ```bash
 python tests/verify.py engine --json "$out/engine.json"
 ```
 
-Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`failover --quick` 和 `routing --snapshot`。另以 Mihomo 执行 `dns_failover`，共 9 项。`--quick` 只验证行为，不能用来报告默认探测周期下的恢复耗时。
+Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`failover --quick`、`routing --snapshot` 和 `cold_rules --snapshot`。另以 Mihomo 执行 `dns_failover`，共 11 项。`--quick` 只验证行为，不能用来报告默认探测周期下的恢复耗时。
 
 每个身份只有 `clash.yaml`。在同一隔离环境中，可用 `python tests/smoke.py --shadowrocket --ip --recommended --naive` 检查 Shadowrocket 请求头收到的订阅。脚本逐字节核对通用 YAML，再交给实际代理内核。浏览器检查唤起链接、复制和无脚本交互。以上均不能代替 iPhone 或 iPad 真机导入。9 个退役地址见[反向测试清单](tests/subscription_paths.py)。升级测试要求主账号及独立设备请求这些地址均为 404。
 
@@ -66,7 +70,7 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 
 客机装好新版并添加至少一台独立设备后，还能单独运行 `python3 -B tests/subscription_paths.py --disposable-qemu`。脚本核对每个身份的 CLI 只返回一条订阅地址，检查各身份的配置彼此不同、导入页和配置都没有泄露其他设备的令牌。每个身份发出 60 个请求，覆盖 10 个文件名、3 种请求头以及 GET 和 HEAD。
 
-运行时不要启用 Python 的 `-O` 优化。入口为 `python3 -B tests/verify.py vm --disposable-qemu --case 名称 -- 参数`，无额外参数时可省略末尾 `--`。各脚本的初始状态不同，逐项使用匹配快照。参数和操作顺序见[验收表](docs/v2.7.0/acceptance.md)。
+运行时不要启用 Python 的 `-O` 优化。入口为 `python3 -B tests/verify.py vm --disposable-qemu --case 名称 -- 参数`，无额外参数时可省略末尾 `--`。各脚本的初始状态不同，逐项使用匹配快照。参数和操作顺序见[本版验收表](docs/v2.7.1/acceptance.md)和[原有客机流程](docs/v2.7.0/acceptance.md)。
 
 | 客机起点 | `--case` | 主要检查 |
 | --- | --- | --- |
@@ -78,7 +82,16 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 装有完整模式、无托管 UFW 的双栈测试机 | `transports -- full`、`transports -- native` | 隔离回环测试通用配置的全部节点和不同客户端请求头，原生 WireGuard 和 OpenVPN 两种地址族实连 |
 | 双栈或 UDP 专用快照 | `egress`、`udp` | 出口和内核调参事务 |
 | 指定旧版或待测版 | `migration`、`downgrade` | 从旧版升级和主动降级分别观察 |
-| 受控门户、有独立设备且空缓存 | `portal`、`portal -- --pressure` | 55 个包、配额、并发和慢读者 |
+| 受控门户、有独立设备且空缓存 | `portal`、`portal -- --pressure`、`portal -- --slow` | 55 个包、配额、并发、慢读和慢上游 |
+| 已启用 WG、HY2、OpenVPN 和 HTTPS，无独立设备 | `priority`、`integrity`、`integrity -- --burst` | P1 对照、只读查询、文件和快速重启 |
+| 已启用 WG 和 HY2 跳跃，实验 CA 和私钥在本机 | `revocation` | TLS 过期、续签失败、旧设备拒绝和保留设备连接 |
+| 已安装、双栈内核防火墙和独立测试网卡 | `firewall` | UFW 规则缺失与端口交接 |
+| 具备实验 CA 和两个内核 | `udp_routing`、`udp_routing -- --burst` | 独立网络空间内按标签和规则日志核对路径 |
+| 启用 Naive，无独立设备 | `health -- --repeat 20` | 分设备数统计激活、回滚耗时和连接数 |
+| 同时启用 HY2、HTTPS，有实验地址和证书 | `measurement` | 检查直出、门户下载和代理下载对照 |
+| 专用 GRUB 快照，离线固定签名包与控制台 | `kernel` | 仅在可丢弃的内核测试机上检查试启动和回退 |
+| 内核、tc、wsproto 和 h11 固定版本 | `application` | 单次应用会话实验，参数见[脚本](tests/application_vm.py) |
+| 推荐配置、IPv4 出口、HY2 跳跃、无独立设备 | `endurance` | 持续请求以及单独发起的维护事件 |
 | 连续观察，不同故障分别计时 | `soak` | 默认 86400 秒，`--output` 指向新的 JSONL 文件 |
 
 要在两种内核上逐一核对主账号与独立设备的新连接，可先运行 `python3 -B tests/verify.py vm --disposable-qemu --case identity`，再追加 `-- --concord` 运行一次。两种客户端用各自的命令和本地证书校验参数，不会跳过 TLS 验证。
@@ -93,6 +106,22 @@ python3 -B tests/verify.py vm --disposable-qemu --case changes -- stage policy h
 python3 -B tests/verify.py vm --disposable-qemu --case changes -- verify
 ```
 
+### 高优先级回归
+
+准备互相独立的旧版与待测版快照，用同一份 [priority_vm.py](tests/priority_vm.py) 分别运行。旧版目录只复制这份脚本，使用该目录内的模块和已安装的旧版服务。测试 CA 文件名为 `/root/ca.key` 和 `/root/ca.crt`，叶证书为 `/root/lab.crt` 和 `/root/lab.key`，UFW 这一项用固定的命令响应复现。实际开启 UFW 的验证另在 `firewall` 中运行，保留测试 SSH 和人工规则。检查逐项 PASS 或 FAIL、最后的 COMPLETE 计数及退出码。缺少前置条件或异常退出不能计入旧版复现。
+
+```bash
+python3 -B tests/priority_vm.py --disposable-qemu
+```
+
+继续跑真实路径测试。在相应的新快照单独执行 `udp_routing`、`firewall` 和 `revocation`。停用设备的重启顺序如下，另开一份相同快照，在第一条末尾加 `--after` 复查切换后的中断。
+
+```bash
+python3 -B tests/revocation_vm.py --disposable-qemu --stage-boot
+# 只重启测试客机，恢复实验路由
+python3 -B tests/revocation_vm.py --disposable-qemu --verify-boot
+```
+
 ### 手动长测与上游复核
 
 ```bash
@@ -101,6 +130,17 @@ python3 tests/verify.py upstream -- --rules --output "$out/upstream.json"
 ```
 
 第一条生成完整实验清单，不进行实测。用 `tests/verify.py long -- --disposable-qemu …` 在独立客机中运行，分片、续跑、统计和缺口见[自动选线实验](docs/v2.7.0/selection.md)。第二条读取当前上游发布元数据并检查在线规则，不会批量下载客户端。可追加 `--directory` 复用已有安装包。需要取包核验时逐个平台显式指定，例如 `--platform windows --fetch`。避免在有流量费用的服务器上运行。
+
+### 重建 v2.7.1 实验附件
+
+下载 [OneVPN-v2.7.1-lab.zip](https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN-v2.7.1-lab.zip)，核对发布页的 SHA-256。在空目录解压，从源码根目录运行。附件内有 `raw`、`results`、工作脚本摘要和内部清单。重建需要完整数据，不能用已筛选的成功行替代。
+
+```bash
+(cd "$out/unpacked" && sha256sum -c SHA256SUMS)
+python3 -B tests/evidence271.py --input "$out/unpacked/raw" --output "$out/rebuilt.zip"
+```
+
+优先比较解压后的报告和数据。相同 Python 和压缩库版本可再逐字节对照 ZIP。长测最短时间和安装器摘要按组固定在 [evidence271.py](tests/evidence271.py)。附件中 `workers.json` 的 10 份文件摘要均可用 `git show b6b6d9d:文件路径 | sha256sum` 在 Linux 上核对。`application_series.py` 与 `experiment.py` 后续改过断点续跑，`smoke.py` 补充了对 Concord 静态提示的检查。打包时按[实验启动时的摘要](tests/workers271.py)核对。单独运行 `focused_report.py` 或 `application_report.py` 分析发布附件时加 `--release`，分析刚用本地脚本运行的新实验时省略此选项。两种模式都拒绝来源不一致的记录。本次补测分别用 [focused_trials.py](tests/focused_trials.py)、[application_series.py](tests/application_series.py) 和 [endurance_vm.py](tests/endurance_vm.py)。原始选线大矩阵及 v2.7.0 的数据另见[前版记录](docs/v2.7.0/selection.md)。
 
 ### 恢复中断的更新
 
