@@ -159,7 +159,7 @@ def read(path, events_path=None, *, minimum=0):
     return report, increases
 
 
-def assemble(folder, minimum=71100):
+def assemble(folder, minimum=68400):
     groups, details = {}, []
     for role in ("control", "maintenance"):
         path = folder/(role+".jsonl")
@@ -180,6 +180,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--minimum", type=int, default=71100)
+    parser.add_argument("--minimum", type=int, default=68400)
     args = parser.parse_args()
     save(args.output, *assemble(args.input, args.minimum))

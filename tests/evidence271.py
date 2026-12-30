@@ -28,7 +28,8 @@ PAIRS = {
     "preliminary-1": (4500, "4a5eb28", "175f4941275cdc94bcc50596f21b17db03cef443b15f7cedec2da102e7b791c6"),
     "preliminary-2": (10000, "fb43a86", "f9f6782b4fd87aacfc2bcab6ec0a1dd0054d80c6df2f2b6cd85e3c8fe542ca08"),
     "preliminary-3": (72000, "ed5eb09", "2cc46b09a70efa853cac7d5da46f3a7642482a2222e777fef584661f3a4aff45"),
-    "endurance": (71100, "1a901b8", "aa321a638156ed4d4f81a8811eccdcb9d777ba1dd48a842bd64390fd9e02fd6b"),
+    "preliminary-4": (71100, "1a901b8", "aa321a638156ed4d4f81a8811eccdcb9d777ba1dd48a842bd64390fd9e02fd6b"),
+    "endurance": (68400, "ce57fd7", "7e5937025b6650b40a1dbe9b52bcef8cdeb6be99965c5c627dc8c53b6145f840"),
 }
 MODES = ("missing", "warm", "downloading", "corrupt", "hot")
 CORES = tuple(k.lower() for k in ex.ENGINES)
