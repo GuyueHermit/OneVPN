@@ -1,0 +1,107 @@
+system,revision,group,case,status,exit_code,seconds,tests,skipped
+Debian 12,04fcf22,fast,install.sh,passed,0,0.0,,
+Debian 12,04fcf22,fast,bootstrap.sh,passed,0,0.0,,
+Debian 12,04fcf22,fast,OneVPN.sh,passed,0,0.01,,
+Debian 12,04fcf22,fast,bundle,passed,0,1.32,,
+Debian 12,04fcf22,fast,offline,passed,0,41.33,448,0
+Debian 12,04fcf22,engine,smoke.MIHOMO,passed,0,10.23,,
+Debian 12,04fcf22,engine,selection.MIHOMO,passed,0,16.29,,
+Debian 12,04fcf22,engine,failover.MIHOMO,passed,0,26.0,,
+Debian 12,04fcf22,engine,routing.MIHOMO,passed,0,6.76,,
+Debian 12,04fcf22,engine,cold_rules.MIHOMO,passed,0,2.1,,
+Debian 12,04fcf22,engine,smoke.CONCORD,passed,0,10.76,,
+Debian 12,04fcf22,engine,selection.CONCORD,passed,0,7.59,,
+Debian 12,04fcf22,engine,failover.CONCORD,passed,0,50.61,,
+Debian 12,04fcf22,engine,routing.CONCORD,passed,0,6.82,,
+Debian 12,04fcf22,engine,cold_rules.CONCORD,passed,0,1.93,,
+Debian 12,04fcf22,engine,dns_failover,passed,0,3.46,,
+Ubuntu 22.04,04fcf22,fast,install.sh,passed,0,0.0,,
+Ubuntu 22.04,04fcf22,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 22.04,04fcf22,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 22.04,04fcf22,fast,bundle,passed,0,1.29,,
+Ubuntu 22.04,04fcf22,fast,offline,passed,0,42.83,448,0
+Ubuntu 22.04,04fcf22,engine,smoke.MIHOMO,passed,0,10.51,,
+Ubuntu 22.04,04fcf22,engine,selection.MIHOMO,passed,0,17.28,,
+Ubuntu 22.04,04fcf22,engine,failover.MIHOMO,passed,0,28.92,,
+Ubuntu 22.04,04fcf22,engine,routing.MIHOMO,passed,0,6.82,,
+Ubuntu 22.04,04fcf22,engine,cold_rules.MIHOMO,passed,0,1.97,,
+Ubuntu 22.04,04fcf22,engine,smoke.CONCORD,passed,0,10.79,,
+Ubuntu 22.04,04fcf22,engine,selection.CONCORD,passed,0,7.64,,
+Ubuntu 22.04,04fcf22,engine,failover.CONCORD,passed,0,49.6,,
+Ubuntu 22.04,04fcf22,engine,routing.CONCORD,passed,0,6.72,,
+Ubuntu 22.04,04fcf22,engine,cold_rules.CONCORD,passed,0,1.85,,
+Ubuntu 22.04,04fcf22,engine,dns_failover,passed,0,3.96,,
+Ubuntu 24.04,04fcf22,fast,install.sh,passed,0,0.0,,
+Ubuntu 24.04,04fcf22,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 24.04,04fcf22,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 24.04,04fcf22,fast,bundle,passed,0,1.55,,
+Ubuntu 24.04,04fcf22,fast,offline,passed,0,41.32,448,0
+Ubuntu 24.04,04fcf22,engine,smoke.MIHOMO,passed,0,10.34,,
+Ubuntu 24.04,04fcf22,engine,selection.MIHOMO,passed,0,16.73,,
+Ubuntu 24.04,04fcf22,engine,failover.MIHOMO,passed,0,25.94,,
+Ubuntu 24.04,04fcf22,engine,routing.MIHOMO,passed,0,6.8,,
+Ubuntu 24.04,04fcf22,engine,cold_rules.MIHOMO,passed,0,1.99,,
+Ubuntu 24.04,04fcf22,engine,smoke.CONCORD,passed,0,10.62,,
+Ubuntu 24.04,04fcf22,engine,selection.CONCORD,passed,0,8.12,,
+Ubuntu 24.04,04fcf22,engine,failover.CONCORD,passed,0,49.61,,
+Ubuntu 24.04,04fcf22,engine,routing.CONCORD,passed,0,6.83,,
+Ubuntu 24.04,04fcf22,engine,cold_rules.CONCORD,passed,0,1.9,,
+Ubuntu 24.04,04fcf22,engine,dns_failover,passed,0,4.51,,
+Windows,04fcf22,fast,install.sh,passed,0,0.14,,
+Windows,04fcf22,fast,bootstrap.sh,passed,0,0.11,,
+Windows,04fcf22,fast,OneVPN.sh,passed,0,0.08,,
+Windows,04fcf22,fast,bundle,passed,0,6.5,,
+Windows,04fcf22,fast,offline,passed,0,32.41,448,7
+Windows,04fcf22,browser,portal_browser.chromium,passed,0,18.17,,
+Windows,04fcf22,browser,portal_browser.firefox,passed,0,19.41,,
+Windows,04fcf22,browser,portal_browser.webkit,passed,0,19.62,,
+Windows,04fcf22,browser,portal_transfer.chromium,passed,0,70.77,,
+Windows,04fcf22,browser,portal_transfer.firefox,passed,0,69.36,,
+Windows,04fcf22,browser,portal_transfer.webkit,passed,0,71.92,,
+Windows,04fcf22,browser,portal_cache.chromium,passed,0,3.62,,
+Windows,04fcf22,browser,portal_cache.firefox,passed,0,5.73,,
+Windows,04fcf22,browser,portal_cache.webkit,passed,0,3.84,,
+Debian 12,c695f89,priority,D01,failed,1,,1,0
+Debian 12,c695f89,priority,I01,failed,1,,1,0
+Debian 12,c695f89,priority,I02,failed,1,,1,0
+Debian 12,c695f89,priority,I03,failed,1,,1,0
+Debian 12,c695f89,priority,I04,failed,1,,1,0
+Debian 12,c695f89,priority,I05,failed,1,,1,0
+Debian 12,c695f89,priority,N01,failed,1,,1,0
+Debian 12,c695f89,priority,N02,failed,1,,1,0
+Debian 12,c695f89,priority,R01,failed,1,,1,0
+Debian 12,c695f89,priority,R02,failed,1,,1,0
+Debian 12,c695f89,priority,R03,failed,1,,1,0
+Debian 12,04fcf22,priority,D01,passed,0,,1,0
+Debian 12,04fcf22,priority,I01,passed,0,,1,0
+Debian 12,04fcf22,priority,I02,passed,0,,1,0
+Debian 12,04fcf22,priority,I03,passed,0,,1,0
+Debian 12,04fcf22,priority,I04,passed,0,,1,0
+Debian 12,04fcf22,priority,I05,passed,0,,1,0
+Debian 12,04fcf22,priority,N01,passed,0,,1,0
+Debian 12,04fcf22,priority,N02,passed,0,,1,0
+Debian 12,04fcf22,priority,R01,passed,0,,1,0
+Debian 12,04fcf22,priority,R02,passed,0,,1,0
+Debian 12,04fcf22,priority,R03,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,D01,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,I01,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,I02,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,I03,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,I04,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,I05,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,N01,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,N02,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,R01,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,R02,passed,0,,1,0
+Ubuntu 22.04,1f4bc42,priority,R03,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,D01,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,I01,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,I02,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,I03,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,I04,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,I05,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,N01,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,N02,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,R01,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,R02,passed,0,,1,0
+Ubuntu 24.04,1f4bc42,priority,R03,passed,0,,1,0
