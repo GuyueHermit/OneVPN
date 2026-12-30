@@ -7,7 +7,6 @@ acceptance. All interrupted, blocked and failed attempts remain available.
 import argparse
 from collections import Counter
 import gzip
-import hashlib
 import itertools
 import json
 import math
@@ -34,6 +33,22 @@ PAIRS = {
 MODES = ("missing", "warm", "downloading", "corrupt", "hot")
 CORES = tuple(k.lower() for k in ex.ENGINES)
 CHECKS = ("cold", "health")
+
+# The running workers are historical inputs. In particular, the two resume
+# helpers changed after the runs started. A later checkout must not relabel
+# those runs as having used the scripts present at the time of repacking.
+WORKERS = {
+    "profiles.py": "f24dc33071d39820b6f047cc89b72c2251992807b8c555d7ef39be48f03fb851",
+    "tests/application_series.py": "e98b7e9c2dad8563dee3e8e65ccbf820bfbd95eaf973f3a8224cd1b59a8bfdd5",
+    "tests/application_vm.py": "72cbf7e077ce3226fd25766dbd56a9ac94db718785153745a6438891a3d97161",
+    "tests/cold_rules.py": "2691034986f9c184e5369d1e11dde1b0e1712c7cdef6d137ff3a1dd84cfdadd9",
+    "tests/endurance_vm.py": "25a87eb87e0030ca658473ef9514633cc41e2f2c96697023d719aee6be1d7827",
+    "tests/experiment.py": "df13f875d60e1a7b0c797626c2f2c5a85a68d8b553fa6027b04a8e5adf02f6f9",
+    "tests/experiment_lab.py": "71b6d704136248a3ab14ce18c09a4556633c1ecad87a3f8fe38180a454255f98",
+    "tests/focused_trials.py": "c054aeac0c090ad8e4a2b9d393bf918491f9abe3eaf98ceae7ab20b152cc8b7f",
+    "tests/health_vm.py": "03a2d388e8c7e9656b6ad246210ce703131dd8e8ebb176c9f5edaeb8d5035788",
+    "tests/smoke.py": "ff61eb7d52e1ef8970148f7fa9882ac26712c3d87dc4bf6f2dd0999da368d5b3",
+}
 
 
 def streams():
@@ -139,9 +154,7 @@ def build(source, target):
         raw = root/"raw"
         collect(source, raw)
         report(raw, root/"results")
-        workers = ("application_vm", "endurance_vm", "experiment_lab", "smoke", "cold_rules", "health_vm")
-        document(root/"workers.json",
-                 {w+".py": hashlib.sha256(Path(__file__).with_name(w+".py").read_bytes()).hexdigest() for w in workers})
+        document(root/"workers.json", WORKERS)
         sums = {name: sha(p.read_bytes()) for name, p in members(root)}
         (root/"SHA256SUMS").write_bytes("".join(d+"  "+n+"\n" for n, d in sums.items()).encode("ascii"))
         archive = Path(tmp)/"release.zip"

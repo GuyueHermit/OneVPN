@@ -229,6 +229,14 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.inspect_cold(dict(record, **change))
 
+    def test_worker_manifest_preserves_original_experiment_versions(self):
+        self.assertEqual(len(evidence.WORKERS), 10)
+        for script, digest in evidence.WORKERS.items():
+            self.assertRegex(script, r"^(?:tests/)?[a-z_]+\.py$")
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertTrue(evidence.WORKERS["tests/application_series.py"].startswith("e98b7e9c"))
+        self.assertTrue(evidence.WORKERS["tests/experiment.py"].startswith("df13f875"))
+
     def test_repack_is_deterministic_and_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
