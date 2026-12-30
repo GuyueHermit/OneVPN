@@ -1,0 +1,324 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1168" height="912" viewBox="0 0 1168 912" role="img" aria-labelledby="title description">
+<title id="title">探测间隔、恢复耗时与探测开销</title><desc id="description">单一候选断开    /    往返 100 毫秒    /    单向丢包 0.5%    /    抖动 20 毫秒    /    每轮每组 30 次</desc>
+<style>text{font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}</style>
+<rect x="0.00" y="0.00" width="1168.00" height="912.00" fill="#ffffff" rx="0"/>
+<rect x="32.00" y="28.00" width="5.00" height="64.00" fill="#00776c" rx="0"/>
+<text x="54" y="51" fill="#112c43" text-anchor="start" font-size="28" font-weight="700">探测间隔、恢复耗时与探测开销</text>
+<text x="54" y="87" fill="#405970" text-anchor="start" font-size="17" font-weight="400">单一候选断开    /    往返 100 毫秒    /    单向丢包 0.5%    /    抖动 20 毫秒    /    每轮每组 30 次</text>
+<rect x="35.00" y="118.00" width="34.00" height="10.00" fill="#1462ae" rx="2"/>
+<text x="80" y="129" fill="#112c43" text-anchor="start" font-size="16" font-weight="400">首次成功的 P95（秒）</text>
+<rect x="331.00" y="118.00" width="34.00" height="10.00" fill="#af4e19" rx="2"/>
+<text x="376" y="129" fill="#112c43" text-anchor="start" font-size="16" font-weight="400">探测开销（KiB/分）</text>
+<rect x="621.00" y="118.00" width="36.00" height="10.00" fill="#dfe7ee" rx="2"/>
+<path d="M645.00,113.00 L645.00,133.00" stroke="#112c43" stroke-width="3"/>
+<text x="670" y="129" fill="#112c43" text-anchor="start" font-size="16" font-weight="400">短竖线为第二轮实测</text>
+<rect x="900.00" y="111.00" width="32.00" height="22.00" fill="#e0f4ef" rx="3"/>
+<text x="945" y="129" fill="#112c43" text-anchor="start" font-size="16" font-weight="400">默认间隔</text>
+<rect x="32.00" y="158.00" width="544.00" height="311.00" fill="#f6f9fc" rx="9"/>
+<text x="49" y="191" fill="#112c43" text-anchor="start" font-size="21" font-weight="700">Mihomo   /   稳定优先</text>
+<text x="554" y="191" fill="#405970" text-anchor="end" font-size="17" font-weight="400">fallback</text>
+<path d="M50.00,206.00 L558.00,206.00" stroke="#dfe7ee" stroke-width="1"/>
+<text x="50" y="232" fill="#405970" text-anchor="start" font-size="15" font-weight="400">间隔</text>
+<text x="125" y="232" fill="#1462ae" text-anchor="start" font-size="15" font-weight="700">P95 · 秒</text>
+<text x="332" y="232" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 40</text>
+<text x="349" y="232" fill="#af4e19" text-anchor="start" font-size="15" font-weight="700">KiB/分</text>
+<text x="556" y="232" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 7</text>
+<text x="92" y="264" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">10 秒</text>
+<rect x="125.00" y="253.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="253.00" width="46.22" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M170.74,249.00 L170.74,267.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M170.74,249.00 L170.74,267.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="264" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">13.59</text>
+<rect x="349.00" y="253.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="253.00" width="123.23" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M472.40,249.00 L472.40,267.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M472.40,249.00 L472.40,267.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="264" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">6.34</text>
+<text x="92" y="299" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">15 秒</text>
+<rect x="125.00" y="288.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="288.00" width="61.37" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M185.99,284.00 L185.99,302.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M185.99,284.00 L185.99,302.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="299" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">18.05</text>
+<rect x="349.00" y="288.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="288.00" width="81.96" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M431.81,284.00 L431.81,302.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M431.81,284.00 L431.81,302.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="299" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">4.22</text>
+<text x="92" y="334" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">20 秒</text>
+<rect x="125.00" y="323.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="323.00" width="71.79" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M196.62,319.00 L196.62,337.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M196.62,319.00 L196.62,337.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="334" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">21.12</text>
+<rect x="349.00" y="323.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="323.00" width="61.30" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M411.95,319.00 L411.95,337.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M411.95,319.00 L411.95,337.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="334" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">3.16</text>
+<rect x="40.00" y="347.50" width="528.00" height="31.00" fill="#e0f4ef" rx="5"/>
+<text x="92" y="369" fill="#00776c" text-anchor="end" font-size="16" font-weight="700">30 秒</text>
+<rect x="125.00" y="358.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="358.00" width="102.71" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M226.14,354.00 L226.14,372.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M226.14,354.00 L226.14,372.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="369" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">30.21</text>
+<rect x="349.00" y="358.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="358.00" width="42.73" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M391.86,354.00 L391.86,372.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M391.86,354.00 L391.86,372.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="369" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">2.20</text>
+<text x="92" y="404" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">45 秒</text>
+<rect x="125.00" y="393.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="393.00" width="106.24" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M231.45,389.00 L231.45,407.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M231.45,389.00 L231.45,407.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="404" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">31.25</text>
+<rect x="349.00" y="393.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="393.00" width="31.30" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M379.74,389.00 L379.74,407.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M379.74,389.00 L379.74,407.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="404" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">1.61</text>
+<text x="92" y="439" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">60 秒</text>
+<rect x="125.00" y="428.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="428.00" width="106.32" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M231.31,424.00 L231.31,442.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M231.31,424.00 L231.31,442.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="439" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">31.27</text>
+<rect x="349.00" y="428.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="428.00" width="23.36" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M371.08,424.00 L371.08,442.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M371.08,424.00 L371.08,442.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="439" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">1.20</text>
+<rect x="32.00" y="489.00" width="544.00" height="311.00" fill="#f6f9fc" rx="9"/>
+<text x="49" y="522" fill="#112c43" text-anchor="start" font-size="21" font-weight="700">Mihomo   /   自动优选</text>
+<text x="554" y="522" fill="#405970" text-anchor="end" font-size="17" font-weight="400">url-test</text>
+<path d="M50.00,537.00 L558.00,537.00" stroke="#dfe7ee" stroke-width="1"/>
+<text x="50" y="563" fill="#405970" text-anchor="start" font-size="15" font-weight="400">间隔</text>
+<text x="125" y="563" fill="#1462ae" text-anchor="start" font-size="15" font-weight="700">P95 · 秒</text>
+<text x="332" y="563" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 40</text>
+<text x="349" y="563" fill="#af4e19" text-anchor="start" font-size="15" font-weight="700">KiB/分</text>
+<text x="556" y="563" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 7</text>
+<text x="92" y="595" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">10 秒</text>
+<rect x="125.00" y="584.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="584.00" width="64.68" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M188.93,580.00 L188.93,598.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M188.93,580.00 L188.93,598.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="595" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">19.02</text>
+<rect x="349.00" y="584.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="584.00" width="123.00" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M472.62,580.00 L472.62,598.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M472.62,580.00 L472.62,598.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="595" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">6.33</text>
+<text x="92" y="630" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">15 秒</text>
+<rect x="125.00" y="619.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="619.00" width="32.84" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M148.18,615.00 L148.18,633.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M148.18,615.00 L148.18,633.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="630" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">9.66</text>
+<rect x="349.00" y="619.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="619.00" width="87.11" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M435.62,615.00 L435.62,633.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M435.62,615.00 L435.62,633.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="630" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">4.48</text>
+<text x="92" y="665" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">20 秒</text>
+<rect x="125.00" y="654.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="654.00" width="66.60" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M155.31,650.00 L155.31,668.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M155.31,650.00 L155.31,668.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="665" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">19.59</text>
+<rect x="349.00" y="654.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="654.00" width="64.32" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M414.82,650.00 L414.82,668.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M414.82,650.00 L414.82,668.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="665" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">3.31</text>
+<text x="92" y="700" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">30 秒</text>
+<rect x="125.00" y="689.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="689.00" width="70.51" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M160.93,685.00 L160.93,703.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M160.93,685.00 L160.93,703.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="700" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">20.74</text>
+<rect x="349.00" y="689.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="689.00" width="44.19" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M393.77,685.00 L393.77,703.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M393.77,685.00 L393.77,703.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="700" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">2.27</text>
+<text x="92" y="735" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">45 秒</text>
+<rect x="125.00" y="724.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="724.00" width="52.36" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M237.13,720.00 L237.13,738.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M237.13,720.00 L237.13,738.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="735" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">15.40</text>
+<rect x="349.00" y="724.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="724.00" width="30.93" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M380.91,720.00 L380.91,738.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M380.91,720.00 L380.91,738.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="735" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">1.59</text>
+<rect x="40.00" y="748.50" width="528.00" height="31.00" fill="#e0f4ef" rx="5"/>
+<text x="92" y="770" fill="#00776c" text-anchor="end" font-size="16" font-weight="700">60 秒</text>
+<rect x="125.00" y="759.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="125.00" y="759.00" width="86.04" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M250.30,755.00 L250.30,773.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M250.30,755.00 L250.30,773.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="332" y="770" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">25.31</text>
+<rect x="349.00" y="759.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="349.00" y="759.00" width="21.69" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M371.62,755.00 L371.62,773.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M371.62,755.00 L371.62,773.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="556" y="770" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">1.12</text>
+<rect x="592.00" y="158.00" width="544.00" height="311.00" fill="#f6f9fc" rx="9"/>
+<text x="609" y="191" fill="#112c43" text-anchor="start" font-size="21" font-weight="700">Concord   /   稳定优先</text>
+<text x="1114" y="191" fill="#405970" text-anchor="end" font-size="17" font-weight="400">fallback</text>
+<path d="M610.00,206.00 L1118.00,206.00" stroke="#dfe7ee" stroke-width="1"/>
+<text x="610" y="232" fill="#405970" text-anchor="start" font-size="15" font-weight="400">间隔</text>
+<text x="685" y="232" fill="#1462ae" text-anchor="start" font-size="15" font-weight="700">P95 · 秒</text>
+<text x="892" y="232" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 40</text>
+<text x="909" y="232" fill="#af4e19" text-anchor="start" font-size="15" font-weight="700">KiB/分</text>
+<text x="1116" y="232" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 7</text>
+<text x="652" y="264" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">10 秒</text>
+<rect x="685.00" y="253.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="253.00" width="46.14" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M730.82,249.00 L730.82,267.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M730.82,249.00 L730.82,267.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="264" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">13.57</text>
+<rect x="909.00" y="253.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="253.00" width="124.79" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M1033.44,249.00 L1033.44,267.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M1033.44,249.00 L1033.44,267.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="264" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">6.42</text>
+<text x="652" y="299" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">15 秒</text>
+<rect x="685.00" y="288.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="288.00" width="61.29" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M745.79,284.00 L745.79,302.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M745.79,284.00 L745.79,302.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="299" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">18.03</text>
+<rect x="909.00" y="288.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="288.00" width="84.35" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M993.45,284.00 L993.45,302.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M993.45,284.00 L993.45,302.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="299" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">4.34</text>
+<text x="652" y="334" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">20 秒</text>
+<rect x="685.00" y="323.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="323.00" width="71.83" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M756.56,319.00 L756.56,337.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M756.56,319.00 L756.56,337.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="334" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">21.13</text>
+<rect x="909.00" y="323.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="323.00" width="62.49" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M973.43,319.00 L973.43,337.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M973.43,319.00 L973.43,337.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="334" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">3.22</text>
+<rect x="600.00" y="347.50" width="528.00" height="31.00" fill="#e0f4ef" rx="5"/>
+<text x="652" y="369" fill="#00776c" text-anchor="end" font-size="16" font-weight="700">30 秒</text>
+<rect x="685.00" y="358.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="358.00" width="104.63" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M789.32,354.00 L789.32,372.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M789.32,354.00 L789.32,372.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="369" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">30.77</text>
+<rect x="909.00" y="358.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="358.00" width="44.75" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M953.77,354.00 L953.77,372.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M953.77,354.00 L953.77,372.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="369" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">2.30</text>
+<text x="652" y="404" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">45 秒</text>
+<rect x="685.00" y="393.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="393.00" width="106.23" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M791.35,389.00 L791.35,407.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M791.35,389.00 L791.35,407.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="404" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">31.24</text>
+<rect x="909.00" y="393.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="393.00" width="31.94" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M940.36,389.00 L940.36,407.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M940.36,389.00 L940.36,407.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="404" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">1.64</text>
+<text x="652" y="439" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">60 秒</text>
+<rect x="685.00" y="428.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="428.00" width="106.23" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M791.45,424.00 L791.45,442.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M791.45,424.00 L791.45,442.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="439" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">31.24</text>
+<rect x="909.00" y="428.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="428.00" width="25.34" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M933.56,424.00 L933.56,442.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M933.56,424.00 L933.56,442.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="439" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">1.30</text>
+<rect x="592.00" y="489.00" width="544.00" height="311.00" fill="#f6f9fc" rx="9"/>
+<text x="609" y="522" fill="#112c43" text-anchor="start" font-size="21" font-weight="700">Concord   /   自动优选</text>
+<text x="1114" y="522" fill="#405970" text-anchor="end" font-size="17" font-weight="400">url-test</text>
+<path d="M610.00,537.00 L1118.00,537.00" stroke="#dfe7ee" stroke-width="1"/>
+<text x="610" y="563" fill="#405970" text-anchor="start" font-size="15" font-weight="400">间隔</text>
+<text x="685" y="563" fill="#1462ae" text-anchor="start" font-size="15" font-weight="700">P95 · 秒</text>
+<text x="892" y="563" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 40</text>
+<text x="909" y="563" fill="#af4e19" text-anchor="start" font-size="15" font-weight="700">KiB/分</text>
+<text x="1116" y="563" fill="#405970" text-anchor="end" font-size="14" font-weight="400">0 – 7</text>
+<text x="652" y="595" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">10 秒</text>
+<rect x="685.00" y="584.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="584.00" width="44.22" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M728.43,580.00 L728.43,598.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M728.43,580.00 L728.43,598.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="595" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">13.01</text>
+<rect x="909.00" y="584.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="584.00" width="124.27" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M1034.36,580.00 L1034.36,598.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M1034.36,580.00 L1034.36,598.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="595" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">6.40</text>
+<text x="652" y="630" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">15 秒</text>
+<rect x="685.00" y="619.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="619.00" width="58.29" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M742.85,615.00 L742.85,633.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M742.85,615.00 L742.85,633.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="630" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">17.14</text>
+<rect x="909.00" y="619.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="619.00" width="85.35" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M993.92,615.00 L993.92,633.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M993.92,615.00 L993.92,633.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="630" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">4.39</text>
+<text x="652" y="665" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">20 秒</text>
+<rect x="685.00" y="654.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="654.00" width="76.50" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M737.74,650.00 L737.74,668.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M737.74,650.00 L737.74,668.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="665" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">22.50</text>
+<rect x="909.00" y="654.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="654.00" width="64.87" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M976.37,650.00 L976.37,668.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M976.37,650.00 L976.37,668.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="665" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">3.34</text>
+<text x="652" y="700" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">30 秒</text>
+<rect x="685.00" y="689.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="689.00" width="104.97" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M789.84,685.00 L789.84,703.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M789.84,685.00 L789.84,703.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="700" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">30.87</text>
+<rect x="909.00" y="689.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="689.00" width="45.88" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M954.95,685.00 L954.95,703.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M954.95,685.00 L954.95,703.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="700" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">2.36</text>
+<text x="652" y="735" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">45 秒</text>
+<rect x="685.00" y="724.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="724.00" width="106.08" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M800.11,720.00 L800.11,738.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M800.11,720.00 L800.11,738.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="735" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">31.20</text>
+<rect x="909.00" y="724.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="724.00" width="31.57" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M941.08,720.00 L941.08,738.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M941.08,720.00 L941.08,738.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="735" fill="#112c43" text-anchor="end" font-size="16" font-weight="400">1.63</text>
+<rect x="600.00" y="748.50" width="528.00" height="31.00" fill="#e0f4ef" rx="5"/>
+<text x="652" y="770" fill="#00776c" text-anchor="end" font-size="16" font-weight="700">60 秒</text>
+<rect x="685.00" y="759.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="685.00" y="759.00" width="23.08" height="10.00" fill="#1462ae" rx="2"/>
+<path d="M796.30,755.00 L796.30,773.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M796.30,755.00 L796.30,773.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="892" y="770" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">6.79</text>
+<rect x="909.00" y="759.00" width="136.00" height="10.00" fill="#e0e8ef" rx="2"/>
+<rect x="909.00" y="759.00" width="24.12" height="10.00" fill="#af4e19" rx="2"/>
+<path d="M932.83,755.00 L932.83,773.00" stroke="#ffffff" stroke-width="5"/>
+<path d="M932.83,755.00 L932.83,773.00" stroke="#112c43" stroke-width="2.4"/>
+<text x="1116" y="770" fill="#112c43" text-anchor="end" font-size="16" font-weight="700">1.24</text>
+<path d="M32.00,826.00 L1136.00,826.00" stroke="#dfe7ee" stroke-width="1"/>
+<text x="32" y="855" fill="#405970" text-anchor="start" font-size="16" font-weight="400">条形与数值为第一轮。计时从故障注入至其他可用候选首次成功返回，未恢复的样本保留在分位数排序末端。</text>
+<text x="32" y="884" fill="#405970" text-anchor="start" font-size="16" font-weight="400">开销按源站观察到的探测请求和响应头估算，含预热，不含传输层开销。第二轮使用独立种子，在相同条件下运行。</text>
+</svg>
