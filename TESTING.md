@@ -85,9 +85,11 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 受控门户、有独立设备且空缓存 | `portal`、`portal -- --pressure`、`portal -- --slow` | 55 个包、配额、并发、慢读和慢上游 |
 | 已启用 WG、HY2、OpenVPN 和 HTTPS，无独立设备 | `priority`、`integrity`、`integrity -- --burst` | P1 对照、只读查询、文件和快速重启 |
 | 已启用 WG 和 HY2 跳跃，实验 CA 和私钥在本机 | `revocation` | TLS 过期、续签失败、旧设备拒绝和保留设备连接 |
-| 已安装、双栈内核防火墙和独立测试网卡 | `firewall` | UFW 规则缺失与端口交接 |
+| 无 OneVPN 安装、有双栈防火墙和独立测试网卡 | `firewall` | UFW 规则缺失与端口交接 |
 | 具备实验 CA 和两个内核 | `udp_routing`、`udp_routing -- --burst` | 独立网络空间内按标签和规则日志核对路径 |
 | 启用 Naive，无独立设备 | `health -- --repeat 20` | 分设备数统计激活、回滚耗时和连接数 |
+| 已安装、无托管 UFW 和跳跃，UDP 未调优，带 `/root/.onevpn-lab` 标记 | `retry` | 切换配置后强制中断，连续两次恢复失败，解除故障后再核对配置及系统参数 |
+| 启用 OpenVPN，已有独立设备，实验 HTTPS 证书覆盖 `onevpn.test` 和 `alt.onevpn.test` | `openvpn` | 分别缩短 CA、服务端和客户端证书，叠加模拟签发失败、恢复、改名 |
 | 同时启用 HY2、HTTPS，有实验地址和证书 | `measurement` | 检查直出、门户下载和代理下载对照 |
 | 专用 GRUB 快照，离线固定签名包与控制台 | `kernel` | 仅在可丢弃的内核测试机上检查试启动和回退 |
 | 内核、tc、wsproto 和 h11 固定版本 | `application` | 单次应用会话实验，参数见[脚本](tests/application_vm.py) |
