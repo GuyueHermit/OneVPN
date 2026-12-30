@@ -17,12 +17,18 @@ MARK = Path("/root/onevpn-uninstall-test.json")
 FOREIGN = Path("/var/cache/private/onevpn-download/admin.txt")
 
 
-def preserved():
+def preserved(*, reinstall=False):
     # An identical reinstall can reinsert optional settings in a different order.
     # Hash every nested field canonically and check the original bytes separately
     # until the new install actually writes a fresh state document.
     raw = (svc.LIVE / "state.json").read_bytes()
-    state = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode()
+    doc = json.loads(raw)
+    if reinstall:
+        # Uninstall removes managed static assets. On a fresh install no old
+        # web generation may be advertised, even if we upgraded before removal.
+        previous = doc["settings"].pop("portal_previous", [])
+        assert all(app.portal.valid_name(n) and n not in app.portal.ASSETS for n in previous)
+    state = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
     return dict(state=hashlib.sha256(state).hexdigest(),
                 cert=hashlib.sha256(Path("/root/lab.crt").read_bytes()).hexdigest(),
                 kernel=app.bbr.current(), udp=perf.limits())
@@ -90,7 +96,8 @@ def begin():
         module.write_bytes(old)
     print("PASS administrator changes protected", flush=True)
     identity.verify([identity.hy2(nodes) for nodes in identity.profiles().values()])
-    MARK.write_text(json.dumps(dict(before=preserved(), boot=app.kernel.boot_id(),
+    MARK.write_text(json.dumps(dict(before=preserved(), reinstall=preserved(reinstall=True),
+                                    boot=app.kernel.boot_id(),
                                     exact=hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest())))
     cli("performance", "apply")
     # Trigger the real socket on HEAD, which must not fetch a remote installer.
@@ -129,8 +136,10 @@ def finish(reboot):
     FOREIGN.unlink()
     assert hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest() == before["exact"]
     assert preserved() == before["before"]
+    assert not any(app.portal.ROOT.glob("*"))
     install()
-    assert preserved() == before["before"]
+    assert preserved() == before["reinstall"]
+    assert {p.name for p in app.portal.ROOT.glob("*")} == app.portal.ASSETS.keys()
     check()
     identities = identity.profiles()
     identity.verify([identity.hy2(nodes) for nodes in identities.values()])
@@ -144,7 +153,7 @@ def terminal():
     # The standalone bundle must still be able to finish the progress record.
     check()
     assert not removal.pending() and not MARK.exists()
-    before = preserved()
+    before, reinstalled = preserved(), preserved(reinstall=True)
     docs = identity.profiles()
     kill("after-cli")
     assert not svc.CLI.exists() and not any((svc.UNITS / n).exists() for n in svc.service_files())
@@ -153,7 +162,7 @@ def terminal():
     assert before == preserved()
     install()
     assert not removal.pending() and svc.CLI.is_file()
-    assert before == preserved() and docs == identity.profiles()
+    assert reinstalled == preserved() and docs == identity.profiles()
     check()
     identity.verify([identity.hy2(nodes) for nodes in docs.values()])
     print("PASS final progress record completed by standalone installer after CLI removal")

@@ -165,7 +165,7 @@ def main():
             else:
                 proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=seconds)
                 item.update(status="passed" if not proc.returncode else "failed", code=proc.returncode)
-                if args.group in ("long", "upstream") and proc.returncode == 2:
+                if args.group in ("vm", "long", "upstream") and proc.returncode == 2:
                     item.update(status="blocked", reason="check prerequisites, arguments and selection")
                 if name == "offline":
                     output = proc.stdout.decode("utf-8", "replace")

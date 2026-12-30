@@ -49,6 +49,17 @@ def check(original=None):
     cli("check")
 
 
+def old_marker():
+    # The synthetic candidate accepts Lite but rejects one inbound from the old
+    # installation. Reject an unsuitable fixture before changing anything.
+    old = {v["type"] for v in json.loads((svc.LIVE / "server.json").read_bytes())["inbounds"]}
+    for name in ("tuic", "trojan"):
+        if name in old:
+            return name
+    print("The incompatible-core test requires a previous Trojan or TUIC inbound.", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def inject(case):
     """Hooks change only this candidate process. The old-health check imports real restored files."""
     sys.argv = ["onevpn.py", "install", "--cache", "/root/cache", "--no-bbr", "--mode", "lite", "--udp-tuning"]
@@ -94,10 +105,7 @@ def inject(case):
                     if case == name:
                         checks = 'if [ "$1" = run ]; then exit 42; fi\n'
                     if case == "incompatible" and name == "sing-box":
-                        # Both today's recommended profile and the old seven-node
-                        # fixture include Trojan. Lite keeps neither Trojan nor TUIC.
-                        old = {v["type"] for v in json.loads((svc.LIVE / "server.json").read_bytes())["inbounds"]}
-                        marker = next(value for value in ("tuic", "trojan") if value in old)
+                        marker = old_marker()
                         checks = ('if [ "$1" = check ]; then grep -q \'"type":[[:space:]]*"' +
                                   marker + '"\' "$3" && exit 43; fi\n')
                     path.write_text('#!/bin/sh\n' + checks + f'exec {real} "$@"\n')
@@ -245,6 +253,8 @@ def suite():
 
 if __name__ == "__main__":
     require_lab()
+    if not sys.argv[2:] or "incompatible" in sys.argv[2:]:
+        old_marker()
     if sys.argv[2:3] == ["child"]:
         inject(sys.argv[3])
     elif sys.argv[2:] == ["stage-boot"]:
