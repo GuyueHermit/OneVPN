@@ -204,7 +204,7 @@ def loaded():
     print("PASS same ports, stale loaded credentials rejected by check, renew and egress, new connections reversed")
 
 
-def fresh_certificate():
+def fresh_certificate(*, expect_ufw=True):
     cfg = app.read_state()[0]
     assert cfg["cert"] == "/root/lab.crt" and cfg["key"] == "/root/lab.key"
     with tempfile.TemporaryDirectory() as folder:
@@ -219,7 +219,8 @@ def fresh_certificate():
         d.atomic(Path(cfg["key"]), key.read_text())
         d.atomic(Path(cfg["cert"]), cert.read_text())
     report = command(svc.CLI, "renew")
-    assert "UFW" in report
+    if expect_ufw:
+        assert "UFW" in report
     with socket.create_connection(("127.0.0.1", cfg["ports"]["web"]), timeout=5) as tcp:
         with ssl.create_default_context().wrap_socket(tcp, server_hostname=cfg["host"]) as conn:
             assert conn.getpeercert(binary_form=True) == leaf
