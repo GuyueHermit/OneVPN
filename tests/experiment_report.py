@@ -49,7 +49,7 @@ def inspect_env(row, cohort):
             and (row["version"], row["design"]) in {(ex.onevpn.VERSION, ex.DESIGN), ("v2.7.0", 3)}
             and row["formal_trials"] == ex.TOTAL and type(row["seed"]) is int
             and (0 <= row["seed"] < 2**31 if row["design"] == ex.DESIGN and cohort == "study"
-                 else row["seed"] == (271 if cohort == "repeat" else 270)),
+                 else row["seed"] == {"repeat": 271, "applications": 274}.get(cohort, 270)),
             "different design, strategy or seed")
     require(row["arch"] == "x86_64" and re.fullmatch(r"[0-9.-]+cloud-amd64", row["kernel"])
             and re.fullmatch(r"3\.\d+\.\d+", row["python"]) and type(row["cpus"]) is int

@@ -293,14 +293,14 @@ def run(args):
         return run_locked(args, env)
 
 
-def resume_history(path):
+def resume_history(path, *, field="outcome"):
     """Under the run lock, close a start left behind by an interrupted writer."""
     last = None
     for last in records(path):
         yield last
     if last and last["event"] == "start":
         # Downtime is unknown. Do not count it as measured latency or a timeout.
-        interrupted = dict(last, event="result", outcome="blocked", reason="runner_interrupted", wall_s=None)
+        interrupted = dict(last, event="result", reason="runner_interrupted", wall_s=None, **{field: "blocked"})
         append(path, interrupted)
         yield interrupted
 

@@ -46,6 +46,34 @@ def measure(item):
                 child.wait()
 
 
+def history(path, env):
+    """Under the run lock recover a torn write, then pair all starts with results."""
+    ex.recover_tail(path)
+    if not path.stat().st_size:
+        ex.append(path, env)
+        return set()
+    records = ex.resume_history(path, field="status")
+    if next(records) != env:
+        raise ValueError("different environment")
+    pending, attempts, done = None, set(), set()
+    cases = {item["id"]: item for item in plan(env["engine"], env["repeats"])}
+    for row in records:
+        if row["event"] == "start":
+            if (pending or row["attempt"] in attempts or row["id"] not in cases or
+                    row != dict(cases[row["id"]], attempt=row["attempt"], event="start")):
+                raise ValueError("unexpected application start")
+            pending = row
+            attempts.add(row["attempt"])
+        else:
+            if (not pending or row["event"] != "result" or row["status"] not in ("ok", "failed", "timeout", "blocked")
+                    or not all(k == "event" or row[k] == v for k, v in pending.items())):
+                raise ValueError("mismatched application attempt")
+            if row["status"] != "blocked":
+                done.add(row["id"])
+            pending = None
+    return done
+
+
 def run(args):
     import fcntl
     ex.guard()
@@ -53,15 +81,9 @@ def run(args):
         raise ValueError("requires assertions and a plain .jsonl file")
     env = dict(ex.environment(274), application_sha256=hashlib.sha256(WORKER.read_bytes()).hexdigest(),
                event="environment", repeats=args.repeats, engine=args.engine)
-    with args.output.open("a+", encoding="utf-8") as lock:
+    with args.output.open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        lock.seek(0)
-        records = [json.loads(line) for line in lock]
-        if not records:
-            ex.append(args.output, env)
-        elif records[0] != env:
-            raise ValueError("different environment")
-        done = {row["id"] for row in records[1:] if row["event"] == "result" and row["status"] != "blocked"}
+        done = history(args.output, env)
         for item in plan(args.engine, args.repeats):
             if item["id"] in done:
                 continue

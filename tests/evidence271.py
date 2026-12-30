@@ -1,0 +1,162 @@
+"""Rebuild the v2.7.1 measurements from a fixed list of public, typed JSONL streams.
+
+Does not copy VM logs, profiles, uploads, certificates, diagnostic text or
+arbitrary filenames. Reparse the archive's own canonical inputs before
+acceptance. All interrupted, blocked and failed attempts remain available.
+"""
+import argparse
+from collections import Counter
+import gzip
+import hashlib
+import itertools
+import json
+import math
+from pathlib import Path
+import shutil
+import statistics
+import tempfile
+import zipfile
+
+import application_report as applications
+import endurance_report as endurance
+import experiment as ex
+from experiment_report import require
+import focused_report as selection
+from lab_archive import members, pack, sha
+
+PAIRS = {
+    "preliminary-1": (4500, "4a5eb28", "175f4941275cdc94bcc50596f21b17db03cef443b15f7cedec2da102e7b791c6"),
+    "preliminary-2": (10000, "fb43a86", "f9f6782b4fd87aacfc2bcab6ec0a1dd0054d80c6df2f2b6cd85e3c8fe542ca08"),
+    "preliminary-3": (72000, "ed5eb09", "2cc46b09a70efa853cac7d5da46f3a7642482a2222e777fef584661f3a4aff45"),
+    "endurance": (71100, "1a901b8", "aa321a638156ed4d4f81a8811eccdcb9d777ba1dd48a842bd64390fd9e02fd6b"),
+}
+MODES = ("missing", "warm", "downloading", "corrupt", "hot")
+CORES = tuple(k.lower() for k in ex.ENGINES)
+CHECKS = ("cold", "health")
+
+
+def streams():
+    yield "selection", [f"{a}-{b}" for a, b in itertools.product(selection.KINDS, ex.ENGINES)]
+    yield "applications", list(applications.FILES)
+    for name in PAIRS:
+        yield name, ["control", "maintenance", "events"]
+    yield "checks", CHECKS
+
+
+def canonical(path, target):
+    """Only regular, newline-delimited data. No gzip filename or clock fields."""
+    require(not path.is_symlink() and path.is_file(), "invalid input file")
+    require(not target.exists() and not target.is_symlink(), "refuse to replace an existing stream")
+    target.parent.mkdir(exist_ok=True, parents=True)
+    with target.open("xb") as stream, gzip.GzipFile(filename="", mode="wb", mtime=0, fileobj=stream) as gz:
+        for obj in ex.records(path):
+            require(type(obj) is dict, "unexpected event")
+            gz.write((json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)+"\n").encode())
+
+
+def collect(source, raw):
+    for name, files in streams():
+        for stem in files:
+            plain = source/name/(stem+".jsonl")
+            compressed = plain.with_suffix(".jsonl.gz")
+            require(plain.is_file() ^ compressed.is_file(), "missing or ambiguous stream: "+name+"/"+stem)
+            canonical(plain if plain.is_file() else compressed, raw/name/compressed.name)
+
+
+def metric(v):
+    return type(v) in (int, float) and math.isfinite(v) and v >= 0
+
+
+def inspect_cold(row):
+    require(row.keys() == {"core", "scenario", "active_ms", "rows", "first_direct_ms", "last_other_ms"}
+            and row["core"] in CORES and row["scenario"] in MODES and metric(row["active_ms"]),
+            "unknown rule fixture")
+    steps = {"warm": ["cached"], "hot": ["cached", "old-ready", "file"]}.get(row["scenario"], ["during", "file"])
+    samples = row["rows"]
+    require([r["stage"] for r in samples] == ["first", *steps, "active", "active-20", "active-200"],
+            "missing rule phase")
+    for r in samples:
+        require(r.keys() == {"stage", "path", "sent_ms", "done_ms"} and metric(r["sent_ms"]) and metric(r["done_ms"])
+                and r["sent_ms"] <= r["done_ms"] and r["path"] in ("direct", "HTTP-502", "proxy"),
+                "unexpected path measurement")
+    require(row["first_direct_ms"] == min(r["done_ms"] for r in samples if r["path"] == "direct")
+            and row["last_other_ms"] == max((r["done_ms"] for r in samples if r["path"] != "direct"), default=None),
+            "rule timestamps disagree")
+
+
+def inspect_health(row):
+    require(row.keys() == {"devices", "mode", "p50", "p95", "maximum", "seconds", "connections"}
+            and type(row["devices"]) is int and row["devices"] in (0, 1, 8, 32)
+            and row["mode"] in ("update", "rollback"), "unknown health fixture")
+    data = row["seconds"]
+    require(len(data) == len(row["connections"]) == 20 and all(metric(x) for x in data)
+            and all(type(n) is int and n > 0 for n in row["connections"])
+            and row["p50"] == round(statistics.median(data), 3) and row["p95"] == ex.percentile(data, .95)
+            and row["maximum"] == max(data), "health samples disagree")
+
+
+def checks(folder):
+    cold = list(ex.records(folder/"cold.jsonl.gz"))
+    health = list(ex.records(folder/"health.jsonl.gz"))
+    for row in cold:
+        inspect_cold(row)
+    for row in health:
+        inspect_health(row)
+    require(Counter((r["core"], r["scenario"]) for r in cold)
+            == Counter({k: 20 for k in itertools.product(CORES, MODES)}), "incomplete rule checks")
+    require(Counter((r["devices"], r["mode"]) for r in health)
+            == Counter(itertools.product((0, 1, 8, 32), ("update", "rollback"))), "incomplete health checks")
+    summary = {}
+    for core in CORES:
+        paths = [r for item in cold if item["core"] == core for r in item["rows"]]
+        summary[core] = {stage: dict(Counter(r["path"] for r in paths if r["stage"] == stage))
+                         for stage in sorted({r["stage"] for r in paths})}
+    return dict(health=[{k: row[k] for k in ("devices", "mode", "p50", "p95", "maximum")} for row in health],
+                cold=summary)
+
+
+def document(path, obj):
+    path.write_bytes((json.dumps(obj, sort_keys=True, indent=2, allow_nan=False)+"\n").encode())
+
+
+def report(raw, results):
+    results.mkdir()
+    for name, module in (("selection", selection), ("applications", applications)):
+        selection.save(results/name, *module.assemble(raw/name))
+    for name, (seconds, revision, installer) in PAIRS.items():
+        report, changes = endurance.assemble(raw/name, seconds)
+        report.update(installer_sha256=installer, revision=revision)
+        selection.save(results/name, report, changes)
+    document(results/"checks.json", checks(raw/"checks"))
+
+
+def build(source, target):
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("use a new archive name")
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        root = Path(tmp)/"evidence"
+        raw = root/"raw"
+        collect(source, raw)
+        report(raw, root/"results")
+        workers = ("application_vm", "endurance_vm", "experiment_lab", "smoke", "cold_rules", "health_vm")
+        document(root/"workers.json",
+                 {w+".py": hashlib.sha256(Path(__file__).with_name(w+".py").read_bytes()).hexdigest() for w in workers})
+        sums = {name: sha(p.read_bytes()) for name, p in members(root)}
+        (root/"SHA256SUMS").write_bytes("".join(d+"  "+n+"\n" for n, d in sums.items()).encode("ascii"))
+        archive = Path(tmp)/"release.zip"
+        with archive.open("xb") as stream:
+            pack(root, stream)
+        with zipfile.ZipFile(archive) as z:
+            require(z.testzip() is None and len(z.namelist()) == len(sums)+1
+                    and all(sha(z.read(n)) == d for n, d in sums.items()), "corrupt ZIP")
+        with target.open("xb") as out, archive.open("rb") as src:
+            shutil.copyfileobj(src, out)
+    print(sha(target.read_bytes()), target.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    build(args.input, args.output)
