@@ -90,7 +90,7 @@ class Policy(unittest.TestCase):
             if cfg == old:
                 self.assertIn("刷新订阅", notice)
                 self.assertIn("无需重新导入", notice)
-                self.assertIn("其他文件名", notice)
+                self.assertIn("其他旧订阅地址", notice)
             else:
                 self.assertNotIn("无需重新导入", notice)
                 self.assertIn("获取新链接", notice)

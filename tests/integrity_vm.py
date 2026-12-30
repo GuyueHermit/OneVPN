@@ -175,8 +175,71 @@ def unknown():
     print("PASS simulated unknown process evidence reports partial commit, real old links and peer rejected")
 
 
+def burst():
+    """Force an actual socket start-limit hit on an otherwise healthy lab host."""
+    foreign = "onevpn-lab-unrelated.service"
+    assert not d.GUARD.exists() and not d.JOURNAL.exists()
+    assert not app.read_state()[1].get("devices")
+    assert sp.check_output(["systemctl", "show", "-p", "LoadState", "--value", foreign],
+                           text=True).strip() == "not-found"
+
+    def limit_socket():
+        # PartOf=web: charging the socket's start budget in isolation leaves
+        # the main service healthy. No host-wide unit limits are changed.
+        for _ in range(12):
+            attempt = sp.run(["systemctl", "restart", svc.DOWNLOAD_SOCKET], timeout=8, capture_output=True)
+            if attempt.returncode:
+                break
+        assert sp.check_output(["systemctl", "show", "-p", "Result", "--value", svc.DOWNLOAD_SOCKET],
+                               text=True, timeout=8).strip() == "start-limit-hit"
+        assert svc.active(svc.WEB) and not svc.active(svc.DOWNLOAD_SOCKET)
+
+    def verified():
+        assert svc.active(svc.DOWNLOAD_SOCKET)
+        assert sp.run(["systemctl", "is-failed", "--quiet", foreign], timeout=8).returncode == 0
+        check()
+
+    sp.run(["systemd-run", "--unit="+foreign, "--quiet", "--wait", "/bin/false"], timeout=15, capture_output=True)
+    try:
+        limit_socket()
+        command("rotate-link", ok=True)
+        verified()
+        print("PASS real socket start limit, rotation and unrelated failure state", flush=True)
+        limit_socket()
+        current = d.current()
+        with patch.object(svc, "health", side_effect=RuntimeError("burst after switch")), \
+                patch.object(sys, "argv", ["onevpn", "rotate-link"]), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                app.main()
+            except RuntimeError as exc:
+                assert str(exc) == "burst after switch"
+            else:
+                raise AssertionError("injected undo did not run")
+        assert d.current() == current
+        verified()
+        print("PASS web-only rollback restored socket and link", flush=True)
+        cli("device", "add", "withdraw")
+        key = app.read_state()[1]["devices"]["withdraw"]["token"]
+        limit_socket()
+        cli("device", "remove", "withdraw")
+        fetch(key, "clash.yaml", 404)
+        verified()
+        print("PASS forward revocation after socket start limit, link rejected", flush=True)
+        limit_socket()
+        cli("restart")
+        verified()
+        print("PASS explicit restart after socket start limit without global reset", flush=True)
+    finally:
+        sp.run(["systemctl", "reset-failed", foreign], timeout=8, capture_output=True)
+
+
 if __name__ == "__main__":
     require_lab()
+    if sys.argv[2:] == ["--burst"]:
+        os.umask(0o077)
+        check()
+        burst()
+        sys.exit(0)
     cfg, cred = app.read_state()
     assert {"wg", "ovpn"} <= set(cfg["nodes"]) and not cred.get("devices")
     assert cfg["cert"] == "/root/lab.crt" and cfg["key"] == "/root/lab.key"

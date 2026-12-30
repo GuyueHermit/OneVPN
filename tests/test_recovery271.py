@@ -37,7 +37,10 @@ class Recovery(Local):
         file.write_bytes(b"new")
         log = dict(self.base, revocation=d.snapshot(new), baseline=d.snapshot(self.live))
         self.pending.write_text(json.dumps(log))
-        self.ctl.side_effect = [subprocess.CalledProcessError(1, []), None, None]
+        def fail_core(*args):
+            if args == ("restart", svc.CORE):
+                raise subprocess.CalledProcessError(1, [])
+        self.ctl.side_effect = fail_core
         with self.assertRaisesRegex(RuntimeError, "停用决定"):
             d.recover()
         self.switch.assert_called_once_with(new)
@@ -119,6 +122,58 @@ class Recovery(Local):
         boot.return_value = ""
         with self.assertRaisesRegex(RuntimeError, "无法确认"):
             d.restore_hop(dict(boot="old", drift={"hop": "missing"}))
+
+    def test_start_budget_scoped_to_each_restart_and_its_socket(self):
+        self.set(d, "GUARD", self.root/d.GUARD.name)
+        socket = self.root/svc.DOWNLOAD_SOCKET
+        for present in (False, True):
+            if present:
+                socket.write_text(svc.service_files()[socket.name])
+            self.ctl.reset_mock()
+            d.restart_managed(svc.WEB)
+            self.assertEqual([c.args for c in self.ctl.call_args_list], [
+                ("reset-failed", svc.WEB, *([svc.DOWNLOAD_SOCKET] if present else [])), ("restart", svc.WEB)])
+        self.ctl.reset_mock()
+        d.restart_managed(svc.CORE)
+        self.assertEqual([c.args for c in self.ctl.call_args_list], [
+            ("reset-failed", svc.CORE), ("restart", svc.CORE)])
+        for bad in ((), (svc.RENEW,), ("foreign.service",), (svc.WEB, "foreign.service")):
+            with self.assertRaises(ValueError):
+                d.restart_managed(*bad)
+        self.ctl.reset_mock()
+        self.ctl.side_effect = [subprocess.CalledProcessError(1, []), subprocess.CalledProcessError(2, [])]
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            d.restart_managed(svc.WEB)
+        self.assertEqual(error.exception.returncode, 2)
+        self.assertEqual(self.ctl.call_count, 2)
+
+    def test_absent_transaction_guard_can_have_a_stale_systemd_failure(self):
+        import removal
+        self.set(removal, "UNITS", self.root)
+        base = dict(ActiveState="failed", LoadState="not-found", NeedDaemonReload="no",
+                    FragmentPath="", DropInPaths="")
+        def inspect(name=d.GUARD.name, code=0, **changed):
+            info = "\n".join(k+"="+v for k, v in {**base, **changed}.items())
+            with patch.object(removal.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], code, stdout=info)) as show:
+                removal.inspect_units([name])
+                self.assertEqual(show.call_count, 1)
+                self.assertEqual(show.call_args.args[0][:3], ["systemctl", "show", name])
+        inspect()
+        for changed in (dict(ActiveState="active"), dict(NeedDaemonReload="yes"), dict(LoadState="masked"),
+                        dict(FragmentPath="/etc/other.service"), dict(code=1), dict(name=svc.CORE),
+                        dict(DropInPaths="/nonexistent/other.conf")):
+            with self.assertRaises(RuntimeError):
+                inspect(**changed)
+        (self.root/d.GUARD.name).write_text("foreign")
+        with self.assertRaises(RuntimeError):
+            inspect()
+        path = self.root/(d.GUARD.name+".d")
+        path.mkdir()
+        (self.root/d.GUARD.name).unlink()
+        (path/"other.conf").write_text("[Service]\nCPUQuota=12.5%\n")
+        with self.assertRaises(RuntimeError):
+            inspect()
 
     def test_reload_filters_resource_limits_only(self):
         directory = self.root / "test.service.d"

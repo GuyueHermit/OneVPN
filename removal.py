@@ -103,6 +103,7 @@ def standalone():
 
 
 def inspect_units(names):
+    from deployment import GUARD
     from services import resource_limits
     for name in names:
         probe = subprocess.run(["systemctl", "show", name, "-p",
@@ -119,9 +120,15 @@ def inspect_units(names):
             print("保留服务资源限制", item)
         if info.get("NeedDaemonReload") == "yes" or path.is_file() and not local <= overrides:
             raise RuntimeError(f"{name} 有待加载的配置，请先核对并运行 sudo systemctl daemon-reload。")
-        if (not path.exists() and info.get("LoadState") == "not-found"
-                and info.get("ActiveState") == "inactive"):
-            continue
+        if not path.exists() and not path.is_symlink() and info.get("LoadState") == "not-found":
+            if info.get("ActiveState") == "inactive":
+                continue
+            # systemd can retain a failed result for the deleted transaction
+            # helper after a successful recovery. No unit or override may remain.
+            if (name == GUARD.name and info.get("ActiveState") == "failed" and not probe.returncode
+                    and info.get("NeedDaemonReload") == "no" and info.get("FragmentPath") == ""
+                    and info.get("DropInPaths") == "" and not local):
+                continue
         if (probe.returncode or info.get("LoadState") != "loaded" or path.is_symlink()
                 or info.get("FragmentPath") != str(path) or info.get("NeedDaemonReload") != "no"):
             raise RuntimeError(f"无法确认 {name} 归属或服务有自定义配置，请核对 systemctl cat 和 daemon-reload。")

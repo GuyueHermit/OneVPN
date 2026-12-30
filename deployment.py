@@ -41,6 +41,28 @@ def ctl(*args):
     subprocess.run(["systemctl", *args], check=True, timeout=100)
 
 
+def restart_managed(*units, control=None):
+    """Give one validated transaction a fresh start budget, not a retry loop.
+
+    PartOf=onevpn-web.service also restarts the download socket. A sequence of
+    valid rotations can hit its limit before Caddy's, including during undo.
+    Older rollback targets do not necessarily have a socket. Never reset the
+    renewal service, which has its own retry cap, or invoke a global reset.
+    """
+    if not units or not set(units) <= {*UNITS, GUARD.name}:
+        raise ValueError("仅允许重启指定的受管单元。")
+    run = ctl if control is None else control
+    reset = list(units)
+    socket = GUARD.with_name("onevpn-download.socket")
+    if UNITS[0] in units and not socket.is_symlink() and socket.is_file():
+        reset.append(socket.name)
+    # A newly installed inactive unit can already have been garbage collected.
+    # Still require a successful real restart; there is no retry on failure.
+    with contextlib.suppress(subprocess.CalledProcessError):
+        run("reset-failed", *reset)
+    run("restart", *units)
+
+
 def sync(path):
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -162,7 +184,7 @@ def arm(log):
     ctl("enable", GUARD.name)
     atomic(JOURNAL, json.dumps(log))
     # The helper blocks on the same flock and cannot race this transaction.
-    ctl("restart", GUARD.name)
+    restart_managed(GUARD.name)
     ctl("is-active", "--quiet", GUARD.name)
 
 
@@ -426,7 +448,7 @@ def repair_certificate(log):
             shutil.rmtree(candidate, ignore_errors=True)
         raise
     switch_to(candidate)
-    ctl("restart", *UNITS)
+    restart_managed(*UNITS)
     if not old_health():
         raise RuntimeError("替换后的证书仍然过期。")
 
@@ -446,7 +468,7 @@ def finish_revocation(log):
     errors = []
     for unit in (UNITS[1], UNITS[0]):
         try:
-            ctl("restart", unit)
+            restart_managed(unit)
             ctl("is-active", "--quiet", unit)
         except (OSError, subprocess.SubprocessError, RuntimeError):
             errors.append(unit)
@@ -564,10 +586,9 @@ def rollback(repair_tls=False):
         units = UNITS[:1] if log.get("web_only") and not repaired else UNITS
         if log.get("handoff"):
             ctl("stop", UNITS[1])
-        ctl("reset-failed", *units)
         if units == UNITS:
             ctl("enable", *UNITS)
-        ctl("restart", *units)
+        restart_managed(*units)
         if not old_health():
             if not repair_tls:
                 raise RuntimeError("回滚目标证书已过期。修复验证端口或更新自备证书后运行 sudo onevpn renew。")

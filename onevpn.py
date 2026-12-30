@@ -978,9 +978,9 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             svc.ctl("stop", CORE)
             reuse_web = reuse_core = False
         if not reuse_web:
-            svc.ctl("restart", WEB)
+            deployment.restart_managed(WEB, control=svc.ctl)
         if not web_only and not reuse_core:
-            svc.ctl("restart", CORE)
+            deployment.restart_managed(CORE, control=svc.ctl)
         if install:
             if reuse_core:
                 print("核心程序、服务定义和运行配置一致，保留代理进程。")
@@ -990,8 +990,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         verified = verify_endpoints(cfg, cred, retired=retired, strict=False)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
-            svc.ctl("restart", TIMER)
-        if install and not svc.active(svc.DOWNLOAD_SOCKET):
+            deployment.restart_managed(TIMER, control=svc.ctl)
+        if not svc.active(svc.DOWNLOAD_SOCKET):
             raise RuntimeError("客户端下载套接字未运行。")
         for unit in (WEB, CORE, TIMER):
             if not svc.active(unit):
@@ -1184,8 +1184,8 @@ def migration_notice(previous, cfg):
         messages.append("订阅地址已变更，请获取新链接并重新导入 clash.yaml。" + how)
     else:
         # A renderer upgrade can change routing even with unchanged settings.
-        messages.append("clash.yaml 地址未变。请在主账号和独立设备上刷新订阅，无需重新导入。")
-        messages.append("链接末尾为其他文件名的设备需要重新导入。" + how)
+        messages.append("本版仅提供 clash.yaml。链接以此文件名结尾的设备请刷新订阅，无需重新导入。")
+        messages.append("使用其他旧订阅地址的设备需要重新导入。" + how)
     if cfg.get("health_check") != "off":
         for label, old, new in (("主订阅", previous, cfg),
                                 ("独立设备", p.device_settings(previous), p.device_settings(cfg))):
@@ -1487,7 +1487,7 @@ def execute_command(args, resources):
         show_ports(cfg)
     elif op in ("status", "check", "restart"):
         if op == "restart":
-            svc.ctl("restart", WEB, CORE)
+            deployment.restart_managed(WEB, CORE, control=svc.ctl)
         print(f"{cfg['host']}  ·  {mode_summary(p.protocols(cfg))}")
         print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
         show_client_policy(cfg)

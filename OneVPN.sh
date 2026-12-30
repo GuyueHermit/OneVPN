@@ -4171,6 +4171,28 @@ def ctl(*args):
     subprocess.run(["systemctl", *args], check=True, timeout=100)
 
 
+def restart_managed(*units, control=None):
+    """Give one validated transaction a fresh start budget, not a retry loop.
+
+    PartOf=onevpn-web.service also restarts the download socket. A sequence of
+    valid rotations can hit its limit before Caddy's, including during undo.
+    Older rollback targets do not necessarily have a socket. Never reset the
+    renewal service, which has its own retry cap, or invoke a global reset.
+    """
+    if not units or not set(units) <= {*UNITS, GUARD.name}:
+        raise ValueError("仅允许重启指定的受管单元。")
+    run = ctl if control is None else control
+    reset = list(units)
+    socket = GUARD.with_name("onevpn-download.socket")
+    if UNITS[0] in units and not socket.is_symlink() and socket.is_file():
+        reset.append(socket.name)
+    # A newly installed inactive unit can already have been garbage collected.
+    # Still require a successful real restart; there is no retry on failure.
+    with contextlib.suppress(subprocess.CalledProcessError):
+        run("reset-failed", *reset)
+    run("restart", *units)
+
+
 def sync(path):
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -4292,7 +4314,7 @@ def arm(log):
     ctl("enable", GUARD.name)
     atomic(JOURNAL, json.dumps(log))
     # The helper blocks on the same flock and cannot race this transaction.
-    ctl("restart", GUARD.name)
+    restart_managed(GUARD.name)
     ctl("is-active", "--quiet", GUARD.name)
 
 
@@ -4556,7 +4578,7 @@ def repair_certificate(log):
             shutil.rmtree(candidate, ignore_errors=True)
         raise
     switch_to(candidate)
-    ctl("restart", *UNITS)
+    restart_managed(*UNITS)
     if not old_health():
         raise RuntimeError("替换后的证书仍然过期。")
 
@@ -4576,7 +4598,7 @@ def finish_revocation(log):
     errors = []
     for unit in (UNITS[1], UNITS[0]):
         try:
-            ctl("restart", unit)
+            restart_managed(unit)
             ctl("is-active", "--quiet", unit)
         except (OSError, subprocess.SubprocessError, RuntimeError):
             errors.append(unit)
@@ -4694,10 +4716,9 @@ def rollback(repair_tls=False):
         units = UNITS[:1] if log.get("web_only") and not repaired else UNITS
         if log.get("handoff"):
             ctl("stop", UNITS[1])
-        ctl("reset-failed", *units)
         if units == UNITS:
             ctl("enable", *UNITS)
-        ctl("restart", *units)
+        restart_managed(*units)
         if not old_health():
             if not repair_tls:
                 raise RuntimeError("回滚目标证书已过期。修复验证端口或更新自备证书后运行 sudo onevpn renew。")
@@ -7464,6 +7485,7 @@ def standalone():
 
 
 def inspect_units(names):
+    from deployment import GUARD
     from services import resource_limits
     for name in names:
         probe = subprocess.run(["systemctl", "show", name, "-p",
@@ -7480,9 +7502,15 @@ def inspect_units(names):
             print("保留服务资源限制", item)
         if info.get("NeedDaemonReload") == "yes" or path.is_file() and not local <= overrides:
             raise RuntimeError(f"{name} 有待加载的配置，请先核对并运行 sudo systemctl daemon-reload。")
-        if (not path.exists() and info.get("LoadState") == "not-found"
-                and info.get("ActiveState") == "inactive"):
-            continue
+        if not path.exists() and not path.is_symlink() and info.get("LoadState") == "not-found":
+            if info.get("ActiveState") == "inactive":
+                continue
+            # systemd can retain a failed result for the deleted transaction
+            # helper after a successful recovery. No unit or override may remain.
+            if (name == GUARD.name and info.get("ActiveState") == "failed" and not probe.returncode
+                    and info.get("NeedDaemonReload") == "no" and info.get("FragmentPath") == ""
+                    and info.get("DropInPaths") == "" and not local):
+                continue
         if (probe.returncode or info.get("LoadState") != "loaded" or path.is_symlink()
                 or info.get("FragmentPath") != str(path) or info.get("NeedDaemonReload") != "no"):
             raise RuntimeError(f"无法确认 {name} 归属或服务有自定义配置，请核对 systemctl cat 和 daemon-reload。")
@@ -9214,9 +9242,9 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
             svc.ctl("stop", CORE)
             reuse_web = reuse_core = False
         if not reuse_web:
-            svc.ctl("restart", WEB)
+            deployment.restart_managed(WEB, control=svc.ctl)
         if not web_only and not reuse_core:
-            svc.ctl("restart", CORE)
+            deployment.restart_managed(CORE, control=svc.ctl)
         if install:
             if reuse_core:
                 print("核心程序、服务定义和运行配置一致，保留代理进程。")
@@ -9226,8 +9254,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         verified = verify_endpoints(cfg, cred, retired=retired, strict=False)
         if install:
             svc.ctl("enable", WEB, CORE, TIMER)
-            svc.ctl("restart", TIMER)
-        if install and not svc.active(svc.DOWNLOAD_SOCKET):
+            deployment.restart_managed(TIMER, control=svc.ctl)
+        if not svc.active(svc.DOWNLOAD_SOCKET):
             raise RuntimeError("客户端下载套接字未运行。")
         for unit in (WEB, CORE, TIMER):
             if not svc.active(unit):
@@ -9420,8 +9448,8 @@ def migration_notice(previous, cfg):
         messages.append("订阅地址已变更，请获取新链接并重新导入 clash.yaml。" + how)
     else:
         # A renderer upgrade can change routing even with unchanged settings.
-        messages.append("clash.yaml 地址未变。请在主账号和独立设备上刷新订阅，无需重新导入。")
-        messages.append("链接末尾为其他文件名的设备需要重新导入。" + how)
+        messages.append("本版仅提供 clash.yaml。链接以此文件名结尾的设备请刷新订阅，无需重新导入。")
+        messages.append("使用其他旧订阅地址的设备需要重新导入。" + how)
     if cfg.get("health_check") != "off":
         for label, old, new in (("主订阅", previous, cfg),
                                 ("独立设备", p.device_settings(previous), p.device_settings(cfg))):
@@ -9723,7 +9751,7 @@ def execute_command(args, resources):
         show_ports(cfg)
     elif op in ("status", "check", "restart"):
         if op == "restart":
-            svc.ctl("restart", WEB, CORE)
+            deployment.restart_managed(WEB, CORE, control=svc.ctl)
         print(f"{cfg['host']}  ·  {mode_summary(p.protocols(cfg))}")
         print("代理出口  " + p.EGRESS[cfg.get("egress", "dual")])
         show_client_policy(cfg)
