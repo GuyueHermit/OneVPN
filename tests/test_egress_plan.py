@@ -30,6 +30,7 @@ class Egress(unittest.TestCase):
         self.ask = stack.enter_context(patch("builtins.input", side_effect=AssertionError("unexpected prompt")))
         stack.enter_context(patch.object(app, "read_state", return_value=(self.old, self.cred)))
         stack.enter_context(patch.object(app.kernel, "read_state", return_value={}))
+        stack.enter_context(patch.object(app.release, "architecture", return_value="amd64"))
         stack.enter_context(patch.object(app.bbr, "current", return_value="cubic"))
         stack.enter_context(patch.object(app.exposure, "plan", return_value={}))
         self.journal = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "pending.json"

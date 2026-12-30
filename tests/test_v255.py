@@ -43,6 +43,7 @@ class Local(unittest.TestCase):
             self.set(module, "DATA", self.root)
         self.set(d, "TX", self.tx)
         self.set(app, "CLI", self.root / "onevpn")
+        self.mock(app.release, "architecture", return_value="amd64")
         self.set(app.portal, "ROOT", self.root / "assets")
         self.set(app.exposure, "LIVE", self.live)
         self.set(d, "JOURNAL", self.pending)

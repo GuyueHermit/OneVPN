@@ -3,15 +3,32 @@
 set -euo pipefail
 umask 077
 
+# Keep the pre-elevation grammar in sync with the install subparser.
+onevpn_options() {
+    while (( $# )); do
+        case "$1" in
+            --version|--plan|--help|-h) preview=1 ;;
+            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
+            --host|--email|--cert|--key|--mode|--health-check|--probe|--client-ipv6|--hy2-client|--ads|--allow-domain|--remove-domain|--only|--port|--hy2-hop|--egress|--bbr|--cache)
+                if (( $# < 2 )) || [[ "$2" == -* || -z "$2" ]]; then
+                    echo "安装选项缺少参数，请运行 --help。" >&2
+                    return 2
+                fi
+                shift ;;
+            --host=?*|--email=?*|--cert=?*|--key=?*|--mode=?*|--health-check=?*|--probe=?*|--client-ipv6=?*|--hy2-client=?*|--ads=?*|--allow-domain=?*|--remove-domain=?*|--only=?*|--port=?*|--hy2-hop=?*|--egress=?*|--bbr=?*|--cache=?*) ;;
+            *) echo "安装参数无效，请使用完整选项名并核对 --help。" >&2; return 2 ;;
+        esac
+        shift
+    done
+}
+
 onevpn_start() {
-    local wanted='775b7ed5c1b38934e49dfdd4d4821a1058595e7117fd5443a0f8d83a78678d8a'
+    local wanted='983c2a7ab816c041de68a2b621100b0be81ef8bdfd70a3d542f13576ee0801a0'
     local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.0/OneVPN.sh'
     local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.7.0/OneVPN.sh'
-    local file='' script_dir='' option preview=0
+    local file='' script_dir='' preview=0
     local -a run=(bash)
-    for option in "$@"; do
-        case "$option" in --version|--plan|--help|-h) preview=1 ;; esac
-    done
+    onevpn_options "$@" || return $?
     if (( EUID != 0 && ! preview )); then
         if ! command -v sudo >/dev/null; then
             echo '请用 root 账号登录服务器，再运行同一条命令。' >&2

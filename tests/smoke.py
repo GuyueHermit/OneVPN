@@ -224,12 +224,13 @@ def main(root):
         wait_ready(ports["web"], processes)
         context = ssl.create_default_context(cafile="root.pem")
 
-        def get(path, status, agent="Mihomo", accept="*/*"):
+        def get(path, status, agent="Mihomo", accept="*/*", method="GET", expected=None):
             with socket.create_connection((IP, ports["web"]), timeout=4) as tcp:
                 with context.wrap_socket(tcp, server_hostname=HOST) as conn:
-                    conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: {agent}\r\n"
-                                  f"Accept: {accept}\r\nConnection: close\r\n\r\n").encode())
-                    res = http.client.HTTPResponse(conn)
+                    header = "" if accept is None else f"Accept: {accept}\r\n"
+                    conn.sendall((f"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: {agent}\r\n"
+                                  f"{header}Connection: close\r\n\r\n").encode())
+                    res = http.client.HTTPResponse(conn, method=method)
                     res.begin()
                     assert res.status == status, (res.status, status)
                     if status == 200 and path.startswith("/assets/"):
@@ -242,7 +243,9 @@ def main(root):
                         return data.decode() if path.endswith((".js", ".css")) else data
                     if status == 200:
                         assert "no-store" in res.getheader("Cache-Control")
-                        assert "User-Agent" in res.getheader("Vary")
+                        assert all(k in res.getheader("Vary") for k in ("User-Agent", "Accept"))
+                        if expected:
+                            assert res.getheader("Content-Type").startswith(expected), (method, accept, expected)
                         if res.getheader("Content-Type").startswith("text/html"):
                             assert res.getheader("Referrer-Policy") == "no-referrer"
                             assert "default-src 'none'" in res.getheader("Content-Security-Policy")
@@ -260,6 +263,20 @@ def main(root):
         assert get(primary, 200, "Shadowrocket/2.2") == files["clash.yaml"]
         assert get(primary, 200, "Shadowrocket/2.2 iPhone", "text/html") == files["clash.yaml"]
         safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1"
+        for accept, html in ((None, False), ("*/*", False), ("text/yaml", False), ("text/html5", False),
+                             ("text/html", True), ("text/html;q=0", False), ("text/yaml, text/html;q=0.00", False),
+                             ("TEXT/HTML; charset=utf-8; Q = 0.000 , */*", False),
+                             ("text/html;q=0.01, */*;q=0", True), ("text/yaml;q=0, text/html;q=1", True)):
+            for method in ("GET", "HEAD"):
+                get("/s/wrong/clash.yaml", 404, safari, accept, method)
+                for agent, web in ((safari, html), (safari + " Shadowrocket/2.2", False), ("Mihomo", False)):
+                    body = get(primary, 200, agent, accept, method, "text/html" if web else "text/yaml")
+                    if method == "HEAD":
+                        assert not body
+                    elif web:
+                        assert "<html" in body
+                    else:
+                        assert body == files["clash.yaml"]
         for agent in (safari, "Mozilla/5.0 (Macintosh; Intel Mac OS X) Mobile/15E148 Safari/604.1"):
             page = get(primary, 200, agent, "text/html,application/xhtml+xml")
             assert f'shadowrocket://config/add/https://{HOST}:{ports["web"]}{primary}' in page

@@ -46,11 +46,55 @@ def extract(archive, expected, name, dest):
     dest.chmod(0o755)
 
 
-def install_bins(folder, cache=None, reuse=None):
+def architecture():
     arch = {"amd64": "amd64", "x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(
         platform.machine().lower())
     if not arch:
         raise ValueError("目前支持 x86_64 和 arm64 Linux。")
+    return arch
+
+
+def reusable(previous, recorded, pin):
+    return (previous.is_file() and recorded.is_file() and not previous.is_symlink() and not recorded.is_symlink()
+            and recorded.read_text() == pin + " " + digest(previous))
+
+
+def preview(cache, reuse):
+    """Hash only archives that installation would actually use. Never unpack or download."""
+    arch = architecture()
+    print("依赖架构  " + arch)
+    missing = []
+    size = 0
+    for name, (_, version, pattern, sums) in PACKAGES.items():
+        if reusable(reuse / name, reuse / (name + ".sha256"), sums[arch]):
+            print("复用已核验程序  " + name)
+            continue
+        filename = pattern.format(v=version, arch=arch)
+        if not cache:
+            print("安装时下载并核验  " + filename)
+            continue
+        archive = Path(cache) / filename
+        if not archive.is_file() or not os.access(archive, os.R_OK):
+            missing.append(filename)
+            continue
+        if digest(archive) != sums[arch]:
+            raise ValueError(filename + " 的 SHA-256 不匹配。")
+        with tarfile.open(archive, "r:gz") as tar:
+            members = [m for m in tar if m.isfile() and Path(m.name).name == name]
+            if len(members) != 1:
+                raise ValueError(filename + " 发布包结构不符。")
+            size += members[0].size
+        print("已核验离线包  " + filename)
+    if missing:
+        raise ValueError("离线目录缺少可读安装包 " + "、".join(missing))
+    if cache:
+        print(f"离线程序解压预计新增 {(size + (1 << 20) - 1) >> 20} MiB，另需配置与事务空间。")
+    else:
+        print("未下载的归档大小和解压空间将在安装时确定。")
+
+
+def install_bins(folder, cache=None, reuse=None):
+    arch = architecture()
     folder.mkdir(exist_ok=True)
     folder.chmod(0o755)
     for name, (repo, version, pattern, sums) in PACKAGES.items():
@@ -59,8 +103,7 @@ def install_bins(folder, cache=None, reuse=None):
         stamp = folder / (name + ".sha256")
         previous = (reuse or folder) / name
         recorded = previous.with_name(stamp.name)
-        if (previous.is_file() and recorded.is_file() and not previous.is_symlink() and not recorded.is_symlink()
-                and recorded.read_text() == sums[arch] + " " + digest(previous)):
+        if reusable(previous, recorded, sums[arch]):
             if previous != dest:
                 os.link(previous, dest)
                 os.link(recorded, stamp)

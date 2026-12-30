@@ -34,6 +34,7 @@ class Isolated(unittest.TestCase):
         self.mock(app, "DATA", self.tmp)
         self.mock(app.portal, "ROOT", self.tmp / "assets")
         self.mock(app.kernel, "read_state", return_value={})
+        self.mock(app.release, "architecture", return_value="amd64")
         self.mock(app.bbr, "current", return_value="cubic")
         self.mock(app, "network_status", return_value={"ipv4": True, "ipv6": True})
         self.mock(sys.stdin, "isatty", return_value=False)

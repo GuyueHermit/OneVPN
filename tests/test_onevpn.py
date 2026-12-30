@@ -765,7 +765,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(cfg["allow-lan"])
         names = {node["name"] for node in cfg["proxies"]}
         self.assertTrue(names <= set(cfg["proxy-groups"][0]["proxies"]))
-        self.assertEqual(cfg["rules"][-1], "MATCH,OneVPN")
+        self.assertEqual(cfg["rules"][-2:], ["MATCH,OneVPN", "MATCH,REJECT"])
         self.assertFalse(any(n.get("skip-cert-verify") for n in cfg["proxies"]))
         self.assertEqual(sum(n["udp"] for n in cfg["proxies"]), 11)
         self.assertEqual(self.files, profiles.render(self.cfg, self.cred, "test-crt", "test-host-key"))
@@ -803,7 +803,8 @@ class Tests(unittest.TestCase):
                 "RULE-SET,onevpn-proxy-web,OneVPN",
                 *(f"DOMAIN-SUFFIX,{host},OneVPN" for host in profiles.WEB_FALLBACK),
                 "RULE-SET,onevpn-geoip-cn,DIRECT", "MATCH,OneVPN"]
-        self.assertEqual(cfg["rules"][-len(tail):], tail)
+        rules = [r for r in cfg["rules"] if not r.endswith(",REJECT")]
+        self.assertEqual(rules[-len(tail):], tail)
         self.assertIn("DOMAIN-SUFFIX,fast.com,OneVPN", tail)
         self.assertIn("DOMAIN-SUFFIX,youtube.com,OneVPN", tail)
         self.assertIn("DOMAIN-SUFFIX,pinimg.com,OneVPN", tail)

@@ -42,9 +42,25 @@ onevpn_dependencies() (
 )
 
 preview=0
-for opt in "$@"; do
-    case "$opt" in --version|--plan|--help|-h) preview=1 ;; esac
-done
+# Keep the pre-elevation grammar in sync with the install subparser.
+onevpn_options() {
+    while (( $# )); do
+        case "$1" in
+            --version|--plan|--help|-h) preview=1 ;;
+            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
+            --host|--email|--cert|--key|--mode|--health-check|--probe|--client-ipv6|--hy2-client|--ads|--allow-domain|--remove-domain|--only|--port|--hy2-hop|--egress|--bbr|--cache)
+                if (( $# < 2 )) || [[ "$2" == -* || -z "$2" ]]; then
+                    echo "安装选项缺少参数，请运行 --help。" >&2
+                    return 2
+                fi
+                shift ;;
+            --host=?*|--email=?*|--cert=?*|--key=?*|--mode=?*|--health-check=?*|--probe=?*|--client-ipv6=?*|--hy2-client=?*|--ads=?*|--allow-domain=?*|--remove-domain=?*|--only=?*|--port=?*|--hy2-hop=?*|--egress=?*|--bbr=?*|--cache=?*) ;;
+            *) echo "安装参数无效，请使用完整选项名并核对 --help。" >&2; return 2 ;;
+        esac
+        shift
+    done
+}
+onevpn_options "$@"
 if (( ! preview )); then
     if (( EUID != 0 )); then
         echo "请使用 sudo bash OneVPN.sh，或在 root 终端执行。" >&2
@@ -253,7 +269,7 @@ def panel(key, naive):
 
 
 @lru_cache(maxsize=32)
-def template(naive, stats, policy, filter_label):
+def template(naive, stats, policy, filter_label, details):
     """Only public layout is shared. Subscription URLs are filled per exact private route."""
     nav = "".join(f'<a id="tab-{k}" href="#{k}">{icon(k)}{v[0]}</a>' for k, v in SYSTEMS.items())
     panels = "".join(panel(k, naive) for k in SYSTEMS)
@@ -299,18 +315,19 @@ def template(naive, stats, policy, filter_label):
 <h3>浏览器没有打开应用？</h3>
 <p>请先运行客户端，再点「一键导入 OneVPN」并允许浏览器打开应用。如仍无响应，可复制订阅链接手动添加。</p>
 <div class="summary">{icon("nodes")}<span>{stats}</span><i></i><span>{policy}</span><i></i><span>{filter_label}</span></div>
+<p>{html.escape(details)}</p>
 <div class="tools"><button id="speed" hidden>{icon("speed")}连接测速<span>2 MiB</span></button>
 <output aria-live="polite"></output><span id="protocol"></span></div></div></details></div>
 <footer>{icon("lock")}请勿将订阅链接分享给他人</footer>
 </main><script src="{SCRIPT}" integrity="{COPY_HASH}" defer></script></body></html>""".replace(">\n<", "><")
 
 
-def route(settings, token, base, check, common=None):
+def route(settings, token, base, check, common=None, *, details=""):
     naive = bool(settings.get("naive_port"))
     nodes = settings["nodes"]
     stats = f"{len(nodes) + int(naive)} 个协议 · {len(nodes) + 2 * int(naive)} 个节点"
     page = template(naive, stats, "中国大陆直连 · " + check,
-                    "广告过滤" if settings.get("ads", True) else "过滤已关")
+                    "广告过滤" if settings.get("ads", True) else "过滤已关", details)
     # Only the public parts enter the shared Caddy variables. Resolve each
     # private URL after splitting, and inline it only on its own exact route.
     url = base + "clash.yaml"
@@ -326,11 +343,16 @@ def route(settings, token, base, check, common=None):
 
     body = "".join(map(insert, re.split(r"(\[\[(?:clash|raw)\]\])", page)))
     browser = r"(?i)^mozilla/.*(windows nt|android|iphone|ipad|ipod|macintosh|mac os x|linux|x11|cros)"
+    # Require an explicit HTML media range. A zero quality overrides a
+    # browser-looking User-Agent, even with other parameters or ranges.
+    html_range = r"(?i)(^|,)\s*text/html\s*"
+    no_html = html_range + r"(;[^,;]*)*;\s*q\s*=\s*0(\.0*)?\s*($|;|,)"
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                    "header_regexp": {"User-Agent": {"pattern": browser},
-                                     "Accept": {"pattern": "(?i)text/html"}},
-                   "not": [{"header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}}]}],
+                                     "Accept": {"pattern": html_range + "($|;|,)"}},
+                   "not": [{"header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}},
+                           {"header_regexp": {"Accept": {"pattern": no_html}}}]}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
@@ -1795,14 +1817,26 @@ def priority_rules(policy=None):
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
-def split_rules(policy=None):
+def split_rules(policy=None, *, guard_udp=False):
     # An IP rule can block a fresh Fake-IP connection on a second DNS lookup.
     # Pass known proxy domains to the selected node first. Keep IP lookup for
     # uncategorized domains so mainland addresses still have a direct path.
-    return [*priority_rules(policy), f"RULE-SET,{CN_SITE},DIRECT",
-            f"RULE-SET,{WEB},OneVPN",
-            *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
-            f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
+    rules = [*priority_rules(policy), f"RULE-SET,{CN_SITE},DIRECT",
+             f"RULE-SET,{WEB},OneVPN",
+             *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
+             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
+    if not guard_udp:
+        return rules
+    # Mihomo skips a matched policy if its selected outbound lacks UDP.
+    # Repeat the very same predicate before *any* later DIRECT (including
+    # .cn and GeoIP). TCP, UDP-capable choices and explicit DIRECT win first.
+    protected = []
+    for rule in rules:
+        protected.append(rule)
+        condition, target = rule.rsplit(",", 1)
+        if target == "OneVPN":
+            protected.append(condition + ",REJECT")
+    return protected
 
 
 def checked_nodes(keys, policy="default"):
@@ -1825,10 +1859,33 @@ def stable_keys(checked):
     return [name for name in STABLE_ORDER if name in keys]
 
 
+def device_settings(settings):
+    return {**settings, "nodes": [n for n in settings["nodes"] if n in DEVICE_NODES]}
+
+
+def selection(settings):
+    """Use the exact export order, including both Naive transports."""
+    keys = list(settings["nodes"])
+    if settings.get("naive_port") or settings.get("naive"):
+        keys.extend(NAIVE_NAMES)
+    checked = checked_nodes(keys, settings.get("health_check", "default"))
+    return keys, checked
+
+
 def check_label(settings):
-    policy = settings.get("health_check", "default")
-    checked = checked_nodes(protocols(settings), policy)
-    return "稳定优先" if checked else "手动选择"
+    return "稳定优先" if selection(settings)[1] else "手动选择"
+
+
+def selection_summary(settings):
+    keys, checked = selection(settings)
+    labels = {**PROTOCOLS, **NAIVE_NAMES}
+    first = "稳定优先" if checked else labels[keys[0]]
+    candidates = "、".join(labels[k] for k in stable_keys(checked)) or "无"
+    udp = "均支持 UDP"
+    if "https" in keys:
+        udp = ("仅支持 TCP" if len(keys) == 1 else "HTTPS CONNECT 仅支持 TCP") + "，选用时拒绝需代理的 UDP"
+    return ("、".join(labels[k] for k in keys) + f"。首次选择 {first}，自动候选 {candidates}。"
+            + udp + "。")
 
 
 def check_url(policy):
@@ -1869,7 +1926,8 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
         providers[AD_RULESET] = {"type": "http", "behavior": "domain", "format": "mrs",
                                  "url": f"{GEO_BASE}/geosite/category-ads.mrs",
                                  "path": f"./ruleset/{AD_RULESET}.mrs", "interval": 86400, "proxy": "OneVPN"}
-    cfg.update({"rule-providers": providers, "rules": split_rules(policy)})
+    guard = any(node.get("udp") is False for node in nodes)
+    cfg.update({"rule-providers": providers, "rules": split_rules(policy, guard_udp=guard)})
     return cfg
 
 
@@ -1924,7 +1982,8 @@ import_styles = portal.import_styles
 
 
 def import_route(settings, token, common=None):
-    return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common)
+    return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common,
+                        details=selection_summary(settings))
 
 
 def subscription_body(text, common=None):
@@ -1964,10 +2023,9 @@ def web_config(settings, token, cert, key, docs, common=None):
 
 
 def device_profiles(settings, cred, cert, key, config, proxies):
-    nodes = [n for n in settings["nodes"] if n in DEVICE_NODES]
-    if not nodes:
+    cfg = device_settings(settings)
+    if not cfg["nodes"]:
         return
-    cfg = {**settings, "nodes": nodes}
     inbound = {i["tag"]: i for i in config["inbounds"] + config["endpoints"]}
     for name, item in cred.get("devices", {}).items():
         identity = {**item, **{k: cred[k] for k in ("reality", "short_id", "wg_server") if k in cred}}
@@ -2146,11 +2204,55 @@ def extract(archive, expected, name, dest):
     dest.chmod(0o755)
 
 
-def install_bins(folder, cache=None, reuse=None):
+def architecture():
     arch = {"amd64": "amd64", "x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(
         platform.machine().lower())
     if not arch:
         raise ValueError("目前支持 x86_64 和 arm64 Linux。")
+    return arch
+
+
+def reusable(previous, recorded, pin):
+    return (previous.is_file() and recorded.is_file() and not previous.is_symlink() and not recorded.is_symlink()
+            and recorded.read_text() == pin + " " + digest(previous))
+
+
+def preview(cache, reuse):
+    """Hash only archives that installation would actually use. Never unpack or download."""
+    arch = architecture()
+    print("依赖架构  " + arch)
+    missing = []
+    size = 0
+    for name, (_, version, pattern, sums) in PACKAGES.items():
+        if reusable(reuse / name, reuse / (name + ".sha256"), sums[arch]):
+            print("复用已核验程序  " + name)
+            continue
+        filename = pattern.format(v=version, arch=arch)
+        if not cache:
+            print("安装时下载并核验  " + filename)
+            continue
+        archive = Path(cache) / filename
+        if not archive.is_file() or not os.access(archive, os.R_OK):
+            missing.append(filename)
+            continue
+        if digest(archive) != sums[arch]:
+            raise ValueError(filename + " 的 SHA-256 不匹配。")
+        with tarfile.open(archive, "r:gz") as tar:
+            members = [m for m in tar if m.isfile() and Path(m.name).name == name]
+            if len(members) != 1:
+                raise ValueError(filename + " 发布包结构不符。")
+            size += members[0].size
+        print("已核验离线包  " + filename)
+    if missing:
+        raise ValueError("离线目录缺少可读安装包 " + "、".join(missing))
+    if cache:
+        print(f"离线程序解压预计新增 {(size + (1 << 20) - 1) >> 20} MiB，另需配置与事务空间。")
+    else:
+        print("未下载的归档大小和解压空间将在安装时确定。")
+
+
+def install_bins(folder, cache=None, reuse=None):
+    arch = architecture()
     folder.mkdir(exist_ok=True)
     folder.chmod(0o755)
     for name, (repo, version, pattern, sums) in PACKAGES.items():
@@ -2159,8 +2261,7 @@ def install_bins(folder, cache=None, reuse=None):
         stamp = folder / (name + ".sha256")
         previous = (reuse or folder) / name
         recorded = previous.with_name(stamp.name)
-        if (previous.is_file() and recorded.is_file() and not previous.is_symlink() and not recorded.is_symlink()
-                and recorded.read_text() == sums[arch] + " " + digest(previous)):
+        if reusable(previous, recorded, sums[arch]):
             if previous != dest:
                 os.link(previous, dest)
                 os.link(recorded, stamp)
@@ -7008,8 +7109,13 @@ POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_al
                "client_ipv6")
 
 
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+
 def parser():
-    cli = argparse.ArgumentParser(prog="onevpn", description="管理个人 VPN 和 Mihomo 订阅")
+    cli = Parser(prog="onevpn", description="管理个人 VPN 和 Mihomo 订阅")
     cmds = cli.add_subparsers(dest="action")
     deploy = cmds.add_parser("install", help="初次安装或更新，默认复用现有密钥及设置", prog="bash OneVPN.sh")
     for target in (cli, deploy):
@@ -7349,10 +7455,9 @@ def choose_egress(default, available=None):
 
 
 def check_egress(family):
-    if family != "dual":
-        usable, reason = family_probe(family, interface_addresses())
-        if not usable:
-            raise ValueError(f"服务器没有可用的 {family.upper()} 出口路由（{reason}），保留现有配置。")
+    decision = egress_plan(None, family, network_status())
+    if decision.reason:
+        raise ValueError(f"{decision.reason}，请核对出口路由。保留现有配置。")
 
 
 def allow_domain(value):
@@ -7430,12 +7535,16 @@ def check_params(args, old):
             cfg["hy2_hop"] = exposure.parse_range(args.hy2_hop)
     elif args.no_hy2_hop or "hy2" not in cfg["nodes"]:
         cfg.pop("hy2_hop", None)
+    fixed_values = {}
     for item in args.port:
         name, eq, port = item.partition("=")
         if (name not in p.PORTS and name != "naive") or not eq or not port.isdecimal():
             raise ValueError("端口格式错误，请使用 --port reality=8443 等。")
         if name != "web" and name not in p.protocols(cfg):
             raise ValueError(f"本次没有启用 {name}，请去掉对应 --port 或先在 --only 中选择该协议。")
+        if name in fixed_values and fixed_values[name] != int(port):
+            raise ValueError(f"重复指定的端口不一致，{name}={fixed_values[name]} 与 {item} 冲突。")
+        fixed_values[name] = int(port)
         if name == "naive":
             cfg["naive_port"] = int(port)
         else:
@@ -7459,10 +7568,12 @@ def check_params(args, old):
     p.bindings(cfg, svc.pending_nodes(cfg, old, fixed) | svc.random_nodes(cfg, old, fixed))
     if not args.plan or args.host:
         cfg["host"] = p.clean_host(args.host or cfg.get("host") or ask_address())
-    if not args.plan and not cfg.get("cert"):
+    if not cfg.get("cert"):
         email = args.email or cfg.get("email", "")
         if email and (not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or email.startswith("-")):
             raise ValueError("证书账户邮箱格式错误。")
+        if args.plan:
+            return cfg
         if not args.accept_tos and (not old or old.get("cert") or old.get("email", "") != email):
             print("证书将自动申请并续期。Let's Encrypt 条款见 https://letsencrypt.org/repository/")
             if not sys.stdin.isatty() or input("同意条款并开始安装？[y/N] ").strip().lower() not in ("y", "yes", "是", "同意"):
@@ -7499,11 +7610,17 @@ def show_client_policy(cfg):
 def show_checks(cfg):
     show_client_policy(cfg)
     show_hy2_client(cfg)
-    keys = p.checked_nodes(p.protocols(cfg), cfg.get("health_check", "default"))
-    if keys:
-        print("订阅自动检查  " + "、".join(p.PROTOCOLS[k] for k in keys))
+    print("测速偏好  " + cfg.get("health_check", "default"))
+    print("主订阅  " + p.selection_summary(cfg))
+    device_cfg = p.device_settings(cfg)
+    if device_cfg["nodes"]:
+        print("独立设备  " + (p.selection_summary(device_cfg) if device_cfg != cfg else "与主订阅相同"))
+    else:
+        print("当前协议不提供独立设备订阅。")
+    _, checked = p.selection(cfg)
+    if checked:
         labels = {**p.PROTOCOLS, **p.NAIVE_NAMES}
-        print("稳定优先顺序  " + " → ".join(labels[k] for k in p.stable_keys(keys)))
+        print("稳定优先顺序  " + " → ".join(labels[k] for k in p.stable_keys(checked)))
         print("自动组检测  " + p.check_url(cfg))
     else:
         print("订阅仅手动选择节点，不生成自动检查组。")
@@ -7667,8 +7784,8 @@ def device(args, cfg, cred):
         return
     if not name or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", name):
         raise ValueError("请指定 1–32 位英文字母、数字、下划线或短横线作为设备名。")
-    nodes = [n for n in cfg["nodes"] if n in p.DEVICE_NODES]
-    if op != "remove" and not nodes:
+    device_cfg = p.device_settings(cfg)
+    if op != "remove" and not device_cfg["nodes"]:
         raise ValueError("当前协议不支持独立设备身份。请先启用推荐模式或 WireGuard 等协议。")
     if op == "add":
         if name in devices:
@@ -7690,9 +7807,9 @@ def device(args, cfg, cred):
     if op == "remove":
         print("已撤销设备链接和凭据", name)
     else:
-        if cfg.get("naive_port"):
-            nodes.append("naive")
-        print("设备", name, "独立节点", "、".join(nodes))
+        print("设备", name, "独立节点", p.selection_summary(device_cfg))
+        if op == "rotate":
+            print("原设备链接及凭据已失效，请重新导入新的 clash.yaml。")
         print("私密订阅，请勿分享")
         subscription_links(cfg, devices[name]["token"])
 
@@ -7967,7 +8084,18 @@ def migration_notice(previous, cfg):
         same = all(previous.get(k) == cfg.get(k) for k in keys)
         messages.append("clash.yaml 地址及设置未变，无需重新导入。" if same else
                         "clash.yaml 地址保持不变，请刷新订阅。")
-        messages.append("本版仅提供 clash.yaml。使用其他旧订阅地址的设备需要重新导入。" + how)
+        messages.append("本版仅提供 clash.yaml。请核对链接末尾的文件名，使用其他旧订阅地址的设备需要重新导入。" + how)
+    if cfg.get("health_check") != "off":
+        for label, old, new in (("主订阅", previous, cfg),
+                                ("独立设备", p.device_settings(previous), p.device_settings(cfg))):
+            if not new["nodes"] or not p.selection(old)[1] or p.selection(new)[1]:
+                continue
+            if label == "独立设备" and old == previous and new == cfg:
+                continue
+            messages.append(label + "的测速候选已清空，将改为手选。可用 "
+                            "sudo onevpn subscription --health-check default --plan 预览恢复默认策略。")
+    if cfg.get("hy2_client") == "fixed" and ("hy2" in previous["nodes"]) != ("hy2" in cfg["nodes"]):
+        messages.append("已保留 HY2 固定端口偏好，" + ("本次重新生效。" if "hy2" in cfg["nodes"] else "再次启用时生效。"))
     if p.DEVICE_NODES.intersection(previous["nodes"]) and not p.DEVICE_NODES.intersection(cfg["nodes"]):
         messages.append("所选协议不支持独立设备。要保留设备订阅，请选择支持独立身份的协议。")
     for node, filename in (("wg", "wg.conf"), ("ovpn", "client.ovpn")):
@@ -8072,11 +8200,28 @@ def execute(args):
         return execute_command(args, resources)
 
 
+def certificate_inputs(cfg, limited):
+    if not cfg.get("cert"):
+        return
+    if limited:
+        print("未核验自备证书及私钥的存在性和可读性，请使用 sudo 预览。")
+        return
+    for option in ("cert", "key"):
+        path = Path(cfg[option])
+        if not path.is_file() or not path.stat().st_mode & 0o444 or not os.access(path, os.R_OK):
+            raise ValueError(f"--{option} 应指向存在且可读的普通文件。")
+    print("证书和私钥路径可读，实际安装时再校验内容和信任链。")
+
+
 def install_plan(args, previous, limited=False, credentials=None):
     trial = not limited and kernel.read_state().get("phase") == "trial"
     if trial and not args.plan:
         raise RuntimeError("内核试启动待确认，请先确认或回退，再更新软件。")
     cfg = check_params(args, previous)
+    if args.plan:
+        certificate_inputs(cfg, limited)
+        if not limited:
+            release.preview(args.cache, BIN)
     if cfg.get("naive"):
         print("主订阅将包含 Naive HTTPS 和 QUIC。Windows 和 Android 推荐 OneClash。"
               "FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
@@ -8253,7 +8398,7 @@ def execute_command(args, resources):
         if "ovpn" in cfg["nodes"]:
             print("OpenVPN 证书到期  " + expiry(cred["ovpn"]["client.crt"]))
         if op != "status":
-            svc.validate(LIVE)
+            svc.validate(LIVE, readonly=op == "check")
             svc.health(cfg, cred["token"])
             exposure.verify(inspect_live=True)
             if cred.get("devices"):
@@ -8329,6 +8474,59 @@ def execute_command(args, resources):
             kernel.offer(args.bbr, previous is None and interactive)
 
 
+def readonly(args):
+    return (args.action in ("diagnose", "status", "url", "ports", "check")
+            or args.action == "egress" and args.family is None
+            or args.action == "device" and args.operation in ("list", "url")
+            or args.action == "cache" and (args.plan or args.operation != "clean" and args.mib is None)
+            or args.action == "subscription" and (args.plan or not policy_requested(args))
+            or args.action == "performance" and (args.plan or args.operation == "status")
+            or args.action == "install" and args.plan
+            or args.action == "kernel" and args.operation in ("plan", "status"))
+
+
+def interrupted_removal(action, *, preview):
+    deleting = removal.pending()
+    if not deleting or action == "uninstall":
+        return
+    if deleting["step"] == "files" and not CLI.exists() and action == "install":
+        if preview:
+            print("上次卸载仅剩收尾，实际安装将先完成清理。本次预览不修改文件。")
+        else:
+            removal.finish(deleting)
+    else:
+        raise RuntimeError(removal.remaining(deleting))
+
+
+@contextlib.contextmanager
+def query_snapshot(args):
+    """Share the writer's lock without creating a lock file or starting recovery."""
+    if not sys.platform.startswith("linux") or os.geteuid() != 0:
+        if args.action not in ("install", "diagnose", "performance"):
+            raise RuntimeError("读取安装状态需要在服务器上使用 sudo。")
+        yield
+        return
+    import fcntl
+    path = DATA / "lock"
+    if DATA.is_symlink() or path.is_symlink():
+        raise RuntimeError("配置目录或锁文件被重定向。")
+    with contextlib.ExitStack() as stack:
+        if path.is_file():
+            lock = stack.enter_context(path.open("rb"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("另一个事务正在执行，尚无稳定快照，请稍后重试。") from None
+            if not os.path.samestat(os.fstat(lock.fileno()), path.stat()):
+                raise RuntimeError("锁文件已被替换，请稍后重试。")
+        elif LIVE.exists() or LIVE.is_symlink():
+            raise RuntimeError("缺少受管锁文件，无法确认配置快照。")
+        if deployment.JOURNAL.exists():
+            raise RuntimeError("软件更新尚未提交。查询不会恢复，请核对 sudo systemctl status onevpn-recover.service。")
+        interrupted_removal(args.action, preview=True)
+        yield
+
+
 def main():
     args = parser().parse_args()
     if args.action == "doctor":
@@ -8337,12 +8535,9 @@ def main():
     if args.action is None:
         parser().print_help()
         return
-    if (args.action in ("diagnose", "status") or (args.action == "device" and args.operation in ("list", "url"))
-            or (args.action == "cache" and (args.plan or args.operation != "clean" and args.mib is None))
-            or (args.action == "subscription" and (args.plan or not policy_requested(args)))
-            or (args.action == "performance" and (args.plan or args.operation == "status"))
-            or (args.action == "install" and args.plan) or (args.action == "kernel" and args.operation in ("plan", "status"))):
-        return execute(args)
+    if readonly(args):
+        with query_snapshot(args):
+            return execute(args)
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")
     if os.geteuid() != 0:
@@ -8361,12 +8556,7 @@ def main():
             # Re-import the current release after waiting for a concurrent update.
             lock.close()
             os.execv(sys.executable, [sys.executable, "-EsB", *sys.argv])
-        deleting = removal.pending()
-        if deleting and args.action != "uninstall":
-            if deleting["step"] == "files" and not CLI.exists() and args.action == "install":
-                removal.finish(deleting)
-            else:
-                raise RuntimeError(removal.remaining(deleting))
+        interrupted_removal(args.action, preview=False)
         tracking = renewal.track(DATA, read_state) if args.action == "renew" else contextlib.nullcontext()
         with tracking:
             recovered = deployment.recover(repair_tls=args.action in ("renew", "install"))

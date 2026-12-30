@@ -42,9 +42,25 @@ onevpn_dependencies() (
 )
 
 preview=0
-for opt in "$@"; do
-    case "$opt" in --version|--plan|--help|-h) preview=1 ;; esac
-done
+# Keep the pre-elevation grammar in sync with the install subparser.
+onevpn_options() {
+    while (( $# )); do
+        case "$1" in
+            --version|--plan|--help|-h) preview=1 ;;
+            --accept-tos|--acme|--naive|--no-naive|--clear-allowlist|--no-hy2-hop|--no-http3|--ufw|--no-bbr|--udp-tuning|--no-udp-tuning) ;;
+            --host|--email|--cert|--key|--mode|--health-check|--probe|--client-ipv6|--hy2-client|--ads|--allow-domain|--remove-domain|--only|--port|--hy2-hop|--egress|--bbr|--cache)
+                if (( $# < 2 )) || [[ "$2" == -* || -z "$2" ]]; then
+                    echo "安装选项缺少参数，请运行 --help。" >&2
+                    return 2
+                fi
+                shift ;;
+            --host=?*|--email=?*|--cert=?*|--key=?*|--mode=?*|--health-check=?*|--probe=?*|--client-ipv6=?*|--hy2-client=?*|--ads=?*|--allow-domain=?*|--remove-domain=?*|--only=?*|--port=?*|--hy2-hop=?*|--egress=?*|--bbr=?*|--cache=?*) ;;
+            *) echo "安装参数无效，请使用完整选项名并核对 --help。" >&2; return 2 ;;
+        esac
+        shift
+    done
+}
+onevpn_options "$@"
 if (( ! preview )); then
     if (( EUID != 0 )); then
         echo "请使用 sudo bash OneVPN.sh，或在 root 终端执行。" >&2

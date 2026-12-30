@@ -476,14 +476,26 @@ def priority_rules(policy=None):
     return [*rules, "DOMAIN-SUFFIX,cn,DIRECT"]
 
 
-def split_rules(policy=None):
+def split_rules(policy=None, *, guard_udp=False):
     # An IP rule can block a fresh Fake-IP connection on a second DNS lookup.
     # Pass known proxy domains to the selected node first. Keep IP lookup for
     # uncategorized domains so mainland addresses still have a direct path.
-    return [*priority_rules(policy), f"RULE-SET,{CN_SITE},DIRECT",
-            f"RULE-SET,{WEB},OneVPN",
-            *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
-            f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
+    rules = [*priority_rules(policy), f"RULE-SET,{CN_SITE},DIRECT",
+             f"RULE-SET,{WEB},OneVPN",
+             *(f"DOMAIN-SUFFIX,{name},OneVPN" for name in WEB_FALLBACK),
+             f"RULE-SET,{CN_IP},DIRECT", "MATCH,OneVPN"]
+    if not guard_udp:
+        return rules
+    # Mihomo skips a matched policy if its selected outbound lacks UDP.
+    # Repeat the very same predicate before *any* later DIRECT (including
+    # .cn and GeoIP). TCP, UDP-capable choices and explicit DIRECT win first.
+    protected = []
+    for rule in rules:
+        protected.append(rule)
+        condition, target = rule.rsplit(",", 1)
+        if target == "OneVPN":
+            protected.append(condition + ",REJECT")
+    return protected
 
 
 def checked_nodes(keys, policy="default"):
@@ -506,10 +518,33 @@ def stable_keys(checked):
     return [name for name in STABLE_ORDER if name in keys]
 
 
+def device_settings(settings):
+    return {**settings, "nodes": [n for n in settings["nodes"] if n in DEVICE_NODES]}
+
+
+def selection(settings):
+    """Use the exact export order, including both Naive transports."""
+    keys = list(settings["nodes"])
+    if settings.get("naive_port") or settings.get("naive"):
+        keys.extend(NAIVE_NAMES)
+    checked = checked_nodes(keys, settings.get("health_check", "default"))
+    return keys, checked
+
+
 def check_label(settings):
-    policy = settings.get("health_check", "default")
-    checked = checked_nodes(protocols(settings), policy)
-    return "稳定优先" if checked else "手动选择"
+    return "稳定优先" if selection(settings)[1] else "手动选择"
+
+
+def selection_summary(settings):
+    keys, checked = selection(settings)
+    labels = {**PROTOCOLS, **NAIVE_NAMES}
+    first = "稳定优先" if checked else labels[keys[0]]
+    candidates = "、".join(labels[k] for k in stable_keys(checked)) or "无"
+    udp = "均支持 UDP"
+    if "https" in keys:
+        udp = ("仅支持 TCP" if len(keys) == 1 else "HTTPS CONNECT 仅支持 TCP") + "，选用时拒绝需代理的 UDP"
+    return ("、".join(labels[k] for k in keys) + f"。首次选择 {first}，自动候选 {candidates}。"
+            + udp + "。")
 
 
 def check_url(policy):
@@ -550,7 +585,8 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
         providers[AD_RULESET] = {"type": "http", "behavior": "domain", "format": "mrs",
                                  "url": f"{GEO_BASE}/geosite/category-ads.mrs",
                                  "path": f"./ruleset/{AD_RULESET}.mrs", "interval": 86400, "proxy": "OneVPN"}
-    cfg.update({"rule-providers": providers, "rules": split_rules(policy)})
+    guard = any(node.get("udp") is False for node in nodes)
+    cfg.update({"rule-providers": providers, "rules": split_rules(policy, guard_udp=guard)})
     return cfg
 
 
@@ -605,7 +641,8 @@ import_styles = portal.import_styles
 
 
 def import_route(settings, token, common=None):
-    return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common)
+    return portal.route(settings, token, subscription_base(settings, token), check_label(settings), common,
+                        details=selection_summary(settings))
 
 
 def subscription_body(text, common=None):
@@ -645,10 +682,9 @@ def web_config(settings, token, cert, key, docs, common=None):
 
 
 def device_profiles(settings, cred, cert, key, config, proxies):
-    nodes = [n for n in settings["nodes"] if n in DEVICE_NODES]
-    if not nodes:
+    cfg = device_settings(settings)
+    if not cfg["nodes"]:
         return
-    cfg = {**settings, "nodes": nodes}
     inbound = {i["tag"]: i for i in config["inbounds"] + config["endpoints"]}
     for name, item in cred.get("devices", {}).items():
         identity = {**item, **{k: cred[k] for k in ("reality", "short_id", "wg_server") if k in cred}}

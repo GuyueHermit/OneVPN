@@ -187,7 +187,7 @@ def panel(key, naive):
 
 
 @lru_cache(maxsize=32)
-def template(naive, stats, policy, filter_label):
+def template(naive, stats, policy, filter_label, details):
     """Only public layout is shared. Subscription URLs are filled per exact private route."""
     nav = "".join(f'<a id="tab-{k}" href="#{k}">{icon(k)}{v[0]}</a>' for k, v in SYSTEMS.items())
     panels = "".join(panel(k, naive) for k in SYSTEMS)
@@ -233,18 +233,19 @@ def template(naive, stats, policy, filter_label):
 <h3>浏览器没有打开应用？</h3>
 <p>请先运行客户端，再点「一键导入 OneVPN」并允许浏览器打开应用。如仍无响应，可复制订阅链接手动添加。</p>
 <div class="summary">{icon("nodes")}<span>{stats}</span><i></i><span>{policy}</span><i></i><span>{filter_label}</span></div>
+<p>{html.escape(details)}</p>
 <div class="tools"><button id="speed" hidden>{icon("speed")}连接测速<span>2 MiB</span></button>
 <output aria-live="polite"></output><span id="protocol"></span></div></div></details></div>
 <footer>{icon("lock")}请勿将订阅链接分享给他人</footer>
 </main><script src="{SCRIPT}" integrity="{COPY_HASH}" defer></script></body></html>""".replace(">\n<", "><")
 
 
-def route(settings, token, base, check, common=None):
+def route(settings, token, base, check, common=None, *, details=""):
     naive = bool(settings.get("naive_port"))
     nodes = settings["nodes"]
     stats = f"{len(nodes) + int(naive)} 个协议 · {len(nodes) + 2 * int(naive)} 个节点"
     page = template(naive, stats, "中国大陆直连 · " + check,
-                    "广告过滤" if settings.get("ads", True) else "过滤已关")
+                    "广告过滤" if settings.get("ads", True) else "过滤已关", details)
     # Only the public parts enter the shared Caddy variables. Resolve each
     # private URL after splitting, and inline it only on its own exact route.
     url = base + "clash.yaml"
@@ -260,11 +261,16 @@ def route(settings, token, base, check, common=None):
 
     body = "".join(map(insert, re.split(r"(\[\[(?:clash|raw)\]\])", page)))
     browser = r"(?i)^mozilla/.*(windows nt|android|iphone|ipad|ipod|macintosh|mac os x|linux|x11|cros)"
+    # Require an explicit HTML media range. A zero quality overrides a
+    # browser-looking User-Agent, even with other parameters or ranges.
+    html_range = r"(?i)(^|,)\s*text/html\s*"
+    no_html = html_range + r"(;[^,;]*)*;\s*q\s*=\s*0(\.0*)?\s*($|;|,)"
     return {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"],
                    "header_regexp": {"User-Agent": {"pattern": browser},
-                                     "Accept": {"pattern": "(?i)text/html"}},
-                   "not": [{"header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}}]}],
+                                     "Accept": {"pattern": html_range + "($|;|,)"}},
+                   "not": [{"header_regexp": {"User-Agent": {"pattern": "(?i)shadowrocket"}}},
+                           {"header_regexp": {"Accept": {"pattern": no_html}}}]}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
             "Content-Type": ["text/html; charset=utf-8"], "Cache-Control": ["private, no-store"],
             "Vary": ["User-Agent, Accept"], "Referrer-Policy": ["no-referrer"],
