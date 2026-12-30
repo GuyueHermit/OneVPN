@@ -1,10 +1,10 @@
 {
   "summary": {
     "routes": 55,
-    "sources": 5,
+    "sources": 4,
     "total_bytes": 4807305613,
     "verified_bodies": 8,
-    "passed": 60,
+    "passed": 59,
     "failed": 0,
     "blocked": 0
   },
@@ -509,20 +509,8 @@
     {
       "rule": "category-ads.mrs",
       "status": "passed",
-      "bytes": 7857,
-      "sha256": "dfa16560107a3e1bbbdf828a147448e1473a8f1bf28aa82db1e51454497c7b06"
-    },
-    {
-      "rule": "category-ads.yaml",
-      "status": "passed",
-      "bytes": 21945,
-      "sha256": "1a9c8a1135c6a368fe74f7f9b6bd837e7a84fab75603e65626a69d5e8b8a0747"
-    },
-    {
-      "rule": "geo-geosite-cn.yaml",
-      "status": "passed",
-      "bytes": 2238653,
-      "sha256": "24e815ef07552d16b221761b24393271a674547c2588a2ba409dd4da361d5c7a"
+      "bytes": 7862,
+      "sha256": "1a9374810be4383d3ecda2adb2f50c4e49759fd944ea9939e89f15d56f6a0c30"
     },
     {
       "rule": "geoip.mrs",
@@ -533,8 +521,14 @@
     {
       "rule": "geosite.mrs",
       "status": "passed",
-      "bytes": 521012,
-      "sha256": "aac2c8fa47c478e1b0f269391a6da9e3a33af590030c93884b206d3d0d356006"
+      "bytes": 520795,
+      "sha256": "7e5f19e98b0d69de9b17c5df8d5e5bd3234da2504b0992864e3d629c9f3f63d6"
+    },
+    {
+      "rule": "gfw.mrs",
+      "status": "passed",
+      "bytes": 35254,
+      "sha256": "a5043ad2798728119402b829c8cd3c7b4296a3b3bd8853eef9300e6bbbe48622"
     }
   ]
 }

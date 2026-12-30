@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import socket
 import ssl
+import subprocess as sp
 import sys
 import tempfile
 
@@ -62,6 +63,7 @@ def migrate():
         port = next(n for n in range(20000, 22000) if svc.bindable("tcp", n) and n not in app.hop_ports(initial))
         cases = [("alt.onevpn.test", web), ("alt.onevpn.test", port), ("192.0.0.9", port),
                  ("192.0.0.10", port), ("onevpn.test", web)]
+        previous_host = initial["host"]
         for host, number in cases:
             old = snapshot()
             crt, private = (initial["cert"], initial["key"]) if host == initial["host"] else (cert, key)
@@ -73,7 +75,28 @@ def migrate():
             for text in (plan, output):
                 assert "设备名" in text and "重新导入" in text and "链接保持不变" not in text
             cfg, creds = app.read_state()
-            assert cfg["host"] == host and cfg["ports"]["web"] == number and creds == ids
+            assert cfg["host"] == host and cfg["ports"]["web"] == number
+            if previous_host != host:
+                # OpenVPN identities belong to a single host, including a dormant
+                # identity left by a previously enabled full installation.
+                old_vpn = ids.pop("ovpn", None)
+                if "ovpn" in initial["nodes"]:
+                    current = creds["ovpn"]
+                    assert current["server.crt"] != old_vpn["server.crt"]
+                    assert current["client.crt"] != old_vpn["client.crt"]
+                    names = sp.run(["openssl", "x509", "-noout", "-ext", "subjectAltName"],
+                                   text=True, input=current["server.crt"], capture_output=True,
+                                   timeout=5, check=True).stdout
+                    assert names.splitlines()[-1].strip() == ("IP Address:" if app.p.is_ip(host) else "DNS:") + host
+                    assert all("重新导入 client.ovpn" in text for text in (plan, output))
+                    ids["ovpn"] = current
+                elif old_vpn:
+                    assert "ovpn" not in creds and not (svc.LIVE / "client.ovpn").exists()
+                    print("PASS retired dormant OpenVPN identity on host change", flush=True)
+            else:
+                assert all("重新导入 client.ovpn" not in text for text in (plan, output))
+            assert creds == ids
+            previous_host = host
             assert all(cfg["ports"][n] == initial["ports"][n] for n in cfg["nodes"])
             check()
             for token in tokens:

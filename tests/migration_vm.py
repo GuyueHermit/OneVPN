@@ -12,7 +12,7 @@ from deployment_vm import app, check, cli, d, perf, require_lab, snapshot, svc
 from network_vm import fetch, run
 from identity_vm import profiles, hy2, verify
 from patch_vm import CACHE, safety
-from subscription_paths import RETIRED
+from subscription_paths import RETIRED, check_links
 import exposure
 import portal
 
@@ -82,10 +82,8 @@ def main():
         assert before.get(field) == cfg.get(field), field
     assert environment() == system
     assert all(fetch(t, n) == body for (t, n), body in saved.items())
-    assert not any((svc.LIVE / name).exists() for name in RETIRED)
+    check_links()
     for token in tokens:
-        for name in RETIRED:
-            fetch(token, name, 404)
         doc = yaml.safe_load(fetch(token, "clash.yaml"))
         assert doc["ipv6"] is False and doc["dns"]["ipv6"] is False
     verify([hy2(nodes) for nodes in old.values()])

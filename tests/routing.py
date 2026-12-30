@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import socket
 import ssl
@@ -219,6 +220,8 @@ def main(root, stack):
     cfg["rules"][cfg["rules"].index(ip_rule)] = ip_rule.replace("DIRECT", "test-cn-ip")
     mixed = cfg["mixed-port"] = pick(set())
     dns_port = pick({mixed}, "tcp udp")
+    api, secret = pick({mixed, dns_port}), secrets.token_hex(24)
+    cfg.update({"external-controller": f"{IP}:{api}", "secret": secret})
     cfg["dns"]["listen"] = f"{IP}:{dns_port}"
     # Ask the actual policy resolvers for these test hosts instead of a synthetic fake IP.
     cfg["dns"]["fake-ip-filter"].extend((*DOWNLOADS, *SERVICES))
@@ -253,6 +256,21 @@ def main(root, stack):
         yaml = yaml.replace(endpoint, f"https://{https}/{selector}/dns-query#{selector}")
     config = root / "routing.yaml"
     config.write_text(yaml, encoding="utf-8")
+
+    providers = {name for name, spec in cfg["rule-providers"].items() if spec["type"] == "http"}
+
+    def active():
+        # Concord can finish writing a verified file before publishing the rules.
+        # Check engine state separately. Never prime DNS or retry a policy assertion.
+        conn = http.client.HTTPConnection(IP, api, timeout=2)
+        try:
+            conn.request("GET", "/providers/rules", headers={"Authorization": "Bearer " + secret})
+            response = conn.getresponse()
+            assert response.status == 200, response.status
+            info = json.load(response)["providers"]
+            return all(info[name]["ruleCount"] > 0 for name in providers)
+        finally:
+            conn.close()
 
     def ready():
         # The mixed port can accept TCP while the engine is still processing
@@ -303,8 +321,13 @@ def main(root, stack):
                 pass
             finally:
                 conn.close()
-            lines = log.read_bytes()[offset:].decode(errors="replace").splitlines()
-            assert any(host in row and p.AD_RULESET in row and "REJECT" in row for row in lines), lines
+            # Both engines may close the connection before flushing the matching log entry.
+            def logged():
+                with log.open("rb") as stream:
+                    stream.seek(offset)
+                    lines = stream.read().decode(errors="replace").splitlines()
+                return any(host in row and p.AD_RULESET in row and "REJECT" in row for row in lines)
+            wait_for(logged, f"Missing {p.AD_RULESET} REJECT for {host}")
         probe("ad.weixin.qq.com", "DIRECT")  # A listed domain protected by the WeChat exception.
         probe("notdoubleclick.net", "proxy")
         probe("doubleclick.net.example", "proxy")
@@ -322,7 +345,9 @@ def main(root, stack):
             wait_for(lambda: all((path, "proxy", 503) in state["requests"] for path in cache),
                      "Missing initial rule download attempts")
             wait_for(ready, "Mixed listener failed to forward local traffic with offline providers")
+            assert len(providers) == len(cache) > 0
             assert state["offline"] and not any(path.exists() for path in cache.values())
+            assert not active()
             probe("test.example.cn", "DIRECT")
             domestic = ("api.weixin.qq.com", "servicewechat.com", "api.xiaolianhb.com",
                         "open.alipay.com", "www.jd.com", "api.bilibili.com")
@@ -342,7 +367,8 @@ def main(root, stack):
             state["offline"] = False
             wait_for(loaded, "Rule cache was not initialized after recovery")
             assert all((path, "proxy", 200) in state["requests"] for path in cache), state["requests"]
-            print("Remote rules fetched through OneVPN; cache contents verified.", flush=True)
+            wait_for(active, "Downloaded providers did not become active")
+            print("Remote rules fetched through OneVPN; cache and active providers verified.", flush=True)
             probe("127.0.0.1", "DIRECT")
             probe("www.baidu.com", "DIRECT")
             probe("test.example.cn", "DIRECT")
@@ -396,7 +422,7 @@ def main(root, stack):
             probe("114.114.114.114", "cn-ip")
             probe("st.dl.eccdnx.com", "DIRECT")
             probe("store.steampowered.com", "proxy")
-            assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded()
+            assert ("www.bilibili.com", "DIRECT") in state["queries"] and loaded() and active()
             check_ads()
             print("Scheduled refresh returned 503; active rules and files retained.", flush=True)
         except Exception:
