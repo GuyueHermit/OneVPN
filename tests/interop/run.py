@@ -16,10 +16,14 @@ REVISIONS = {
     "1.5.0": "786cfc86b8f5c2787080f50f6c57f5e3a9b1e965",
     "1.6.0": "b7cce22194b1294b4927ea4c87b1eb906375f170",
     "1.7.0": "d2d2630bacd89cd5efc12b38227b1c0992a163fe",
+    "1.7.1": "d0642c3a9dee7cf4ba64713e65ef68a6e6cc6b54",
 }
+ANDROID_CODES = {"1.7.0": "1007000", "1.7.1": "1007001"}
+ROUTE4 = (4, "d57f3db13d685e5998c75d48ab2eb9a0cee66247610e2a759d46c5b0dcaeec50")
 BUNDLES = {
     "1.6.0": (3, "34c0f94d17e4fd54a030bc0ec8396e1612b6d2c77be9d42f9af708d6351685bd"),
-    "1.7.0": (4, "d57f3db13d685e5998c75d48ab2eb9a0cee66247610e2a759d46c5b0dcaeec50"),
+    "1.7.0": ROUTE4,
+    "1.7.1": ROUTE4,
 }
 ROUTE4_BR = "fe5f69eab5d728074cad5b8c2804a4f46dc8e4bf687339ac4cfa7a70852ad1b7"
 RESOURCE_SHA256 = {
@@ -55,7 +59,7 @@ def execute(stage, root, env, *cmd):
 
 def desktop(root, env, args):
     pins = dict(RESOURCE_SHA256)
-    if args.oneclash_version == "1.7.0":
+    if BUNDLES.get(args.oneclash_version) == ROUTE4:
         pins[".cache/mihomo/win-x64.br"] = ROUTE4_BR
     for name, expected in pins.items():
         target = root / name
@@ -113,7 +117,8 @@ def android_resources(root, env, args):
     execute("Android resources", root, env, tool, "compile", "--dir", res, "-o", out/"res.zip")
     execute("Android resource IDs", root, env, tool, "link", "-I", args.sdk.resolve(), "--manifest",
             root/"android/AndroidManifest.xml", "--custom-package", "app.oneclash", "--java", out/"java",
-            "--version-code", "1007000", "--version-name", "1.7.0", "--min-sdk-version", "28",
+            "--version-code", ANDROID_CODES[args.oneclash_version], "--version-name", args.oneclash_version,
+            "--min-sdk-version", "28",
             "--target-sdk-version", "36", "-o", out/"resources.apk", out/"res.zip")
     return out/"java"
 
@@ -121,7 +126,7 @@ def android_resources(root, env, args):
 def mobile(root, env, args):
     libraries = os.pathsep.join(str(pinned(getattr(args, name), sha)) for name, sha in ANDROID_SHA256.items())
     sources = [root/"android/src"]
-    if args.oneclash_version == "1.7.0":
+    if args.oneclash_version in ANDROID_CODES:
         sources.append(android_resources(root, env, args))
     classes = root / "classes"
     classes.mkdir()
@@ -137,20 +142,20 @@ def main():
     cli.add_argument("platform", choices=("win", "android"))
     cli.add_argument("--source", type=Path, required=True, help="read-only OneClash Git repo with the chosen tag")
     cli.add_argument("--resources", type=Path, help="optional root for separate pinned Windows resources")
-    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.7.0", help="pinned OneClash renderer")
+    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.7.1", help="pinned OneClash renderer")
     cli.add_argument("--output", type=Path, required=True, help="new directory for anonymous JSON results")
     cli.add_argument("--nuget", type=Path, help="optional offline package feed")
     cli.add_argument("--jdk", type=Path, help="JDK 21 bin directory")
-    cli.add_argument("--bundled", type=Path, help="also test the matching 1.6.0 / 1.7.0 Windows x64 executable")
-    cli.add_argument("--build-tools", type=Path, help="pinned Build Tools 36 Windows archive for Android 1.7.0")
+    cli.add_argument("--bundled", type=Path, help="also test the matching 1.6.0 / 1.7.x Windows x64 executable")
+    cli.add_argument("--build-tools", type=Path, help="pinned Build Tools 36 Windows archive for Android 1.7.x")
     for name in ANDROID_SHA256:
         cli.add_argument("--" + name, type=Path, help=name + " JAR")
     cli.add_argument("--quick", action="store_true", help="functional smoke only, not a timing measurement")
     args = cli.parse_args()
     if args.platform == "android" and not all((args.jdk, args.json, args.yaml, args.sdk)):
         cli.error("Android bridge requires --jdk, --json, --yaml, --sdk")
-    if args.platform == "android" and args.oneclash_version == "1.7.0" and not args.build_tools:
-        cli.error("OneClash 1.7.0 Android requires --build-tools")
+    if args.platform == "android" and args.oneclash_version in ANDROID_CODES and not args.build_tools:
+        cli.error("OneClash 1.7.x Android requires --build-tools")
     args.output = args.output.resolve()
     args.output.mkdir()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", ONECLASH_VERSION=args.oneclash_version)
@@ -160,7 +165,7 @@ def main():
         root = Path(tmp)
         archive = root / "source.zip"
         extra = ["tools/Build-Android.ps1", "android/res", "android/AndroidManifest.xml"] if (
-            args.platform == "android" and args.oneclash_version == "1.7.0") else []
+            args.platform == "android" and args.oneclash_version in ANDROID_CODES) else []
         execute("pinned source", root, env, "git", "-C", args.source.resolve(), "archive", "--format=zip",
                 "--output", archive, REVISIONS[args.oneclash_version], "src", "tests", "global.json",
                 "assets", "vendor", "android/src", *extra)

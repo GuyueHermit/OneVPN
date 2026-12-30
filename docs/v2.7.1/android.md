@@ -1,10 +1,26 @@
 # 在 Android 系统里验证 OneClash
 
-[升级步骤](release.md) · [其他客户端与内核检查](interop.md) · [53 组逐次结果](android.csv)
+[升级步骤](release.md) · [其他客户端与内核检查](interop.md) · [1.7.1 的 10 组结果](android-1.7.1.csv) · [1.7.0 的 53 组结果](android.csv)
 
-**在线更新后，请点「立即应用」并确认，或断开再连接。** OneClash 1.7.0 显示「有新配置」时，当前隧道仍可能使用旧规则。只更新服务器或客户端只下载一次订阅，都不能保证新规则已生效。
+**在线更新后，请点「立即应用」并确认，或断开再连接。** OneClash 1.7.1 和 1.7.0 显示「有新配置」时，当前隧道仍可能使用旧规则。
 
-## 同一台设备、同一地址，只换规则
+## OneClash 1.7.1 的同站规则下载
+
+在独立的 Android-x86 环境中安装 [1.7.1 正式 APK](https://github.com/GuyueHermit/OneClash/releases/tag/v1.7.1)，使用发行版 OneVPN.sh。两条 `clash.yaml` 链接分别属于设备与主账号。每次只配置 Hysteria 2 和 HTTPS CONNECT，开启规则模式。用另一个应用发出请求，与独立接收端的来源记录配对。
+
+| [逐次记录](android-1.7.1.csv) | 操作 | 应用里看到的规则集 | 实验上游新增请求 |
+| --- | --- | ---: | ---: |
+| 1–3 | 直连对照，首次导入设备订阅，切换到 HTTPS CONNECT | 7 | 4 |
+| 4–6 | 关闭广告过滤，更新并应用，再选 DIRECT 和 Hysteria 2 | 6 | 0 |
+| 7 | 清空实验应用的数据，首次导入关闭广告过滤的主账号 | 6 | 3 |
+| 8–9 | 服务端打开广告过滤，客户端先不更新，再更新但不应用 | 6 | 0 |
+| 10 | 确认「立即应用」 | 7 | 1 |
+
+应用中显示的总数包括订阅内嵌的三个规则集。每次切换广告过滤后，重启实验机的下载服务以清空内存缓存。隔离的 HTTPS 上游重放已核验的原始文件。首次导入设备、首次导入主账号与最后应用更新后，分别读取应用存下的 4、3、4 份 MRS，逐个对照[文件摘要](providers.csv)，全部一致。
+
+10 组测试的 TCP 均收到响应，UDP 收到 8 个响应。两次选用 HTTPS CONNECT 时 UDP 超时。接收端正好找到 18 条互不重复的对应记录。第一轮复测发现并发的 TCP 与 UDP 日志有一行交错，配对脚本拒绝了整轮结果。为接收端的日志加锁后，从头重跑这 10 组，表中只采用能完整核对的这一轮。
+
+## OneClash 1.7.0 的规则切换
 
 独立设备开启 Hysteria 2 与 HTTPS CONNECT，OneClash 保持「规则」模式。把同一份测试身份分别交给 v2.7.0 和 v2.7.1 早期候选 ce57fd7 生成配置。逐项解析后，唯一差异是 `rules` 由 51 条变成 83 条。通过同一个实验 HTTPS 地址先后返回两份文件，确认服务端确实已送出新版本。选择 HTTPS CONNECT，使用另一个 Android 应用向同一目的地址发送 TCP 和 UDP。
 
@@ -35,13 +51,15 @@
 
 ## 实验边界与复核
 
-2026-12-30 使用 [Android-x86 9.0-r2](https://www.android-x86.org/releases/releasenote-9-0-r2.html)，API 28，Linux 4.19.110，3 个虚拟 CPU、4 GiB 内存。安装 [OneClash 1.7.0 正式 APK](https://github.com/GuyueHermit/OneClash/releases/tag/v1.7.0)，实际运行应用自带的 x86_64 内核与系统 VPN 服务。另一台 Debian 12 虚拟机运行 v2.7.1 安装器。只在这对虚拟机的隔离链路传输。未测 ARM 手机、省电休眠、真实蜂窝切换、iOS 或公网拥塞。
+2026-12-30 使用 [Android-x86 9.0-r2](https://www.android-x86.org/releases/releasenote-9-0-r2.html)，API 28，Linux 4.19.110，3 个虚拟 CPU、4 GiB 内存。分别安装 1.7.1 和 [OneClash 1.7.0 正式 APK](https://github.com/GuyueHermit/OneClash/releases/tag/v1.7.0)，实际运行应用自带的 x86_64 内核与系统 VPN 服务。另一台 Debian 12 虚拟机运行 v2.7.1 安装器。只在这对虚拟机的隔离链路传输。未测 ARM 手机、省电休眠、真实蜂窝切换、iOS 或公网拥塞。
 
 | 输入 | SHA-256 |
 | --- | --- |
 | Android-x86 64 位 ISO | `f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e` |
-| OneClash x86_64 APK | `686b5173026d4362145df92bc81184fcceaf6400a926b7af1280eb1f876c7988` |
-| APK 内的 libmihomo.so | `5e98b763b385268655ac85a922fe1409f64d0795c11a758f674f186d6e118b35` |
+| 1.7.1 x86_64 APK | `6492c1fb7f47799beceb1c382fcbd520eb0f383d17c7a465edc0104f9f7a6e1f` |
+| 1.7.0 x86_64 APK | `686b5173026d4362145df92bc81184fcceaf6400a926b7af1280eb1f876c7988` |
+| 两版 APK 内的 libmihomo.so | `5e98b763b385268655ac85a922fe1409f64d0795c11a758f674f186d6e118b35` |
+| OneVPN.sh（OneClash 1.7.1 复测用） | `a3b47b8f0ad2757705114ceb4ab04a3373568c97133ab53ae2d53726b4d5761d` |
 | OneVPN.sh（早期候选 ce57fd7） | `7e5937025b6650b40a1dbe9b52bcef8cdeb6be99965c5c627dc8c53b6145f840` |
 
 [测试源文件](../../tests/interop/android/)给出独立应用、实验接收端和配对脚本。没有发布测试身份、签名密钥或带密钥的配置。复现要点如下。
@@ -49,6 +67,6 @@
 1. 只在隔离的临时 QEMU 网络内使用。Debian 主机名为 `onevpn-lab`，接口 `enp0s2` 的 MAC 为 `52:54:00:90:00:04`，静态地址 `172.23.71.1/24`，通过 DHCP 只分配 `172.23.71.15`。实验机的 dummy 接口持有 `192.0.2.18` 和 `198.51.100.55`。不能启用源地址转换，否则直连和代理无法区分。
 2. 将 `onevpn.test` 指向 `192.0.2.18`，只在一次性 Android 系统镜像中加入实验根证书。启动 `python3 receiver.py --disposable-qemu`，保存标准输出。DNS 仅应答实验域名，TCP、UDP 接收端共用 `198.51.100.55:18088`。先从无 VPN 的 Android 单独做一次 TCP 直连对照。
 3. 用 JDK 21、Android SDK 36 和 Build Tools 编译 `Run.java` 和 `AndroidManifest.xml`（Java 8 目标，D8 最低 API 28），用一次性测试密钥签名。独立测试应用与 OneClash 使用不同 UID。只向该虚拟机安装。每组生成一个 20 位随机十六进制标记，使用 `am start -W -n test.onevpn.probe/.Run --es label "$marker"`。应用发起一个 HTTP GET 和一个 UDP 数据报，连接与读取各限 7 秒。读取 `run-as test.onevpn.probe cat files/result`，核对标记后按 `[场景名, 标记, TCP结果, UDP结果]` 写为一行 JSON。
-4. 用 `python3 receipts.py --preflight probes.jsonl receiver.log` 交叉核对。每个成功的应用结果必须对应唯一的同协议、同来源、同标记记录。缺少、多出、重复或来源异常都会失败。53 组中应用得到 40 个 TCP 和 28 个 UDP 有效响应，全部能在接收端逐一找到。首个独立 TCP 对照不计入这 53 组。
+4. 用 `python3 receipts.py --preflight probes.jsonl receiver.log` 交叉核对。每个成功的应用结果必须对应唯一的同协议、同来源、同标记记录。缺少、多出、重复或来源异常都会失败。53 组中应用得到 40 个 TCP 和 28 个 UDP 有效响应，全部能在接收端逐一找到。首个独立 TCP 对照不计入这 53 组。1.7.1 用第 1 组作直连对照，复核时省略 `--preflight`。
 
 CSV 中 `proxy`、`direct` 指实际观察到的来源，`none` 表示无对应收包记录。`unexpected` 表示没有收到有效的 HTTP 状态和回显，`SocketTimeoutException` 表示应用等待超时。保留失败和对照组，以免把网络中断、证书错误和预期拦截混在一起。

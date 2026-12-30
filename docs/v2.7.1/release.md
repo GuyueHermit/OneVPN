@@ -43,7 +43,7 @@ sudo onevpn doctor
 | 使用原生 WireGuard 或 OpenVPN | 对照安装摘要。如果入口、端口或相应密钥已变，重新导入服务器上的私有文件。OpenVPN 身份轮换后还需重导 `client.ovpn` |
 | iPhone 或 iPad | 更新 Shadowrocket 远程配置，再点「编译配置」。核对规则集 4/4（关闭广告过滤时为 3/3）。仍提示 GitHub 连接错误时，用 Safari 重新导入通用链接。全局路由选「配置」 |
 
-使用 [OneClash 1.7.0](https://github.com/GuyueHermit/OneClash/blob/d2d2630bacd89cd5efc12b38227b1c0992a163fe/README.md) 时，打开「订阅」，找到正在使用的 OneVPN，点「更新」。Android 在线时会先暂存新内容。出现「有新配置」后，点「立即应用」并确认，或主动断开再连接。等待自动重连可能仍用旧配置。Windows 在内容有变化时可能立即重载。请避开重要通话或传输。
+使用 [OneClash 1.7.1](https://github.com/GuyueHermit/OneClash/blob/d0642c3a9dee7cf4ba64713e65ef68a6e6cc6b54/README.md) 或 1.7.0 时，打开「订阅」，找到正在使用的 OneVPN，点「更新」。Android 在线时会先暂存新内容。出现「有新配置」后，点「立即应用」并确认，或主动断开再连接。等待自动重连可能仍用旧配置。Windows 在内容有变化时可能立即重载。请避开重要通话或传输。
 
 与 v2.7.0 一样，每个身份只有一条通用订阅。已停用的小火箭、兼容版、节点列表、独立广告版和实验版地址返回 404，不跳转。[旧地址文件名对照](../v2.7.0/release.md#各设备需要做什么)
 

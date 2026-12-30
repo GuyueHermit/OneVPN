@@ -2,7 +2,7 @@
   "summary": {
     "routes": 55,
     "sources": 4,
-    "total_bytes": 4822202983,
+    "total_bytes": 4822207976,
     "verified_bodies": 6,
     "passed": 59,
     "failed": 0,
@@ -131,36 +131,36 @@
       "repo": "GuyueHermit/OneClash",
       "status": "passed",
       "body": "local",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "bytes": 44959129,
-      "sha256": "686b5173026d4362145df92bc81184fcceaf6400a926b7af1280eb1f876c7988"
+      "sha256": "6492c1fb7f47799beceb1c382fcbd520eb0f383d17c7a465edc0104f9f7a6e1f"
     },
     {
       "route": "android-oneclash-arm64",
       "repo": "GuyueHermit/OneClash",
       "status": "passed",
       "body": "local",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "bytes": 42784159,
-      "sha256": "f1577ed5b0f2754f273abe698ea549f20fb827cb1c2edb0d37c4b748dc55b610"
+      "sha256": "844e5dfa8ca0fe37e012085402c9f8eda881b0fdea50127a926a98df3045133a"
     },
     {
       "route": "android-oneclash-armv7",
       "repo": "GuyueHermit/OneClash",
       "status": "passed",
       "body": "local",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "bytes": 44168611,
-      "sha256": "d28791b7252c949b8cfb82f9fc8938bc3403b00d781777f34f6ee15e255d91f0"
+      "sha256": "80a3a4eff286f14f70f1af1a1cfa40cafd16aea359586c6154d5816fed1bf7a5"
     },
     {
       "route": "android-oneclash-universal",
       "repo": "GuyueHermit/OneClash",
       "status": "passed",
       "body": "local",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "bytes": 92866237,
-      "sha256": "c769d78c76fef66061c97dbb905ad75f0b441d990ee537f4e7bdf5c70cf1a790"
+      "sha256": "286a3d4e3308f24ed759e59d798e0ae4ad09be4e5a0729c622ba2e2973e22b1d"
     },
     {
       "route": "linux-amd64-appimage",
@@ -473,18 +473,18 @@
       "repo": "GuyueHermit/OneClash",
       "status": "passed",
       "body": "local",
-      "version": "1.7.0",
-      "bytes": 87794248,
-      "sha256": "2fa1cd668beefa168df8c833b0d371c81ece301c8ee1c22cbf5c72fa205077e7"
+      "version": "1.7.1",
+      "bytes": 87788772,
+      "sha256": "2aea50afbe27c2e6a5371b7389c3bfb784b2dd8928326ad448009f815f5ed6ba"
     },
     {
       "route": "windows-oneclash-arm64",
       "repo": "GuyueHermit/OneClash",
       "status": "passed",
       "body": "local",
-      "version": "1.7.0",
-      "bytes": 78424437,
-      "sha256": "3b5430c26c616eaabec7a35ce90968dbbc169b04e43744db1017ce47fe2c5c77"
+      "version": "1.7.1",
+      "bytes": 78434906,
+      "sha256": "b6e2af6fab4afcac741dd9c36c292f83270b47d67bdbb1ddaf6198e210e78b03"
     },
     {
       "route": "windows-party-amd64",

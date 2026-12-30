@@ -1,0 +1,11 @@
+n,case,app_tcp,app_udp,receiver_tcp,receiver_udp
+1,clean_direct,direct,direct,direct,direct
+2,import_hy2,proxy,proxy,proxy,proxy
+3,select_https,proxy,SocketTimeoutException,proxy,none
+4,no_ads_applied,proxy,SocketTimeoutException,proxy,none
+5,no_ads_direct,direct,direct,direct,direct
+6,no_ads_hy2,proxy,proxy,proxy,proxy
+7,fresh_main_hy2,proxy,proxy,proxy,proxy
+8,server_ads_before_update,proxy,proxy,proxy,proxy
+9,main_pending,proxy,proxy,proxy,proxy
+10,main_applied,proxy,proxy,proxy,proxy

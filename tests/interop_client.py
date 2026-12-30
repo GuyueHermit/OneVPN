@@ -29,7 +29,7 @@ POLICY = ("auto", "ipv4", "dual")
 def download(root, port, token):
     tls = ssl.create_default_context(cafile=str(root / "root.pem"))
     with contextlib.closing(http.client.HTTPSConnection(smoke.IP, port, context=tls, timeout=6)) as conn:
-        version = os.environ.get("ONECLASH_VERSION", "1.7.0")
+        version = os.environ.get("ONECLASH_VERSION", "1.7.1")
         conn.request("GET", f"/s/{token}/clash.yaml", headers={"User-Agent": "OneClash/" + version})
         result = conn.getresponse()
         assert result.status == 200 and "no-store" in result.getheader("Cache-Control", "")

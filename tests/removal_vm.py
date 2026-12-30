@@ -1,5 +1,6 @@
 """B11. Only in a disposable onevpn.test fixture with local certs and a managed HY2 range."""
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -71,11 +72,44 @@ def install():
         "--no-bbr", "--cache", "/root/cache", "--ufw", "--hy2-hop", "23000-23007", "--egress", "ipv4")
 
 
+def asset_snapshot():
+    directory = app.portal.ROOT
+    assert not directory.is_symlink()
+    result = {}
+    for path in directory.glob("*"):
+        assert app.portal.valid_name(path.name) and not path.is_symlink() and path.is_file()
+        digest, mode = d.fingerprint(path)
+        assert digest == path.stem
+        result[path.name] = [digest, mode]
+    return result
+
+
+def unmanaged_assets():
+    """A downgrade through an older manifest can lose ownership of public files."""
+    cfg, _ = app.read_state()
+    doc = json.loads((svc.DATA / "managed.json").read_bytes())
+    managed = {Path(n).name for n in doc["_programs"] if Path(n).parent == app.portal.ROOT}
+    assert managed == set(app.portal.ASSETS) | set(cfg.get("portal_previous", []))
+    found = asset_snapshot()
+    assert managed <= found.keys()
+    extra = {n: stamp for n, stamp in found.items() if n not in managed}
+    for name in extra:
+        c = http.client.HTTPSConnection(cfg["host"], cfg["ports"]["web"], timeout=8)
+        try:
+            c.request("GET", "/assets/" + name)
+            assert c.getresponse().status == 404
+        finally:
+            c.close()
+    return extra
+
+
 def begin():
     assert not removal.pending() and not MARK.exists() and not FOREIGN.exists()
     enable()
+    before_install = unmanaged_assets() if svc.CLI.is_file() else asset_snapshot()
     install()
     check()
+    assert unmanaged_assets() == before_install
     hop = fw.load(svc.LIVE)["hop"]
     assert fw.nft_owned(hop)
     run("ufw", "--force", "disable")
@@ -97,12 +131,11 @@ def begin():
     print("PASS administrator changes protected", flush=True)
     identity.verify([identity.hy2(nodes) for nodes in identity.profiles().values()])
     MARK.write_text(json.dumps(dict(before=preserved(), reinstall=preserved(reinstall=True),
-                                    boot=app.kernel.boot_id(),
+                                    extras=before_install, boot=app.kernel.boot_id(),
                                     exact=hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest())))
     cli("performance", "apply")
     # Trigger the real socket on HEAD, which must not fetch a remote installer.
     cfg, cred = app.read_state()
-    import http.client
     connection = http.client.HTTPSConnection("onevpn.test", cfg["ports"]["web"], timeout=8)
     connection.request("HEAD", "/s/" + cred["token"] + "/windows")
     assert connection.getresponse().status in (200, 503)
@@ -136,10 +169,12 @@ def finish(reboot):
     FOREIGN.unlink()
     assert hashlib.sha256((svc.LIVE / "state.json").read_bytes()).hexdigest() == before["exact"]
     assert preserved() == before["before"]
-    assert not any(app.portal.ROOT.glob("*"))
+    assert asset_snapshot() == before["extras"]
     install()
     assert preserved() == before["reinstall"]
-    assert {p.name for p in app.portal.ROOT.glob("*")} == app.portal.ASSETS.keys()
+    assert asset_snapshot().keys() == (app.portal.ASSETS.keys() | before["extras"].keys())
+    assert unmanaged_assets() == before["extras"]
+    print("PASS removed all managed assets, unowned files preserved and inaccessible", len(before["extras"]))
     check()
     identities = identity.profiles()
     identity.verify([identity.hy2(nodes) for nodes in identities.values()])
@@ -154,15 +189,17 @@ def terminal():
     check()
     assert not removal.pending() and not MARK.exists()
     before, reinstalled = preserved(), preserved(reinstall=True)
+    extras = unmanaged_assets()
     docs = identity.profiles()
     kill("after-cli")
     assert not svc.CLI.exists() and not any((svc.UNITS / n).exists() for n in svc.service_files())
     assert not fw.load(svc.LIVE) and not fw.nft_present()
     assert not any((svc.APP / n).exists() for n in app.MODULES)
-    assert before == preserved()
+    assert before == preserved() and asset_snapshot() == extras
     install()
     assert not removal.pending() and svc.CLI.is_file()
     assert reinstalled == preserved() and docs == identity.profiles()
+    assert unmanaged_assets() == extras
     check()
     identity.verify([identity.hy2(nodes) for nodes in docs.values()])
     print("PASS final progress record completed by standalone installer after CLI removal")

@@ -13,6 +13,7 @@ SERVER = "192.0.2.18"
 GATEWAY = "172.23.71.1"
 ANDROID = "172.23.71.15"
 PORT = 18088
+LOG_LOCK = threading.Lock()
 
 
 def reply(addr, data, proto):
@@ -24,7 +25,10 @@ def reply(addr, data, proto):
         route = "proxy"
     else:
         route = "other"
-    print(proto, route, data.decode("ascii"), flush=True)
+    # TCP and UDP arrive on separate threads. Keep each observation atomic
+    # even when Python streams unbuffered output through systemd.
+    with LOG_LOCK:
+        print(f"{proto} {route} {data.decode('ascii')}", flush=True)
     return route.encode("ascii") + b"-" + data
 
 
