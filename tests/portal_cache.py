@@ -59,7 +59,7 @@ def visit(page, url, ads, script=True):
                 if(!img.naturalWidth) return false;
             }
             return true;
-        }""", [portal.MARK, portal.MASCOT, portal.BREEZE, portal.FAVICON])
+        }""", [portal.MARK, portal.COVER, portal.FAVICON])
     else:
         assert page.locator(".panel:visible").count() == 5
     return page.evaluate("""() => performance.getEntriesByType("resource")

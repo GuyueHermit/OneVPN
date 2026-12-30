@@ -26,7 +26,7 @@ SYSTEMS = {
 
 
 def check_text(page, active):
-    """Computed colors including the lightest button stop under hover and 2x text."""
+    """Verify actual fonts, both color schemes, every gradient stop and 2x text."""
     def luminance(rgb):
         s = [v / 255 for v in rgb]
         return sum(w * (v / 12.92 if v <= .04045 else ((v+.055) / 1.055) ** 2.4)
@@ -36,19 +36,29 @@ def check_text(page, active):
         a, b = sorted([luminance(fg), luminance(bg)])
         assert (b+.05)/(a+.05) >= 4.5, (fg, bg)
 
+    assert page.evaluate("""async () => {
+        await document.fonts.ready;
+        return ['OneVPN Round', 'OneVPN Marker'].every(name =>
+            [...document.fonts].some(f=>f.family.includes(name) && f.status==='loaded'));
+    }""")
+    more = active.locator(".alternative")
+    if more.count():
+        more.locator("summary").click()
     for theme in ("light", "dark"):
         page.emulate_media(color_scheme=theme, reduced_motion="reduce")
         for name in ("get", "open"):
             link = active.locator("a." + name)
             link.hover()
-            colors = link.evaluate(r"""e => {
+            foreground, *colors = link.evaluate(r"""e => {
                 const s = getComputedStyle(e);
-                return [...s.backgroundImage.matchAll(/rgb\(([\d, ]+)\)/g)].map(m =>
-                    m[1].split(',').map(n=>Math.min(255, Math.ceil(Number(n)*1.04))));
+                const rgb = c=>c.split(',').map(Number);
+                return [rgb(s.color.slice(4,-1)),
+                        ...[...s.backgroundImage.matchAll(/rgb\(([\d, ]+)\)/g)].map(m => rgb(m[1]))];
             }""")
             assert len(colors) >= 2
             for color in colors:
-                check([255, 255, 255], color)
+                check(foreground, color)
+                check([min(255, c*1.04) for c in foreground], [min(255, c*1.04) for c in color])
             link.focus()
             page.keyboard.press("Tab")
             page.keyboard.press("Shift+Tab")
@@ -56,7 +66,7 @@ def check_text(page, active):
             # modality and set focus on the link under test in every engine.
             link.focus()
             assert link.evaluate("e=>e===document.activeElement && parseFloat(getComputedStyle(e).outlineWidth)>=2")
-        for name in (".tip", ".guide", ".intro p", ".method", "h2 b", ".import h2 b", "#copy", ".official"):
+        for name in (".guide", ".profile b", ".switch", "h3 em", ".method", "h2 b", ".import h2 b", "#copy", ".official"):
             item = active.locator(name).first
             if not item.is_visible():
                 continue
@@ -66,18 +76,41 @@ def check_text(page, active):
                 while (getComputedStyle(e).backgroundColor.endsWith(', 0)')) e = e.parentElement;
                 return [fg, rgb(getComputedStyle(e).backgroundColor)];
             }"""))
+    button = page.locator("#theme")
+    for expected in ("light", "dark"):
+        button.click()
+        assert page.locator("html").get_attribute("data-theme") == expected
+        assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == expected
+    page.emulate_media(color_scheme="light")
+    assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
+    if more.count():
+        more.locator("summary").click()
     page.set_viewport_size({"width": 320, "height": 900})
-    for scale in (15, 30):
+    for scale in (16, 32):
         page.evaluate("px=>document.documentElement.style.fontSize=px+'px'", scale)
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        for name in (".get", ".open", "h2", ".guide", ".tip", ".alternative", ".intro", ".switch", "#copy"):
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), scale
+        assert page.locator(".device-name").evaluate("""e=>
+          e.clientHeight <= parseFloat(getComputedStyle(e).lineHeight) + 1"""), scale
+        for name in (".get", ".open", "h2", ".guide", ".alternative", ".app-row", ".switch", "#copy"):
             for box in active.locator(name).all():
                 if not box.is_visible():
                     continue
                 assert box.evaluate("""e=>{
                     const rect=e.getBoundingClientRect();
-                    return rect.left>=-1 && rect.right<=innerWidth+1 &&
-                        e.scrollHeight<=e.clientHeight+2 && e.scrollWidth<=e.clientWidth+2;
+                    if (rect.left < -1 || rect.right > innerWidth+1) return false;
+                    if (e.tagName === 'H2') {
+                        // Decorative loops and underline intentionally extend past the text.
+                        const range = document.createRange();
+                        return [...e.children].every(child=>{
+                            const text = [...child.childNodes].find(n=>n.nodeType===3);
+                            if (!text) return false;
+                            range.selectNodeContents(text);
+                            const r=range.getBoundingClientRect();
+                            return r.left>=rect.left-1 && r.right<=rect.right+1 &&
+                                r.top>=rect.top-1 && r.bottom<=rect.bottom+1;
+                        });
+                    }
+                    return e.scrollHeight<=e.clientHeight+2 && e.scrollWidth<=e.clientWidth+2;
                 }"""), (scale, name)
 
 
@@ -163,7 +196,7 @@ def test(browser, device, width, *, script=True, fault=None, typography=False):
             assert first.locator("h3 em").is_visible()
             assert first.locator("h3 em").inner_text() == "推荐"
             assert "全局路由" in first.locator(".guide").inner_text()
-            assert "通用订阅" in first.locator(".tip").inner_text()
+            assert "通用订阅" in first.locator(".profile b").inner_text()
         if not script or fault:
             assert page.locator(".enhanced").count() == 0
             assert not page.evaluate("!!window.corrupt")
@@ -213,8 +246,11 @@ def test(browser, device, width, *, script=True, fault=None, typography=False):
             assert active.get_attribute("data-app") == "oc"
             expected = "windows-oneclash-amd64" if device == "win" else "android-oneclash-universal"
             assert active.locator(".get").get_attribute("href") == expected
+            assert active.locator("a.release").is_hidden()
+            active.locator(".alternative summary").click()
             assert active.locator("a.release:visible").get_attribute("href") == (
                 "https://github.com/GuyueHermit/OneClash/releases/latest")
+            active.locator(".alternative summary").click()
             if width > 740:
                 first = active.locator(".get").bounding_box()
                 second = active.locator(".open").bounding_box()
@@ -306,6 +342,8 @@ def test(browser, device, width, *, script=True, fault=None, typography=False):
                         assert page.evaluate("window.chosen") == name
                         if app == "oc":
                             alternate = active.locator(".official")
+                            if not alternate.is_visible():
+                                active.locator(".alternative summary").click()
                             assert alternate.is_visible()
                             alternate.click()
                             route = page.evaluate("window.chosen")
@@ -347,6 +385,7 @@ if __name__ == "__main__":
                 test(browser, "mac", 800, script=False)
                 test(browser, "ios", 320, script=False)
                 test(browser, "win", 1000, typography=True)
+                test(browser, "ios", 320, typography=True)
                 for error in ("missing", "integrity", "interrupt"):
                     test(browser, "win", 375, fault=error)
                 print("PASS", engine, len(keys), "packages, all platforms, copy, import and speed")

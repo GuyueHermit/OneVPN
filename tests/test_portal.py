@@ -75,14 +75,34 @@ class Browser(unittest.TestCase):
         self.assertTrue(portal.FAVICON.startswith("/assets/"))
         for icon, expected in (
             (portal.MARK, "1e9b673c8406963797dcfda55c2d44fd774375fefacd1f06d166eed060ff39bb"),
+            (portal.COVER, "f269d6b159831eff913530617ec76cd0be010fcae75815b1c3419f950afd86c8"),
             (portal.FAVICON, "3581e4943ef6be7d494ffbc70de057dad9c8c2b2c9772cdbae3f97897124702e"),
         ):
             data = portal.ASSETS[icon.split("/")[-1]]
             self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
 
+    def test_page_uses_shared_local_font_subsets(self):
+        html = self.route()["handle"][0]["body"]
+        css = portal.ASSETS[portal.STYLE.split("/")[-1]].decode("utf-8")
+        self.assertEqual(css.count("data:font/woff2;base64,"), 2)
+        self.assertLess(len(css.encode("utf-8")), 110 * 1024)
+        for payload, digest in (
+            (portal.MARKER_WOFF2, "dde699517b9d2a4e33725022840f793f7ae9d1e4a8bd2359177e1ccdfb0e5c9c"),
+            (portal.ROUND_WOFF2, "e230ccf060310e97e28105d7e3632f6bc53dd2f43dfb7df889bc18febf8dc999"),
+        ):
+            binary = base64.b64decode(payload, validate=True)
+            self.assertEqual(binary[:4], b"wOF2")
+            self.assertEqual(hashlib.sha256(binary).hexdigest(), digest)
+            self.assertEqual(css.count(payload), 1)
+            self.assertNotIn(payload, html)
+        self.assertNotRegex(css, r"(?i)@import|https?://")
+
     def test_oneclash_installer_and_launcher(self):
         text = self.route()["handle"][0]["body"]
-        self.assertIn("离线安装包 · 含运行库", text)
+        self.assertIn("离线安装包已含运行库", text)
+        self.assertNotIn('class="target"', text)
+        self.assertNotIn('class="tip"', text)
+        self.assertIn('其他下载方式', text)
         self.assertIn("安装并打开 OneClash", text)
         self.assertNotIn("Windows 独立版", text)
         self.assertIn('--oneclash:url("' + portal.MARK, portal.IMPORT_CSS)
@@ -226,7 +246,7 @@ class Browser(unittest.TestCase):
         self.assertIn("no-referrer", response["headers"]["Referrer-Policy"])
         csp, = response["headers"]["Content-Security-Policy"]
         for directive in ("default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'",
-                          "connect-src 'self'", portal.COPY_HASH):
+                          "font-src data:", "connect-src 'self'", portal.COPY_HASH):
             self.assertIn(directive, csp)
         self.assertNotIn("unsafe-inline", csp)
         for _, _, tag, a in self.records():

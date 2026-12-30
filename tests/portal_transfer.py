@@ -167,6 +167,9 @@ def verify(browser, server, device="win", low_memory=False):
         page.on("download", lambda item: saved.append(item))
         page.goto(origin + PREFIX + "clash.yaml")
         article = page.locator(".panel:visible article:visible")
+        assert article.locator(".official").is_hidden()
+        article.locator(".alternative summary").click()
+        assert article.locator(".official").is_visible()
         method = article.locator(".method")
         key = article.locator(".get").get_attribute("href")
         assert not server.ranges and not server.errors, server.errors

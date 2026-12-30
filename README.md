@@ -51,14 +51,15 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 ### 方法一 用浏览器下载客户端并一键导入
 
-在目标设备上把链接粘贴到浏览器**地址栏**。页面会识别设备。在「安装客户端」里选好架构并下载。点设备名称或「其他设备与客户端」可改选系统，点「切换客户端」可改选应用。
+在目标设备上把链接粘贴到浏览器**地址栏**。页面会识别设备。在「安装客户端」里选好架构并下载。点设备名称或「设备与客户端」可改选系统，点「切换」可换应用。右上角可切换深浅色。
 
 <details>
 <summary>预览电脑和手机的订阅页</summary>
 
-<img src="docs/portal-win.png" width="70%" alt="Windows 订阅页面，首选 OneClash，可选 x64 或 ARM64">
-<img src="docs/portal-android.png" width="25%" alt="安卓手机订阅页，通用 APK 与一键导入 OneClash">
-<img src="docs/portal-ios.png" width="25%" alt="iPhone 订阅页，首选 Shadowrocket（小火箭）">
+<img src="docs/portal-win.png" width="100%" alt="Windows 订阅页面，首选 OneClash，可选 x64 或 ARM64">
+
+<img src="docs/portal-android.png" width="39%" alt="安卓手机订阅页，通用 APK 与一键导入 OneClash">
+<img src="docs/portal-ios.png" width="39%" alt="iPhone 订阅页，首选 Shadowrocket（小火箭）">
 
 </details>
 
@@ -70,11 +71,11 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 | macOS | **FlClash**、Clash、Clash Verge Rev、Clash Party、Clash Mi、Karing | 在苹果菜单 → 关于本机，查看是 Apple 芯片还是 Intel |
 | Linux | **FlClash**、Clash Verge Rev、Clash Party、Clash Mi、Karing | Ubuntu、Debian 选 DEB，Fedora 选 RPM。需要 AppImage 可选 FlClash |
 
-**下载 OneClash 一直很慢？** 在支持的 Windows Chrome 和 Edge 中，点「下载客户端」会显示进度和速度，线路慢时可同时下载两段。保持页面打开，下载完成并通过校验后再保存。断网时页面会尝试续传，也可以在 5 分钟内点「继续下载」。需要关掉页面时，请选「普通下载」。
+**下载 OneClash 一直很慢？** 在支持的 Windows Chrome 和 Edge 中，点「下载客户端」会显示进度和速度，线路慢时可同时下载两段。保持页面打开，下载完成并通过校验后再保存。断网时页面会尝试续传，也可以在 5 分钟内点「继续下载」。需要关掉页面时，展开「其他下载方式」并选「普通下载」。
 
-其他支持的浏览器和安卓设备可点「分段下载」。若想节省 VPS 流量，可直接选「GitHub 备用下载」。切换入口会重新下载，请先取消原任务。三个入口都使用当前选择的架构。
+其他支持的浏览器和安卓设备可在「其他下载方式」中点「分段下载」。若想节省 VPS 流量，可直接选「GitHub 备用下载」。切换入口会重新下载，请先取消原任务。三个入口都使用当前选择的架构。
 
-点击「其他设备与客户端」查看完整列表，切换客户端后再选安装包。即使安卓默认显示通用 APK，也能直接选 FlClash。它提供 ARM64、ARMv7 和 x86_64 三种架构。Clash Mi、Karing 的 ARM 通用包只包含两种 ARM 架构。
+点击「设备与客户端」查看完整列表，切换客户端后再选安装包。即使安卓默认显示通用 APK，也能直接选 FlClash。它提供 ARM64、ARMv7 和 x86_64 三种架构。Clash Mi、Karing 的 ARM 通用包只包含两种 ARM 架构。
 
 [查看安卓客户端列表](docs/portal-android-apps.png) · [查看 Linux 客户端列表](docs/portal-linux-apps.png)
 

@@ -20,11 +20,11 @@ class Assets(Local):
 
     def test_static_is_content_addressed_and_token_free(self):
         body = self.files()["web.json"]
-        for payload in (portal.ONECLASH_PNG, portal.MASCOT_WEBP, portal.BREEZE_WEBP, portal.COPY_JS):
+        for payload in (portal.ONECLASH_PNG, portal.COVER_WEBP, portal.COPY_JS):
             self.assertNotIn(payload, body)
         self.assertNotIn("data:image/", body)
         names = {"/assets/" + k for k in portal.ASSETS}
-        self.assertEqual(len(names), 6)
+        self.assertEqual(len(names), 5)
         rules = json.loads(body)["apps"]["http"]["servers"]["subscription"]["routes"]
         tokens = [self.cred["token"], self.cred["devices"]["phone"]["token"]]
         for route in rules[:-1]:
