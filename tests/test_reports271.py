@@ -66,6 +66,33 @@ class Focused(unittest.TestCase):
         self.assertIsNone(bounds["p95"])
         self.assertIsNone(bounds["p95_95"][1])
 
+    def test_reports_match_the_selected_worker_revision(self):
+        # The historical smoke probe was used before Concord handling changed.
+        # Either verifier must reject other inputs, including an unknown hash.
+        pinned = evidence.WORKERS["tests/smoke.py"]
+        local = digest("smoke.py")
+        self.assertNotEqual(local, pinned)
+        spec, seed, case = next(focused_trials.cases("probe", "MIHOMO"))
+        with tempfile.TemporaryDirectory() as temp:
+            for idx, stamp in enumerate([pinned, local, "f"*64]):
+                app = dict(environment(274), engine="MIHOMO", repeats=30,
+                           application_sha256=digest("application_vm.py"), readiness_sha256=stamp)
+                env = dict(environment(seed, study=spec), readiness_sha256=stamp)
+                path = Path(temp) / f"trial-{idx}.jsonl"
+                start = dict(case, config=env["config"], version=env["version"], event="start", attempt=1)
+                ex.append(path, env)
+                ex.append(path, start)
+                ex.append(path, dict(start, event="result", outcome="timeout", reason="worker_deadline", wall_s=20))
+                for release in (True, False):
+                    if stamp == (pinned if release else local):
+                        apps.environment(app, "MIHOMO", 3, release=release)
+                        self.assertEqual(len(list(focused.compact(path, "probe", "MIHOMO", True, release=release))), 1)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "worker changed"):
+                            apps.environment(app, "MIHOMO", 3, release=release)
+                        with self.assertRaisesRegex(ValueError, "worker changed"):
+                            list(focused.compact(path, "probe", "MIHOMO", True, release=release))
+
     def test_predefined_pairs_retries_and_partial_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)

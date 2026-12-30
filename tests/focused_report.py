@@ -6,7 +6,6 @@ Read raw files only through the same strict reader used by the worker.
 """
 import argparse
 from collections import Counter, defaultdict
-import hashlib
 import itertools
 import json
 import math
@@ -15,6 +14,7 @@ from pathlib import Path
 import experiment as ex
 import experiment_report as audit
 from experiment_report import require
+from workers271 import expected
 import focused_trials as schedule
 
 
@@ -211,11 +211,11 @@ def paired(rows):
                        neither_ok=records.count((False, False)))
 
 
-def compact(path, kind, engine, partial=False):
+def compact(path, kind, engine, partial=False, *, release=False):
     allowed = {(s["probe"], seed, r["id"]): (s, r) for s, seed, r in schedule.cases(kind, engine)}
     seen, done, builds = set(), set(), set()
-    worker = hashlib.sha256(Path(__file__).with_name("experiment_lab.py").read_bytes()).hexdigest()
-    readiness = hashlib.sha256(Path(__file__).with_name("smoke.py").read_bytes()).hexdigest()
+    worker = expected("experiment_lab.py", release)
+    readiness = expected("smoke.py", release)
     for env, row in audit.observations(path, "study"):
         spec = env["study"]
         key = spec["probe"], env["seed"], row["id"]
@@ -232,14 +232,14 @@ def compact(path, kind, engine, partial=False):
     require(partial or done == set(allowed), "incomplete study")
 
 
-def assemble(root, partial=False):
+def assemble(root, partial=False, *, release=False):
     groups = defaultdict(list)
     details, builds = [], set()
     for kind, engine in itertools.product(KINDS, ex.ENGINES):
         path = root/f"{kind}-{engine}.jsonl.gz"
         if not path.is_file():
             path = path.with_suffix("")
-        for row, build in compact(path, kind, engine, partial):
+        for row, build in compact(path, kind, engine, partial, release=release):
             tag = (kind, row["design_seed"], row["probe"], row["id"].rsplit("-n", 1)[0])
             groups[tag].append(row)
             builds.add(build)
@@ -265,5 +265,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--release", action="store_true", help="check the pinned v2.7.1 workers instead of local files")
     args = parser.parse_args()
-    save(args.output, *assemble(args.input))
+    save(args.output, *assemble(args.input, release=args.release))

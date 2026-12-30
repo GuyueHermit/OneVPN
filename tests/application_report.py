@@ -1,13 +1,13 @@
 """Strict, offline summary of concurrent applications in the isolated T04 trials."""
 import argparse
 from collections import Counter, defaultdict
-import hashlib
 from pathlib import Path
 
 import application_series as schedule
 import experiment as ex
 import experiment_report as audit
 from experiment_report import require
+from workers271 import expected
 from focused_report import save, summary
 
 CLIENTS = ("file", "poll", "socket", "audio", "commit")
@@ -101,7 +101,7 @@ def inspect(start, row):
     require(success == (status == "ok"), "inconsistent outcome")
 
 
-def environment(row, engine, cpus):
+def environment(row, engine, cpus, *, release=False):
     fields = {"application_sha256", "repeats", "engine"}
     require(row["engine"] == engine and row["cpus"] == cpus and row["repeats"] == 30 and row["seed"] == 274
             and row["version"] == ex.onevpn.VERSION and "study" not in row, "unexpected application environment")
@@ -112,16 +112,16 @@ def environment(row, engine, cpus):
     audit.inspect_env(info, "applications")
     for name, filename in (("application_sha256", "application_vm.py"), ("worker_sha256", "experiment_lab.py"),
                            ("readiness_sha256", "smoke.py")):
-        require(row[name] == hashlib.sha256(Path(__file__).with_name(filename).read_bytes()).hexdigest(),
+        require(row[name] == expected(filename, release),
                 "application worker changed")
     return ex.digest({k: v for k, v in digested.items() if k != "cpus"})
 
 
-def read(path, engine, cpus, partial=False):
+def read(path, engine, cpus, partial=False, *, release=False):
     records = iter(ex.records(path))
     env = next(records, None)
     require(isinstance(env, dict), "missing application environment")
-    build = environment(env, engine, cpus)
+    build = environment(env, engine, cpus, release=release)
     cases = {c["id"]: c for c in schedule.plan(engine, env["repeats"])}
     pending, done, results, attempts = {}, set(), [], set()
     for row in records:
@@ -176,13 +176,13 @@ def summarize(rows):
     return result
 
 
-def assemble(root, partial=False):
+def assemble(root, partial=False, *, release=False):
     groups, details, builds = defaultdict(list), [], set()
     for stem, (engine, cpus) in FILES.items():
         path = root/(stem+".jsonl.gz")
         if not path.is_file():
             path = path.with_suffix("")
-        build, rows = read(path, engine, cpus, partial)
+        build, rows = read(path, engine, cpus, partial, release=release)
         builds.add(build)
         for row in rows:
             groups[stem, row["fault"], row["policy"]].append(row)
@@ -198,5 +198,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--release", action="store_true", help="check the pinned v2.7.1 workers instead of local files")
     args = parser.parse_args()
-    save(args.output, *assemble(args.input))
+    save(args.output, *assemble(args.input, release=args.release))

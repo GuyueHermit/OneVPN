@@ -254,9 +254,13 @@ def cycle():
     for action in ("allow", "deny"):
         run("ufw", action, key, "comment", "lab-changed")
         before = rules()
-        msg = run(*install, "--ufw", ok=False)
-        assert "外部修改" in msg and rules() == before
-        run("onevpn", "check", ok=False)
+        for flags in (["--plan"], []):
+            msg = run(*install, "--ufw", *flags, ok=False)
+            assert "UFW 规则冲突或归属变化" in msg and key in msg and rules() == before
+            if action == "allow":
+                assert "保留外部修改的 UFW 规则" in msg
+        failure = run("onevpn", "check", ok=False)
+        assert key in failure and rules() == before
     cli("uninstall")
     assert "lab-changed" in str(rules()) and "OneVPN-" not in str(rules())
     print("PASS fixed port restore and modified allow/deny preservation", flush=True)
