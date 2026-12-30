@@ -56,6 +56,55 @@ class Recovery(Local):
         self.close.assert_called_once()
         self.switch.assert_called_once_with(new)
 
+    def test_revocation_gates_old_set_until_switch_then_repairs_hop_only_across_boot(self):
+        new = self.root / self.base["new"]
+        new.mkdir()
+        (new/"state.json").write_bytes(b"desired")
+        log = dict(self.base, revocation=d.snapshot(new), baseline=d.snapshot(self.live), boot="before")
+        self.set(d, "GUARD", self.root/"onevpn-recover.service")
+        self.mock(d, "sync")
+        boot = self.mock(performance, "boot_id", return_value="after")
+        restore = self.mock(fw, "reconcile_hop", side_effect=RuntimeError("foreign"))
+        marker = self.tx / "revoking"
+        for name in (svc.WEB, svc.CORE):
+            unit = svc.service(name)
+            self.assertIn(f"ConditionPathExists=|!{self.root}/.transaction/revoking", unit)
+            self.assertIn(f"ConditionPathExists=|!{self.root}/.transaction/pending.json", unit)
+            self.assertIn(f"ConditionPathExists=!{self.root}/removal.json", unit)
+        steps = []
+        original = d.atomic
+        def record(path, *args):
+            if path == self.pending:
+                self.assertEqual(marker.read_text(), new.name)
+            original(path, *args)
+        self.set(d, "atomic", record)
+        d.arm(log)
+        def switch(target):
+            self.assertEqual(target, new)
+            self.assertTrue(marker.exists() and self.pending.exists())
+            d.current.return_value = target.name
+            steps.append("switch")
+        def restart(action, *args):
+            if action == "restart" and args[0] in (svc.CORE, svc.WEB):
+                self.assertFalse(marker.exists())
+                self.assertEqual(d.current(), new.name)
+                steps.append(args[0])
+        self.switch.side_effect = switch
+        self.ctl.side_effect = restart
+        with self.assertRaisesRegex(RuntimeError, "HY2"):
+            d.recover()
+        self.assertEqual(steps, ["switch", svc.CORE, svc.WEB])
+        self.close.assert_not_called()
+        self.assertTrue(self.pending.exists())
+        restore.side_effect = None
+        d.recover()
+        self.close.assert_called_once()
+        self.assertEqual(restore.call_count, 2)
+        self.switch.assert_called_once()
+        boot.return_value = "before"
+        d.restore_hop(log, reboot_only=True)
+        self.assertEqual(restore.call_count, 2)
+
     def test_independent_failure_keeps_core_recoverable_and_journal_private(self):
         prior, next_state = {"ufw": {"9000/tcp": "OneVPN-1234567812345678"}}, {}
         log = dict(self.base, udp={"key": "synthetic"}, network=[prior, next_state])

@@ -43,6 +43,8 @@ def service(which):
 [Unit]
 Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
 ConditionPathExists=!{DATA}/removal.json
+ConditionPathExists=|!{DATA}/.transaction/pending.json
+ConditionPathExists=|!{DATA}/.transaction/revoking
 After=network-online.target{" " + DOWNLOAD_SOCKET if web else " " + WEB + " onevpn-hop.service"}
 Wants=network-online.target{" " + DOWNLOAD_SOCKET if web else " onevpn-hop.service"}
 

@@ -182,6 +182,11 @@ def arm(log):
     atomic(GUARD, WATCH, 0o644)
     ctl("daemon-reload")
     ctl("enable", GUARD.name)
+    if "revocation" in log:
+        # The two triggering systemd conditions are ORed. A lone marker left
+        # before the commit point cannot block boot. While both files exist,
+        # neither service can load the old credentials ahead of the guard.
+        atomic(TX / "revoking", log["new"], 0o600, True)
     atomic(JOURNAL, json.dumps(log))
     # The helper blocks on the same flock and cannot race this transaction.
     restart_managed(GUARD.name)
@@ -465,6 +470,14 @@ def finish_revocation(log):
         if snapshot(DATA / log["old"]) != log["baseline"]:
             raise RuntimeError("配置在撤销期间发生变化，请核对原配置。")
         switch_to(target)
+    # Only release the boot interlock after current durably names the new set.
+    # If interrupted after unlink, the next start can only load that set.
+    marker = TX / "revoking"
+    if marker.is_symlink() or (marker.exists() and marker.read_text() != log["new"]):
+        raise RuntimeError("设备停用标记发生变化，请核对事务目录。")
+    if marker.exists():
+        marker.unlink()
+        sync(TX)
     errors = []
     for unit in (UNITS[1], UNITS[0]):
         try:
@@ -474,10 +487,17 @@ def finish_revocation(log):
             errors.append(unit)
     if errors:
         raise RuntimeError("已写入停用决定，服务加载未确认 " + "、".join(errors))
+    # Across a reboot the hop oneshot may have observed pending.json and
+    # skipped its job. Restore it only after both services use the new set.
+    if "boot" in log:
+        try:
+            restore_hop(log, reboot_only=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("停用决定已写入，服务已重启。HY2 跳跃规则恢复未完成，请核对规则归属后重试。") from exc
     close()
 
 
-def restore_hop(log):
+def restore_hop(log, *, reboot_only=False):
     """Same boot restores observed state. Across boots the oneshot may have been skipped."""
     import exposure
     import performance
@@ -486,6 +506,8 @@ def restore_hop(log):
         if not old or not now:
             if exposure.load(LIVE).get("hop"):
                 raise RuntimeError("无法确认本次启动，已保留 HY2 规则。")
+            return
+        if old == now and reboot_only:
             return
         if old == now and "hop" in log.get("drift", {}):
             issues = exposure.drift({"hop": exposure.load(LIVE).get("hop")})
