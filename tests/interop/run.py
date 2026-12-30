@@ -15,7 +15,13 @@ REVISIONS = {
     "1.3.6": "ec873f7d20bbde8be757826a515ec4aecd7a498f",
     "1.5.0": "786cfc86b8f5c2787080f50f6c57f5e3a9b1e965",
     "1.6.0": "b7cce22194b1294b4927ea4c87b1eb906375f170",
+    "1.7.0": "d2d2630bacd89cd5efc12b38227b1c0992a163fe",
 }
+BUNDLES = {
+    "1.6.0": (3, "34c0f94d17e4fd54a030bc0ec8396e1612b6d2c77be9d42f9af708d6351685bd"),
+    "1.7.0": (4, "d57f3db13d685e5998c75d48ab2eb9a0cee66247610e2a759d46c5b0dcaeec50"),
+}
+ROUTE4_BR = "fe5f69eab5d728074cad5b8c2804a4f46dc8e4bf687339ac4cfa7a70852ad1b7"
 RESOURCE_SHA256 = {
     ".cache/mihomo/win-x64.br": "a7795d796fc476ab9164d4dd18ed7cc339863817fcc145b0803181a08e8f69d8",
     "vendor/geodata/geoip.metadb.br": "d97d59731033b276fca8757f3eb84be1165ca67ab986cab83907d704ba178e0d",
@@ -41,14 +47,17 @@ def execute(stage, root, env, *cmd):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
     if result.returncode:
         # Never print subprocess output containing transient credentials.
-        frames = re.findall(rb'[/\\](interop_client|failover|smoke|profiles|route3_udp|udp_routing_vm|address_engine)\.py", line ([0-9]+)', result.stdout)
+        frames = re.findall(rb'[/\\](interop_client|failover|smoke|profiles|oneclash_udp|udp_routing_vm|address_engine)\.py", line ([0-9]+)', result.stdout)
         where = ", ".join(f"{k.decode()}:{n.decode()}" for k, n in frames[-3:])
         raise RuntimeError(f"{stage} failed (code {result.returncode}) {where}")
     print("PASS", stage, flush=True)
 
 
 def desktop(root, env, args):
-    for name, expected in RESOURCE_SHA256.items():
+    pins = dict(RESOURCE_SHA256)
+    if args.oneclash_version == "1.7.0":
+        pins[".cache/mihomo/win-x64.br"] = ROUTE4_BR
+    for name, expected in pins.items():
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(pinned((args.resources or args.source) / name, expected), target)
@@ -73,14 +82,53 @@ def desktop(root, env, args):
     env.update(DOTNET=dotnet, ONECLASH_TESTS=str(root / "tests/bin/Debug/net10.0-windows/OneClash.Tests.dll"))
 
 
+def android_resources(root, env, args):
+    """Generate Ink.java and R.java without starting an Android build or signing an app."""
+    build = pinned(root/"tools/Build-Android.ps1",
+                   "c6ec9d0c2db02e9d52887c852ec0994e8d5373a93103977fd02df096d669bc66")
+    tools = pinned(args.build_tools, "aa1095cb14d83e483818a748a2c06faaeb8e601561b06a356a119a1b2ca280d3")
+    out = root/"generated"
+    res = out/"res"
+    shutil.copytree(root/"android/res", res)
+    (res/"drawable-nodpi").mkdir()
+    (res/"font").mkdir()
+    for stem in ("mark", "mark_idle", "mark_linking", "morning", "night"):
+        shutil.copyfile(root/"assets"/(stem+".png"), res/"drawable-nodpi"/(stem+".png"))
+    for stem in ("brand", "title", "controls"):
+        shutil.copyfile(root/"assets/fonts"/(stem+".ttf"), res/"font"/(stem+".ttf"))
+    # Extract just the resource generator from this exact revision. Never
+    # execute its SDK, key management, project cache or publishing routines.
+    script = build.read_text(encoding="utf-8")
+    start = script.index("function Export-OneClashSketches(")
+    end = script.index('\n"@)\n}', start) + len('\n"@)\n}')
+    exporter = root/"generate.ps1"
+    exporter.write_text("$ErrorActionPreference='Stop'\n" + script[start:end] +
+                        '\nExport-OneClashSketches "$PSScriptRoot/assets/Sketches.xml" "$PSScriptRoot/generated"\n',
+                        encoding="utf-8")
+    execute("Android artwork", root, env, "pwsh", "-NoProfile", "-NonInteractive", "-File", exporter)
+    with zipfile.ZipFile(tools) as archive:
+        for name in ("aapt2.exe", "libwinpthread-1.dll"):
+            (out/name).write_bytes(archive.read("android-16/"+name))
+    tool = out/"aapt2.exe"
+    execute("Android resources", root, env, tool, "compile", "--dir", res, "-o", out/"res.zip")
+    execute("Android resource IDs", root, env, tool, "link", "-I", args.sdk.resolve(), "--manifest",
+            root/"android/AndroidManifest.xml", "--custom-package", "app.oneclash", "--java", out/"java",
+            "--version-code", "1007000", "--version-name", "1.7.0", "--min-sdk-version", "28",
+            "--target-sdk-version", "36", "-o", out/"resources.apk", out/"res.zip")
+    return out/"java"
+
+
 def mobile(root, env, args):
     libraries = os.pathsep.join(str(pinned(getattr(args, name), sha)) for name, sha in ANDROID_SHA256.items())
+    sources = [root/"android/src"]
+    if args.oneclash_version == "1.7.0":
+        sources.append(android_resources(root, env, args))
     classes = root / "classes"
     classes.mkdir()
     # A real org.json implementation must precede the Android SDK stubs at runtime.
     javac, java = (args.jdk.resolve() / name for name in ("javac", "java"))
     execute("Android bridge", root, env, javac, "-encoding", "UTF-8", "-cp", libraries,
-            "-sourcepath", root / "android/src", "-d", classes, HERE / "OneVpnBridge.java")
+            "-sourcepath", os.pathsep.join(map(str, sources)), "-d", classes, HERE / "OneVpnBridge.java")
     env.update(JVM=str(java), ONECLASH_CLASSPATH=str(classes) + os.pathsep + libraries)
 
 
@@ -89,17 +137,20 @@ def main():
     cli.add_argument("platform", choices=("win", "android"))
     cli.add_argument("--source", type=Path, required=True, help="read-only OneClash Git repo with the chosen tag")
     cli.add_argument("--resources", type=Path, help="optional root for separate pinned Windows resources")
-    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.6.0", help="pinned OneClash renderer")
+    cli.add_argument("--oneclash-version", choices=REVISIONS, default="1.7.0", help="pinned OneClash renderer")
     cli.add_argument("--output", type=Path, required=True, help="new directory for anonymous JSON results")
     cli.add_argument("--nuget", type=Path, help="optional offline package feed")
     cli.add_argument("--jdk", type=Path, help="JDK 21 bin directory")
-    cli.add_argument("--bundled", type=Path, help="also test the actual v1.6.0 Windows x64 Route3 executable")
+    cli.add_argument("--bundled", type=Path, help="also test the matching 1.6.0 / 1.7.0 Windows x64 executable")
+    cli.add_argument("--build-tools", type=Path, help="pinned Build Tools 36 Windows archive for Android 1.7.0")
     for name in ANDROID_SHA256:
         cli.add_argument("--" + name, type=Path, help=name + " JAR")
     cli.add_argument("--quick", action="store_true", help="functional smoke only, not a timing measurement")
     args = cli.parse_args()
     if args.platform == "android" and not all((args.jdk, args.json, args.yaml, args.sdk)):
         cli.error("Android bridge requires --jdk, --json, --yaml, --sdk")
+    if args.platform == "android" and args.oneclash_version == "1.7.0" and not args.build_tools:
+        cli.error("OneClash 1.7.0 Android requires --build-tools")
     args.output = args.output.resolve()
     args.output.mkdir()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", ONECLASH_VERSION=args.oneclash_version)
@@ -108,23 +159,26 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         archive = root / "source.zip"
+        extra = ["tools/Build-Android.ps1", "android/res", "android/AndroidManifest.xml"] if (
+            args.platform == "android" and args.oneclash_version == "1.7.0") else []
         execute("pinned source", root, env, "git", "-C", args.source.resolve(), "archive", "--format=zip",
                 "--output", archive, REVISIONS[args.oneclash_version], "src", "tests", "global.json",
-                "assets", "vendor", "android/src")
+                "assets", "vendor", "android/src", *extra)
         with zipfile.ZipFile(archive) as src:
             src.extractall(root)
         (desktop if args.platform == "win" else mobile)(root, env, args)
         jobs = [("policies", "matrix", []), ("mihomo", "e2e", []), ("concord", "e2e", ["--concord"])]
         if args.bundled:
-            if args.oneclash_version != "1.6.0":
-                raise ValueError("Route3 requires OneClash 1.6.0")
-            exe = pinned(args.bundled, "34c0f94d17e4fd54a030bc0ec8396e1612b6d2c77be9d42f9af708d6351685bd")
-            jobs.insert(1, ("route3", "e2e", ["--route3"]))
-            jobs.insert(2, ("route3-udp", "udp", ["--route3"]))
+            if args.oneclash_version not in BUNDLES:
+                raise ValueError("no pinned core for this OneClash version")
+            route, digest = BUNDLES[args.oneclash_version]
+            exe = pinned(args.bundled, digest)
+            jobs.insert(1, (f"route{route}", "e2e", ["--bundled-route", str(route)]))
+            jobs.insert(2, (f"route{route}-udp", "udp", ["--bundled-route", str(route)]))
         for label, action, flags in jobs:
             if args.quick and action == "e2e":
                 flags.append("--quick")
-            child = dict(env, MIHOMO=str(exe)) if label.startswith("route3") else env
+            child = dict(env, MIHOMO=str(exe)) if label.startswith("route") else env
             execute(args.platform + "." + label, root, child, sys.executable, "-B", HERE.parent / "interop_client.py",
                     action, args.platform, "--output", args.output / (label + ".json"), *flags)
 

@@ -29,7 +29,7 @@ POLICY = ("auto", "ipv4", "dual")
 def download(root, port, token):
     tls = ssl.create_default_context(cafile=str(root / "root.pem"))
     with contextlib.closing(http.client.HTTPSConnection(smoke.IP, port, context=tls, timeout=6)) as conn:
-        version = os.environ.get("ONECLASH_VERSION", "1.6.0")
+        version = os.environ.get("ONECLASH_VERSION", "1.7.0")
         conn.request("GET", f"/s/{token}/clash.yaml", headers={"User-Agent": "OneClash/" + version})
         result = conn.getresponse()
         assert result.status == 200 and "no-store" in result.getheader("Cache-Control", "")
@@ -158,14 +158,14 @@ def e2e(root, stack, platform, output):
         result = read(path, platform, "dual", "tun")
         assert len(result["proxies"]) == 5
         return result
-    failover.main(root, stack, render=imported, route3=args.route3)
+    failover.main(root, stack, render=imported, bundled=bool(args.bundled_route))
     result = dict(schema=1, client="oneclash-" + ("windows" if platform == "win" else "android"),
                   scope="lab", transport="pass", subscription="pass", request="pass", selection="pass",
                   measured_at=int(time.time()), run_id=secrets.token_hex(8))
     if not args.concord:
         version = subprocess.check_output([smoke.M, "-v"], timeout=10, text=True)
         match = re.search(r"\bMihomo Meta v([0-9]+\.[0-9]+\.[0-9]+)\b", version)
-        assert match and (not args.route3 or "OneClash-Route3" in version)
+        assert match and (not args.bundled_route or f"OneClash-Route{args.bundled_route}" in version)
         # Doctor accepts numeric core versions. The pinned variant is identified
         # separately by the run manifest, digest and filename, never a free string.
         result["core_version"] = match[1]
@@ -186,15 +186,15 @@ if __name__ == "__main__":
     parser.add_argument("--quick", action="store_true")
     engine = parser.add_mutually_exclusive_group()
     engine.add_argument("--concord", action="store_true")
-    engine.add_argument("--route3", action="store_true")
+    engine.add_argument("--bundled-route", type=int, choices=(3, 4))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as resources:
         if args.mode == "matrix":
             matrix(Path(td), args.platform, args.output)
         elif args.mode == "udp":
-            if not args.route3:
-                parser.error("UDP selection restoration requires --route3")
-            import route3_udp
-            route3_udp.run(Path(td), resources, args.platform, args.output, serve, bridge, read)
+            if not args.bundled_route:
+                parser.error("UDP selection restoration requires --bundled-route")
+            import oneclash_udp
+            oneclash_udp.run(Path(td), resources, args.platform, args.output, serve, bridge, read, args.bundled_route)
         else:
             e2e(Path(td), resources, args.platform, args.output)

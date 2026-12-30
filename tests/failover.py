@@ -88,7 +88,7 @@ def confirm_oneclash(api, secret, groups, held):
     print("PASS OneClash held client traffic until the current catalog was confirmed", flush=True)
 
 
-def main(root, stack, render=None, *, route3=False):
+def main(root, stack, render=None, *, bundled=False):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     log = stack.enter_context((root / "engines.log").open("wb"))
 
@@ -181,7 +181,7 @@ def main(root, stack, render=None, *, route3=False):
             "listeners": listeners,
             "bind-address": IP, "allow-lan": False, "rules": ["MATCH,OneVPN"],
             "tls": {"custom-certifactes": [ca]}, "log-level": "warning"}
-    if route3:
+    if bundled:
         api, secret = smoke.pick(used), secrets.token_hex(32)
         test.update({"external-controller": f"{IP}:{api}", "secret": secret})
     (root / "client.yaml").write_text(p.yaml_text(test), encoding="utf-8")
@@ -223,7 +223,7 @@ def main(root, stack, render=None, *, route3=False):
         finally:
             conn.close()
 
-    if route3:
+    if bundled:
         confirm_oneclash(api, secret, groups, lambda: attempt(mixed) is None and not direct.contact.is_set())
     # Probe both transports independently, including failback and a UDP outage.
     observe("naive-https")

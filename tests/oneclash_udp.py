@@ -1,4 +1,4 @@
-"""Test the pinned Windows Route3 executable with both profile renderers.
+"""Test the pinned OneClash Windows executable with both profile renderers.
 
 No TUN, system proxy, external nameserver, rule download or user profile.
 The two loopback datagram sinks distinguish proxied requests from direct
@@ -63,7 +63,7 @@ def authorize(doc, saved):
             pass
         time.sleep(.1)
     else:
-        raise RuntimeError("Route3 catalog did not become ready")
+        raise RuntimeError("OneClash catalog did not become ready")
     epoch = directory["epoch"]
     assert type(epoch) is int and epoch > 0
     for group in doc["proxy-groups"]:
@@ -136,9 +136,9 @@ def local_config(root, raw, dns, health, used, pin):
     return doc
 
 
-def run(root, stack, platform, output, serve, bridge, read):
+def run(root, stack, platform, output, serve, bridge, read, route):
     version = subprocess.check_output([smoke.M, "-v"], timeout=10)
-    assert b"OneClash-Route3" in version
+    assert route in (3, 4) and f"OneClash-Route{route}".encode() in version
     stack.enter_context(patch.object(udp, "FOREIGN", IP))
     stack.enter_context(patch.object(udp, "LOCAL_CN", IP))
     seen, queries, stats = [], [], Counter()
