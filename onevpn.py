@@ -1411,7 +1411,9 @@ def execute_command(args, resources):
         inspect_performance(args)
         return
     op = args.action
-    if (op in ("install", "uninstall") or op == "kernel" and args.operation == "install") and fw.pending():
+    limited = op == "install" and args.plan and (not sys.platform.startswith("linux") or os.geteuid() != 0)
+    change = op in ("install", "uninstall") or op == "kernel" and args.operation == "install"
+    if change and not limited and fw.pending():
         raise RuntimeError("防火墙待确认，请先运行 sudo onevpn firewall status，再确认或回退。")
     if op == "uninstall":
         return uninstall()
@@ -1421,7 +1423,6 @@ def execute_command(args, resources):
             fw.status()
         if removal.pending():
             print(removal.remaining(removal.pending()))
-    limited = op == "install" and args.plan and (not sys.platform.startswith("linux") or os.geteuid() != 0)
     previous, cred = (None, None) if limited else read_state()
     if op == "kernel":
         kernel.command(args.operation, previous is not None)

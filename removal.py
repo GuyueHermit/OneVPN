@@ -228,7 +228,8 @@ def stop(units):
     for name in enabled:
         if name in units:
             svc.ctl("disable", name)
-    for name in (svc.TIMER, kernel.TIMER, firewall.TIMER, firewall.SERVICE, svc.RENEW, "onevpn-boot-check.service", svc.CORE, svc.WEB,
+    for name in (svc.TIMER, kernel.TIMER, firewall.TIMER, firewall.APPLY, firewall.SERVICE,
+                 svc.RENEW, "onevpn-boot-check.service", svc.CORE, svc.WEB,
                  "onevpn-hop.service", svc.DOWNLOAD_SOCKET, svc.DOWNLOAD_SERVICE):
         if name in units:
             svc.ctl("stop", name)

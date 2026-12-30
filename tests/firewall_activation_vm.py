@@ -91,6 +91,8 @@ import firewall, onevpn
 def stop(record):
     assert firewall.exposure.ufw_enabled()
     os.kill(os.getpid(), signal.SIGKILL)
+# Inject at the exact enable/verify boundary instead of racing systemctl.
+firewall.launch = firewall.apply
 firewall.verify = stop
 onevpn.main()
 """
@@ -100,6 +102,31 @@ onevpn.main()
     expired(60)
     assert control() == baseline
     print("PASS SIGKILL during first activation recovered", flush=True)
+
+
+def suspend():
+    # Stop the interactive client as soon as the service starts mutating UFW.
+    # The service and the timer must remain independent of terminal job control.
+    baseline = control()
+    with subprocess.Popen(["onevpn", "firewall", "enable"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as cli:
+        try:
+            deadline = time.monotonic() + 60
+            while not fw.pending() or fw.read_trial()["phase"] != "granting":
+                assert time.monotonic() < deadline and cli.poll() is None
+                time.sleep(.02)
+            cli.send_signal(signal.SIGSTOP)
+            while fw.read_trial()["phase"] != "waiting":
+                assert time.monotonic() < deadline and cli.poll() is None
+                time.sleep(.05)
+            assert fw.exposure.ufw_enabled() and fw.remaining(fw.read_trial()) > 0
+            assert svc.active(fw.TIMER)
+        finally:
+            cli.send_signal(signal.SIGCONT)
+            cli.communicate(timeout=60)
+    assert cli.returncode == 0
+    run("onevpn", "firewall", "rollback")
+    assert control() == baseline
+    print("PASS suspended terminal cannot block the supervised UFW worker", flush=True)
 
 
 def expired(seconds=335):
@@ -160,6 +187,7 @@ if __name__ == "__main__":
     safety()
     os.umask(0o077)
     assert len(sys.argv) == 3 and fw.ssh_info()[2]
-    actions = {"start": start, "interrupt": interrupt, "open": open_trial, "confirm": confirm,
+    actions = {"start": start, "interrupt": interrupt, "suspend": suspend, "open": open_trial,
+               "confirm": confirm,
                "filter": filter_live, "expired": expired, "remove": remove}
     actions[sys.argv[2]]()

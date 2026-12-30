@@ -24,6 +24,8 @@ class FirewallPlan(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.out = self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.stack.enter_context(patch.object(fw.exposure, "ufw_enabled", return_value=False))
+        self.stack.enter_context(patch.object(fw, "pending", return_value=False))
+        self.stack.enter_context(patch.object(fw.shutil, "which", return_value=None))
 
     def test_explicit_flags_are_exclusive_and_firewall_queries_are_read_only(self):
         p = onevpn.parser()
@@ -177,6 +179,25 @@ class FirewallTrial(unittest.TestCase):
             fw.confirm(PORTS, self.record)
         self.assertFalse(fw.pending())
         self.assertFalse(fw.OWNED.exists())
+
+    def test_abandoned_handoff_expires_and_cannot_be_activated_later(self):
+        self.record.update(phase="setup", handoff=130)
+        fw.TRIAL.write_text(json.dumps(self.record))
+        fw.guard()
+        self.run.assert_not_called()
+        self.time.return_value = 131
+        with self.assertRaisesRegex(RuntimeError, "授权已过期"):
+            fw.apply()
+        fw.guard()
+        self.assertFalse(fw.pending())
+        self.assertFalse(any("enable" in c.args for c in self.run.call_args_list))
+
+    def test_approval_excludes_new_listeners_but_tolerates_removed_ones(self):
+        plan = dict(PROPOSAL, other=["123/udp"])
+        with patch.object(fw, "plan", return_value=plan):
+            self.assertFalse(fw.approved(PORTS, PROPOSAL))
+        with patch.object(fw, "plan", return_value=PROPOSAL):
+            self.assertTrue(fw.approved(PORTS, plan))
 
     def test_aborted_activation_recovers_without_waiting_full_window(self):
         fw.save(self.record, "activating")

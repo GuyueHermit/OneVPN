@@ -72,7 +72,7 @@ def cases(args):
         if args.case == "udp_routing":
             needs += ("SB", "MIHOMO", "CONCORD", "openssl", "ip", "unshare")
         if args.case == "transports":
-            needs += (("ip", "wg", "wg-quick", "openvpn") if "native" in operation
+            needs += (("ip", "wg", "wg-quick", "openvpn") if set(operation).intersection(("native", "native-ufw"))
                       else ("SB", "CADDY", "MIHOMO", "CONCORD", "RULES", "openssl", "ip", "unshare"))
         prefix = ()
         if args.case == "application":

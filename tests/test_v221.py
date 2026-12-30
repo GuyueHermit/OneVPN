@@ -16,6 +16,7 @@ import onevpn as app
 import profiles as p
 import services as svc
 from test_onevpn import config, example_keys
+from installer_fixture import isolated_preflight
 
 
 def args(*options):
@@ -28,6 +29,7 @@ class Isolated(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.out = self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.tmp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        isolated_preflight(self.stack, self.tmp)
         for mod in (fw, app, svc, d):
             self.mock(mod, "LIVE", self.tmp / "current")
         self.mock(d, "JOURNAL", self.tmp / "pending.json")

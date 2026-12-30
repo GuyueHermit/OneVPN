@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import onevpn as app
 import profiles
+from installer_fixture import isolated_preflight
 
 
 def link(v4, v6):
@@ -34,6 +35,7 @@ class Egress(unittest.TestCase):
         stack.enter_context(patch.object(app.bbr, "current", return_value="cubic"))
         stack.enter_context(patch.object(app.exposure, "plan", return_value={}))
         self.journal = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "pending.json"
+        isolated_preflight(stack, self.journal.parent)
         stack.enter_context(patch.object(app, "LIVE", self.journal.parent / "current"))
         stack.enter_context(patch.object(app, "DATA", self.journal.parent))
         stack.enter_context(patch.object(app.exposure, "LIVE", app.LIVE))

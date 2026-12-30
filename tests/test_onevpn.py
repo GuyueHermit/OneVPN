@@ -27,6 +27,7 @@ import onevpn
 import profiles
 import release
 import services
+from installer_fixture import isolated_preflight
 
 
 def config(*opts):
@@ -166,6 +167,7 @@ class Tests(unittest.TestCase):
         stack.enter_context(patch.object(onevpn.kernel, "offer"))
         stack.enter_context(patch.object(onevpn, "staging", return_value=contextlib.nullcontext("candidate")))
         stack.enter_context(patch.object(onevpn, "LIVE", Path(stack.enter_context(tempfile.TemporaryDirectory()))))
+        isolated_preflight(stack, onevpn.LIVE)
         stack.enter_context(patch.object(onevpn.exposure, "LIVE", onevpn.LIVE))
         stack.enter_context(patch.object(onevpn, "DATA", onevpn.LIVE))
         stack.enter_context(patch.object(onevpn.portal, "ROOT", onevpn.LIVE / "assets"))

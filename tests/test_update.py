@@ -241,7 +241,8 @@ class Update(unittest.TestCase):
                         self.assertEqual(onevpn.check_params(args, old), expected)
 
     def test_limited_preview(self):
-        with patch.object(os, "geteuid", return_value=1001, create=True), patch.object(sys, "platform", "linux"), \
+        with patch.object(onevpn.fw, "pending", side_effect=AssertionError("private firewall record")), \
+             patch.object(os, "geteuid", return_value=1001, create=True), patch.object(sys, "platform", "linux"), \
              patch.object(onevpn, "read_state") as state, patch.object(services, "preflight") as ports, \
              patch.object(release, "install_bins") as install, contextlib.redirect_stdout(io.StringIO()) as out, \
              patch.object(bbr, "current", return_value="cubic"):
@@ -252,7 +253,8 @@ class Update(unittest.TestCase):
             self.assertIn("未读取已有安装", out.getvalue())
 
     def test_trial_kernel_blocks_upgrade(self):
-        with patch.object(kernel, "read_state", return_value={"phase":"trial"}), \
+        with patch.object(onevpn.fw, "pending", return_value=False), \
+             patch.object(kernel, "read_state", return_value={"phase":"trial"}), \
              patch.object(onevpn, "read_state", return_value=({}, {})), patch.object(release, "install_bins") as bins:
             with self.assertRaisesRegex(RuntimeError, "试启动"):
                 onevpn.execute(onevpn.parser().parse_args(["install", "--no-bbr"]))

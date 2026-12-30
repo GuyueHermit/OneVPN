@@ -371,6 +371,7 @@ class Packages(unittest.TestCase):
     def test_disk_reservations_cover_concurrent_packages(self):
         info = ("1.2.3", "0" * 64, 16384)
         with tempfile.TemporaryDirectory() as folder, patch.object(cache, "RESERVED", 17000), \
+                patch.object(cache, "QUOTA", Path(folder) / "quota"), \
                 patch.object(cache.shutil, "disk_usage") as usage, patch.object(cache, "fetch") as fetch:
             usage.return_value.free = cache.RESERVE + 24000
             with self.assertRaisesRegex(OSError, "disk"):

@@ -49,12 +49,21 @@ def stop(proc):
             proc.wait()
 
 
-def native():
+def native(*, protected=False):
     check()
     cfg, creds = app.read_state()
     family = cfg["egress"]
     assert family in ("dual", "ipv4", "ipv6") and {"wg", "ovpn"} <= set(cfg["nodes"])
-    assert not app.exposure.load(svc.LIVE).get("ufw")
+    rules = app.exposure.load(svc.LIVE).get("ufw")
+    if protected:
+        assert rules and app.exposure.ufw_enabled() and not app.fw.pending()
+        live = app.exposure.ufw_state()
+        for name in ("wg", "ovpn"):
+            key = f"{cfg['ports'][name]}/udp"
+            assert app.exposure.owned(live, key, rules[key])
+            app.exposure.require_loaded(live, key)
+    else:
+        assert not rules
     source = app.p.native_files(cfg, creds)
     for filename, text in source.items():
         assert (svc.LIVE / filename).read_text() == text
@@ -179,7 +188,7 @@ if __name__ == "__main__":
                 "isolated"], check=True, timeout=1600)
     elif sys.argv[2:] == ["isolated"]:
         isolated()
-    elif sys.argv[2:] == ["native"]:
-        native()
+    elif sys.argv[2:] in (["native"], ["native-ufw"]):
+        native(protected=sys.argv[2] == "native-ufw")
     else:
-        sys.exit("usage: --disposable-qemu full|native")
+        sys.exit("usage: --disposable-qemu full|native|native-ufw")

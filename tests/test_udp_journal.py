@@ -15,6 +15,7 @@ from unittest.mock import patch
 from udp_faults import d, pf, POINTS, simulated
 import onevpn
 import profiles
+from installer_fixture import isolated_preflight
 
 
 class Journal(unittest.TestCase):
@@ -23,6 +24,7 @@ class Journal(unittest.TestCase):
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (self.root/"fixture").touch()
+        isolated_preflight(stack, self.root)
         stack.enter_context(simulated(self.root))
         stack.enter_context(patch.object(onevpn.exposure, "LIVE", self.root / "current"))
         stack.enter_context(patch.object(onevpn, "LIVE", self.root / "current"))

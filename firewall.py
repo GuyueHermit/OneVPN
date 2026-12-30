@@ -18,6 +18,7 @@ DATA = deployment.DATA
 TRIAL = DATA / "firewall-trial.json"
 OWNED = deployment.LIVE / "ufw.json"
 SERVICE = "onevpn-firewall-guard.service"
+APPLY = "onevpn-firewall-apply.service"
 TIMER = "onevpn-firewall-guard.timer"
 WINDOW = 300
 PROC = Path("/proc")
@@ -36,6 +37,19 @@ Type=oneshot
 ExecStart=/usr/bin/python3 -EsB /opt/onevpn/firewall.py guard
 UMask=0077
 TimeoutStartSec=180
+""", APPLY: f"""# OneVPN managed file
+[Unit]
+Description=Apply pre-approved OneVPN firewall trial
+After=local-fs.target ufw.service
+OnFailure={SERVICE}
+ConditionPathExists={TRIAL}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/onevpn/firewall.py apply
+UMask=0077
+TimeoutStartSec=120
+TimeoutStopSec=10
 """, TIMER: """# OneVPN managed file
 [Unit]
 Description=Check OneVPN firewall confirmation
@@ -356,12 +370,12 @@ def save(record, phase):
 
 
 @contextlib.contextmanager
-def exclusive():
+def exclusive(wait=True):
     # Recovery must still run if the normal deployment lock is busy.
     import fcntl
     fd = os.open(DATA, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
     finally:
         os.close(fd)
@@ -380,7 +394,7 @@ def managed(record):
 def restore(record):
     # A durable ownership file is the commit point, including after SIGKILL.
     if (managed(record) and OWNED.is_file() and not OWNED.is_symlink() and
-            OWNED.read_text() == json.dumps(managed(record), sort_keys=True)):
+            OWNED.read_bytes() == json.dumps(managed(record), sort_keys=True).encode()):
         finish()
         return
     if record["phase"] in ("activating", "waiting"):
@@ -399,14 +413,18 @@ def restore(record):
     print("已撤销本次启用，保留原有 UFW 规则。")
 
 
+def ready(record):
+    return record["phase"] == "setup" and record["boot"] == boot() and now() < record.get("handoff", 0)
+
+
 def guard():
     try:
-        with exclusive():
+        with exclusive(False):
             if not pending():
                 finish()
                 return
             record = read_trial()
-            if not remaining(record):
+            if not ready(record) and not remaining(record):
                 restore(record)
     except BlockingIOError:
         return
@@ -438,70 +456,115 @@ def arm():
     # Exercise the installed entry point while the setup lock prevents rollback.
     run("systemctl", "start", SERVICE)
     run("systemctl", "enable", "--now", TIMER)
+    require_timer()
+
+
+def require_timer():
     if (run("systemctl", "is-enabled", TIMER).strip() != "enabled" or
             run("systemctl", "is-active", TIMER).strip() != "active"):
         raise RuntimeError("自动回退定时器未启动。")
 
+def approved(ports, proposal):
+    current = plan(ports)
+    # An old listener may have gone away during the upgrade. Never block an
+    # additional service the operator did not see in the prompt.
+    return (set(current["other"]) <= set(proposal["other"]) and
+            current == dict(proposal, other=current["other"]))
+
+
+def apply():
+    """Run the lock-sensitive writes as a bounded systemd service, outside the user's job."""
+    with exclusive():
+        record = read_trial()
+        if not ready(record):
+            raise RuntimeError("防火墙授权已过期。")
+        grants = record["added"]
+        proposal = dict(ssh=record["ssh"], vpn=record["vpn"], other=record["other"], missing=sorted(grants))
+        ports = [(proto, int(port)) for port, proto in (k.split("/") for k in record["vpn"])]
+        require_timer()
+        if not approved(ports, proposal):
+            raise RuntimeError("监听端口或防火墙状态已改变。")
+        save(record, "granting")
+        for key, tag in grants.items():
+            if exposure.matches(configured(), key) or exposure.ufw_enabled():
+                raise RuntimeError("UFW 规则已改变，停止添加 " + key)
+            run("ufw", "allow", key, "comment", tag)
+        lines = configured()
+        if not all(exposure.owned(lines, key, tag) for key, tag in grants.items()):
+            raise RuntimeError("无法核验本次新增的 UFW 规则。")
+        if not approved(ports, dict(proposal, missing=[])):
+            raise RuntimeError("防火墙启用前状态已改变。")
+        require_timer()
+        save(record, "activating")
+        run("ufw", "--force", "enable")
+        verify(record)
+        ssh, old, _ = ssh_info()
+        if ssh != record["ssh"]:
+            raise RuntimeError("SSH 监听已改变。")
+        record.update(old=old, end=now() + WINDOW)
+        save(record, "waiting")
+
+
+def launch():
+    subprocess.run(["systemctl", "start", APPLY], check=True, timeout=145)
+
 
 def activate(ports, proposal):
-    if pending() or plan(ports) != proposal:
+    if pending() or not approved(ports, proposal):
         raise RuntimeError("防火墙或监听端口已改变，请重新运行 sudo onevpn firewall plan。")
     install_package()
     with exclusive():
-        if pending() or plan(ports) != proposal:
+        if pending() or not approved(ports, proposal):
             raise RuntimeError("防火墙预检结果已过期，请重新核对。")
         grants = {k: ("OneVPN-" if k in proposal["vpn"] else "OneVPN-SSH-") + secrets.token_hex(8)
                   for k in proposal["missing"]}
-        record = dict(ssh=proposal["ssh"], vpn=proposal["vpn"], added=grants, boot=boot(), login=login())
+        arm()
+        record = dict(ssh=proposal["ssh"], vpn=proposal["vpn"], other=proposal["other"], added=grants,
+                      boot=boot(), login=login(), handoff=now() + 45)
         save(record, "setup")
-        try:
-            arm()
-            for key, tag in grants.items():
-                if exposure.matches(configured(), key) or exposure.ufw_enabled():
-                    raise RuntimeError("UFW 规则已改变，停止添加 " + key)
-                run("ufw", "allow", key, "comment", tag)
-            lines = configured()
-            if not all(exposure.owned(lines, key, tag) for key, tag in grants.items()):
-                raise RuntimeError("无法核验本次新增的 UFW 规则。")
-            if plan(ports) != dict(proposal, missing=[]):
-                raise RuntimeError("防火墙启用前状态已改变。")
-            print("已设置自动回退并预先放行 SSH，正在开启 UFW…", flush=True)
-            save(record, "activating")
-            run("ufw", "--force", "enable")
-            verify(record)
-            ssh, old, _ = ssh_info()
-            if ssh != record["ssh"]:
-                raise RuntimeError("SSH 监听已改变。")
-            record.update(old=old, end=now() + WINDOW)
-            save(record, "waiting")
-        except BaseException:
-            restore(record)
-            raise
+    print("已设置自动回退，将先放行 SSH，再开启 UFW。", flush=True)
+    try:
+        launch()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("防火墙启用失败。请检查 sudo onevpn firewall status 和 "
+                           "sudo journalctl -u " + APPLY + "。") from exc
+    if not pending() or not remaining(read_trial()):
+        raise RuntimeError("启用过程已结束，请核对 sudo onevpn firewall status。")
     print("UFW 已临时开启。请保留原窗口，5 分钟内用同一账号建立新的 SSH 连接并执行")
     print("  sudo onevpn firewall confirm")
     print("超时自动撤销，立即撤销请运行 sudo onevpn firewall rollback。")
 
 
 def confirm(ports, record):
+    if record["phase"] != "waiting":
+        raise RuntimeError("防火墙正在启用或回退，暂时无法确认。")
     ssh, _, current = ssh_info()
     if (ssh != record["ssh"] or keys(ports) != record["vpn"] or
             not current or current.intersection(record["old"]) or login() != record["login"]):
         raise RuntimeError("请使用原账号另开 SSH 连接，关闭连接复用后再确认。")
     verify(record)
-    if not remaining(record):
-        restore(record)
-        raise RuntimeError("确认窗口已过期。")
-    rules = managed(record)
-    if rules:
-        # Keep the SSH grant independent from OneVPN rule retirement and uninstall.
-        deployment.atomic(OWNED, json.dumps(rules, sort_keys=True), exclusive=True)
-    finish()
+    # Never hold the recovery lock across SSH or network diagnostics.
+    with exclusive():
+        if read_trial() != record:
+            raise RuntimeError("防火墙状态已改变，请重新检查。")
+        if not remaining(record):
+            restore(record)
+            raise RuntimeError("确认窗口已过期。")
+        rules = managed(record)
+        if rules:
+            # Keep SSH independent from OneVPN rule retirement and uninstall.
+            deployment.atomic(OWNED, json.dumps(rules, sort_keys=True), exclusive=True)
+        finish()
     print("已通过新的 SSH 连接确认，UFW 已启用。")
 
 
 def status():
     if pending():
-        print("UFW 待确认，自动回退剩余", remaining(read_trial()), "秒。请在新 SSH 连接运行 sudo onevpn firewall confirm。")
+        record = read_trial()
+        if record["phase"] == "waiting":
+            print("UFW 待确认，自动回退剩余", remaining(record), "秒。请在新 SSH 连接运行 sudo onevpn firewall confirm。")
+        else:
+            print("正在设置或恢复 UFW，请稍后再检查。")
     elif exposure.ufw_enabled():
         exposure.inspect_ufw()
         print("主机防火墙  UFW 已启用。")
@@ -524,14 +587,27 @@ def command(operation, cfg, ports):
         proposal = offer(ports, explicit=True, preview=preview)
         if not preview:
             activate(ports, proposal)
-    elif operation in ("confirm", "rollback"):
+    elif operation == "confirm":
+        confirm(ports, read_trial())
+    elif operation == "rollback":
         with exclusive():
             record = read_trial()
-            if operation == "confirm":
-                confirm(ports, record)
-            else:
-                restore(record)
+            if record["phase"] == "waiting":
+                record["end"] = 0
+                save(record, "waiting")
+            elif record["phase"] == "setup":
+                finish()
+                print("已取消尚未执行的防火墙更改。")
+                return
+        run("systemctl", "start", SERVICE)
+        if pending():
+            raise RuntimeError("仍在回退，请检查 sudo onevpn firewall status。")
+        print("已撤销本次启用，保留原有 UFW 规则。")
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["guard"]:
-    guard()
+if __name__ == "__main__":
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    if sys.argv[1:] == ["guard"]:
+        guard()
+    elif sys.argv[1:] == ["apply"]:
+        apply()

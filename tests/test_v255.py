@@ -21,6 +21,7 @@ import profiles as p
 import renewal
 import services as svc
 from test_onevpn import config, example_keys
+from installer_fixture import isolated_preflight
 
 
 def args(*values):
@@ -33,6 +34,7 @@ class Local(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.out = self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        isolated_preflight(self.stack, self.root)
         self.tx = self.root / ".transaction"
         self.tx.mkdir()
         self.pending = self.tx / "pending.json"
