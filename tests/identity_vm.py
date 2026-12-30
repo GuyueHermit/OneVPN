@@ -16,6 +16,7 @@ import threading
 
 import yaml
 from network_vm import Echo, fetch, ready
+from smoke import pick
 from deployment_vm import app, require_lab
 
 
@@ -49,7 +50,9 @@ def sessions(entries, ipv6=False, *, concord=False):
         httpd = stack.enter_context(kind((target, 0), Echo))
         threading.Thread(target=httpd.serve_forever, args=(.05,), daemon=True).start()
         stack.callback(httpd.shutdown)
-        listeners, nodes = [], []
+        # The installed service can itself be on 16000+i. Verify both
+        # transports for every mixed listener before launching the client.
+        listeners, nodes, used = [], [], {httpd.server_port}
         if concord:
             leaf = app.live_pem()["certificate"].split("-----END CERTIFICATE-----", 1)[0]
             der = ssl.PEM_cert_to_DER_cert(leaf + "-----END CERTIFICATE-----")
@@ -66,7 +69,7 @@ def sessions(entries, ipv6=False, *, concord=False):
             entry.pop("hop-interval", None)
             nodes.append(entry)
             listeners.append(dict(name=f"local-{i}", type="mixed", listen="127.0.0.1",
-                                  port=16000 + i, proxy=entry["name"]))
+                                  port=pick(used, "tcp udp"), proxy=entry["name"]))
         settings = dict(proxies=nodes, listeners=listeners, rules=["MATCH,REJECT"], ipv6=True)
         (tmp / "config.yaml").write_text(yaml.safe_dump(settings))
         client = [os.environ["CONCORD"], "run"] if concord else [os.environ.get("MIHOMO", "/usr/local/bin/mihomo")]
