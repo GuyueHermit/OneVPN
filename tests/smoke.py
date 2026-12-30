@@ -178,12 +178,24 @@ def main(root):
                                                  cwd=root, timeout=15, stderr=out)
                 warnings = json.loads(result)["warnings"]
                 if settings.get("naive"):
-                    # Concord uses the explicit quic flag. Its only allowed
-                    # diagnostic is the redundant Mihomo transport selector.
+                    # Concord uses the explicit quic flag. The redundant
+                    # Mihomo transport selector has its own diagnostic.
                     warnings = [w for w in warnings if not (
                         w.get("level") == "info" and w.get("code") == "proxy_option"
                         and w.get("key") == "protocol" and w.get("subject", {}).get("name") in p.NAIVE_NAMES.values()
                         and w.get("message", "").endswith("is ignored: unknown key"))]
+                if "https" in chosen:
+                    # A selected HTTPS CONNECT can decline UDP. Static analysis
+                    # assumes that MATCH always terminates, but removing the
+                    # second rule can leak packets (see udp_routing_vm.py).
+                    rules = yaml.safe_load(files[file])["rules"]
+                    assert rules[-2:] == ["MATCH,OneVPN", "MATCH,REJECT"]
+                    assert not any(r.startswith("MATCH,") for r in rules[:-2])
+                    guard_info = {"level": "info", "code": "rule_unreachable", "path": "rules",
+                                  "message": "1 rules after MATCH are never reached"}
+                    if warnings == [guard_info]:
+                        print("Concord: expected static diagnostic for the terminal UDP guard")
+                        warnings = []
                 assert not warnings, (file, warnings)
         print("Production config checks passed.", flush=True)
 

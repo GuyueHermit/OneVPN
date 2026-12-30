@@ -144,8 +144,14 @@ def native():
         vpn = root / "client.ovpn"
         vpn.write_text(source["client.ovpn"].replace("remote onevpn.test ", "remote " + server + " "))
         vpn.chmod(0o600)
+        # OpenVPN 2.5 on Jammy predates DCO. Request a userspace tunnel
+        # explicitly on clients advertising the flag, and keep all defaults
+        # from client.ovpn apart from the test namespace's route controls.
+        usage = sp.run(["openvpn", "--help"], capture_output=True, timeout=10)
+        assert usage.returncode in (0, 1) and b"--route-noexec" in usage.stdout
+        dco = ["--disable-dco"] if b"--disable-dco" in usage.stdout else []
         proc = sp.Popen([*client, "openvpn", "--config", str(vpn), "--dev", "tun0", "--route-noexec",
-                         "--disable-dco", "--script-security", "1"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                         *dco, "--script-security", "1"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         stack.callback(stop, proc)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
