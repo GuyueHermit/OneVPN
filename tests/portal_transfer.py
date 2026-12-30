@@ -93,6 +93,15 @@ class Fixture(BaseHTTPRequestHandler):
         start, last = map(int, part.groups())
         end = min(last + 1, len(DATA))
         self.server.ranges.append((start, end, key))
+        if self.headers.get("X-OneVPN-Prepare") != ("1" if not start and not self.headers.get("If-Range") else None):
+            self.server.errors.append("invalid preparation path")
+        if mode in ("disk", "quota-size", "local", "rate"):
+            reason = "oversize" if mode == "quota-size" else mode
+            return self.send(503, b"", {"X-OneVPN-Reason": reason, "Retry-After": "300"})
+        if mode == "pending" and not start:
+            self.server.stamps.append(time.monotonic())
+            if len(self.server.stamps) < 5:
+                return self.send(503, b"", {"X-OneVPN-Reason": "pending", "Retry-After": "1"})
         if mode in ("busy", "date", "invalid", "past", "cancel", "exhaust", "real", "mid"):
             stamps = self.server.stamps
             stamps.append((start, time.monotonic()))
@@ -128,6 +137,8 @@ class Fixture(BaseHTTPRequestHandler):
             "Content-Range": f"bytes {start}-{end - 1}/{size}",
             "Content-Disposition": f'attachment; filename="{name}"',
             "ETag": TAG,
+            "X-OneVPN-Version": VERSION if mode != "wrong-version" else "9.9.9",
+            "X-OneVPN-Cache": mode if mode in ("fallback", "cached") and not start else "verified",
         }
         if mode == "new-tag" and start:
             headers["ETag"] = '"' + "0" * 64 + '"'
@@ -233,7 +244,29 @@ def verify(browser, server, device="win", low_memory=False):
                 patch.object(downloads, "fetch", side_effect=lambda _: io.BytesIO(DATA)):
             complete(start, 50000)
             assert get.call_count == 2 and [s for s, _ in server.stamps[:2]] == [0, 0]
-            assert server.stamps[1][1] - server.stamps[0][1] >= 29.95
+            assert len(server.stamps) >= 4
+            assert server.stamps[1][1] - server.stamps[0][1] >= 2.95
+            assert server.stamps[2][1] - server.stamps[0][1] >= 29.95
+            close.click()
+        server.mode, server.stamps = "pending", []
+        complete(start)
+        assert len(server.stamps) == 5 and server.stamps[-1]-server.stamps[0] >= 3.95
+        assert "已核实最新" in page.locator("#file-origin").inner_text()
+        close.click()
+        for mode, phrase in (("fallback", "回退"), ("cached", "未核实")):
+            server.mode = mode
+            complete(start)
+            origin_label = page.locator("#file-origin").inner_text()
+            assert phrase in origin_label and "已核实最新" not in origin_label and VERSION in origin_label
+            close.click()
+        for mode, phrase in (("disk", "磁盘"), ("quota-size", "配额"), ("local", "缓存异常"), ("rate", "限流")):
+            server.mode, server.ranges = mode, []
+            start.click()
+            status.filter(has_text=phrase).wait_for()
+            assert len(server.ranges) == 1 and page.locator("#continue-file").is_hidden()
+            release = page.locator("#file-release:visible")
+            assert release.get_attribute("href") == "https://github.com/GuyueHermit/OneClash/releases/latest"
+            assert release.get_attribute("referrerpolicy") == "no-referrer"
             close.click()
         saved.clear()
         server.mode = "hold"
@@ -258,10 +291,12 @@ def verify(browser, server, device="win", low_memory=False):
         complete(start)
         assert (65536, MIB, key) in server.ranges, server.ranges
         close.click()
-        for mode in ("bad-name", "bad-range", "change", "new-tag", "corrupt", "oversize"):
+        for mode in ("bad-name", "bad-range", "change", "new-tag", "wrong-version", "corrupt", "oversize"):
             server.mode = mode
             start.click()
             status.filter(has_text="普通下载" if mode == "oversize" else "校验失败").wait_for()
+            if mode == "oversize":
+                assert page.locator("#file-direct:visible").get_attribute("href") == key
             assert page.locator("#save-file").is_hidden() and len(saved) == 2, mode
             assert page.locator("#continue-file").is_hidden() and not server.errors, server.errors
             close.click()

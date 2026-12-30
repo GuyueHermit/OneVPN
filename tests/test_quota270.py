@@ -96,7 +96,7 @@ class Quota(unittest.TestCase):
     def test_smaller_than_one_and_low_disk_do_not_fetch(self):
         with patch.object(d, "BUDGET", self.charge - 1), self.assertRaises(OSError):
             self.get(0)
-        self.assertEqual(d.USAGE["windows"]["reason"], "quota")
+        self.assertEqual(d.USAGE["windows"]["reason"], "oversize")
         with patch.object(d.shutil, "disk_usage") as space, self.assertRaises(OSError):
             space.return_value.free = d.RESERVE + self.charge - 1
             self.get(1)

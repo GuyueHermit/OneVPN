@@ -80,7 +80,7 @@ class Packaging(unittest.TestCase):
             for name in ("portal_browser", "portal_transfer", "portal_cache"):
                 self.assertIn(name + "." + browser, plan("browser"))
         for engine in ("MIHOMO", "CONCORD"):
-            for name in ("smoke", "selection", "failover", "routing"):
+            for name in ("smoke", "selection", "failover", "routing", "cold_rules"):
                 self.assertIn(name + "." + engine, plan("engine"))
         self.assertIn("dns_failover", plan("engine"))
         missing = {p.stem[:-3] for p in Path(__file__).parent.glob("*_vm.py")} - set(verify.VM_CASES)

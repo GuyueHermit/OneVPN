@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -91,7 +92,8 @@ def test(cfg, tokens):
 
 
 def main():
-    if (sys.argv[1:] not in (["--disposable-qemu"], ["--disposable-qemu", "--pressure"]) or os.geteuid() or
+    if (sys.argv[1:] not in (["--disposable-qemu"], ["--disposable-qemu", "--pressure"],
+                             ["--disposable-qemu", "--slow"]) or os.geteuid() or
             "QEMU" not in Path("/sys/class/dmi/id/sys_vendor").read_text()
             or not Path("/root/ca.crt").is_file()):
         sys.exit("Only for disposable OneVPN QEMU guests")
@@ -126,6 +128,9 @@ runpy.run_path('/opt/onevpn/downloads.py', run_name='__main__')
     if pressure:
         import portal_pressure
         payload = portal_pressure.payload()
+    if "--slow" in sys.argv:
+        import portal_slow
+        payload = portal_slow.payload(manifest(), fixture_version(downloads.ONECLASH))
     drop.mkdir()
     try:
         entry.write_text(payload)
@@ -135,11 +140,24 @@ runpy.run_path('/opt/onevpn/downloads.py', run_name='__main__')
         ctl("stop", unit)
         if pressure:
             portal_pressure.check(cfg, tokens, ctl)
+        elif "--slow" in sys.argv:
+            portal_slow.check(cfg, tokens, data)
         else:
             test(cfg, tokens)
             def cache(*args):
                 return subprocess.check_output(["onevpn", "cache", *args], timeout=15, text=True)
-            snapshot = downloads.inventory(downloads.directory(), external=True)
+            deadline = time.monotonic() + 5
+            while True:
+                snapshot = downloads.inventory(downloads.directory(), external=True)
+                if snapshot["totals"].get("invalid") == len(downloads.CLIENTS):
+                    break
+                assert time.monotonic() < deadline, snapshot["totals"]
+                time.sleep(.05)
+            totals, n = snapshot["totals"], len(downloads.CLIENTS)
+            assert totals["head"] == 2*n and totals["full"] == totals["partial"] == 2*n
+            assert totals["unavailable"] == n and totals["complete"] == 4*n and totals["interrupted"] == 0
+            assert totals["sent"] == sum(2*len(data(k))+43 for k in downloads.CLIENTS)
+            assert all(row["failures"] == 0 for row in snapshot["usage"].values())
             assert len(snapshot["files"]) == len(downloads.CLIENTS)
             assert all(snapshot["usage"][key]["hits"] >= 3 for key in downloads.CLIENTS)
             assert str(snapshot["used"]) in cache("status")

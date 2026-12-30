@@ -105,10 +105,19 @@ def check(cfg, tokens, ctl):
 
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(get, (0, 0, 1, 2)))
-    assert snapshot(3)["usage"][KEYS[0]]["hits"] == 1
+    def wait_stats(expected, predicate):
+        deadline = time.monotonic()+5
+        while True:
+            state = snapshot(expected)
+            if predicate(state):
+                return state
+            assert time.monotonic() < deadline, state["totals"]
+            time.sleep(.05)
+
+    wait_stats(3, lambda s: s["usage"].get(KEYS[0], {}).get("hits") == 1)
     for i in range(3, 8):
         get(i)
-    full = snapshot(8)
+    full = wait_stats(8, lambda s: s["totals"].get("complete") == 9)
     print("PASS concurrent architectures, single-flight and exact", full["used"], "byte budget", flush=True)
     ctl("stop", svc.DOWNLOAD_SERVICE)
     # A pre-quota cache may already be too large. Trigger a warm hit only.
@@ -133,11 +142,15 @@ def check(cfg, tokens, ctl):
     with ExitStack() as stack:
         # Each paused response backs up through Caddy to one download-service slot.
         replies = [connect(i, length, stack) for i in held]
-        busy = connect(9, 100, stack, code=503)
-        assert busy.getheader("Retry-After") == "5"
+        for _ in range(12):
+            busy = connect(9, 100, stack, code=503)
+            assert busy.getheader("Retry-After") == "5" and busy.getheader("X-OneVPN-Reason") == "busy"
+            assert not busy.read()
         status = cli("clean", busy=True)
         assert "忙" in status or "正在" in status
         assert snapshot(8)["busy"]
+        plan = cli("clean", "--plan")
+        assert "拟清理" not in plan and "暂不可清" in plan and "预览可释放 0 字节" in plan
         with ThreadPoolExecutor(6) as pool:
             list(pool.map(lambda pair: consume(*pair, length), zip(held, replies)))
     deadline = time.monotonic()+10
@@ -148,7 +161,7 @@ def check(cfg, tokens, ctl):
     initial = d.QUOTA.stat().st_mtime_ns if d.QUOTA.exists() else None
     assert str(6*CHARGE) in cli("quota", "256", "--plan")
     assert d.limit() == d.BUDGET and initial == (d.QUOTA.stat().st_mtime_ns if d.QUOTA.exists() else None)
-    before = snapshot(8)
+    before = wait_stats(8, lambda s: s["totals"].get("complete") == 17)
     assert str(6*CHARGE) in cli("quota", "256")
     assert d.limit() == 2*CHARGE
     assert [f["key"] for f in snapshot(2)["files"]] == [f["key"] for f in before["files"][-2:]]
@@ -156,7 +169,8 @@ def check(cfg, tokens, ctl):
     with ExitStack() as stack:
         too_big = connect(9, 100, stack, code=503)
         assert "配额不足" in too_big.read().decode()
-    assert snapshot(0)["usage"][KEYS[9]]["reason"] == "quota"
+    assert too_big.getheader("X-OneVPN-Reason") == "oversize" and not too_big.getheader("Retry-After")
+    wait_stats(0, lambda s: s["usage"].get(KEYS[9], {}).get("reason") == "quota")
     assert "已清理 0 字节" in cli("clean")
     cli("quota", "1024")
     assert d.limit() == d.BUDGET

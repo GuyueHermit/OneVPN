@@ -124,7 +124,9 @@ def client(key, platform, packages, naive):
                      '<button type="button" class="method" hidden>分段下载</button>'
                      f'<a class="official" href="{packages[0]}-github" target="_blank" '
                      f'rel="noopener noreferrer" referrerpolicy="no-referrer" '
-                     f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a></div>')
+                     f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a>'
+                     f'<a class="release" href="https://github.com/{downloads.ONECLASH}/releases/latest" '
+                     'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">官方发布页</a></div>')
     tag = '<em>推荐</em>' if key == recommended(platform) else ""
     mark = ('<span class="mark oc" aria-hidden="true"></span>' if key == "oc" else
             f'<svg class="mark {key}" viewBox="0 0 48 48" aria-hidden="true"><use href="#m-{key}"/></svg>')
@@ -179,10 +181,10 @@ def panel(key, naive):
                 fallback.append(f'<a download href="{package}">{package_label}</a>')
     other = ""
     if fallback:
-        other = (f'<noscript><details><summary>默认 {arch[0][1]} · 其他安装包</summary>'
-                 f'<div class="links">{"".join(fallback)}</div></details></noscript>')
+        other = (f'<details class="basic"><summary>默认 {arch[0][1]} · 其他安装包</summary>'
+                 f'<div class="links">{"".join(fallback)}</div></details>')
     return (f'<section id="{key}" class="panel {key}" aria-labelledby="tab-{key}">'
-            f'<noscript><h2>{title} 客户端</h2></noscript>{switch}<div class="controls" hidden>{choices}</div>'
+            f'<h2 class="basic">{title} 客户端</h2>{switch}<div class="controls" hidden>{choices}</div>'
             f'{rows}{other}</section>')
 
 
@@ -213,13 +215,16 @@ def template(naive, stats, policy, filter_label, details):
 <div class="sheet"><div class="panels">{panels}</div>
 <section id="transfer" hidden aria-label="安装包下载">
 <div class="transfer-line"><strong id="file-label"></strong><span id="file-status" role="status"></span></div>
+<div class="transfer-line"><span id="file-origin" aria-live="polite"></span>
+<a id="file-release" href="https://github.com/{downloads.ONECLASH}/releases/latest"
+ target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">OneClash 官方发布页{icon("external")}</a></div>
 <progress aria-label="下载进度"></progress>
 <div class="transfer-line"><span id="file-stats"></span><div class="transfer-controls">
 <button id="save-file" type="button" hidden>再次保存</button><button id="continue-file" hidden>继续下载</button>
 <button id="cancel-file">取消</button></div></div></section>
 <div class="copy-group"><button id="copy" hidden aria-label="一键复制链接">{icon("copy")}复制订阅链接</button>
 <input id="manual" hidden readonly aria-label="订阅链接"></div>
-<noscript>点击对应客户端的按钮，或复制地址栏中的订阅链接到客户端。</noscript>
+<p class="basic">手动导入时，复制地址栏中以 clash.yaml 结尾的订阅链接，在客户端添加远程配置。请勿分享链接。</p>
 <details id="devices" open><summary>{icon("device")}其他设备与客户端{icon("chevron")}</summary>
 <nav aria-label="选择设备">{nav}</nav>
 <div id="alternates"></div></details>
@@ -227,7 +232,7 @@ def template(naive, stats, policy, filter_label, details):
 <div class="help"><h3>下载与安装</h3>
 <p>首次下载时服务器会获取并校验安装包。Windows 版 OneClash 已含运行库。升级前先从托盘退出旧版，安装后可从开始菜单打开。安卓不清楚型号时可选 OneClash 通用 APK。FlClash 按处理器分包，Clash Mi 和 Karing 的 ARM 通用包不含 x86。华为设备需要支持安装 APK 和 Android VPN。</p>
 <p>Windows 上部分 Chrome 和 Edge 浏览器会分段下载 OneClash，完成校验后提示保存。请保持此页打开。需要关闭页面时选「普通下载」。其他支持的设备可点「分段下载」。</p>
-<p>如果下载一直很慢，试试「GitHub 备用下载」。它使用上面选择的安装包架构。切换来源需要重新下载，请先取消原任务。</p>
+<p>下载慢时可选「GitHub 备用下载」。如果本页下载服务繁忙，可直接打开下方的 OneClash 官方发布页，按设备架构选择。切换来源前请先取消原任务。</p>
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
@@ -344,6 +349,10 @@ SYMBOLS = """<svg class="sprites" width="0" height="0" aria-hidden="true" xmlns=
 
 COPY_JS = r"""(() => {
 'use strict';
+// Keep the original native links if any enhancement fails during startup.
+const main = document.querySelector('main');
+let basic = main.cloneNode(true);
+try {
 const $ = selector => document.querySelector(selector);
 const all = selector => Array.from(document.querySelectorAll(selector));
 const nav = $('nav');
@@ -543,7 +552,6 @@ for (const [trigger, target] of [[device, devices], [$('.help-link'), help]]) {
     reveal(target);
   });
 }
-document.documentElement.classList.add('enhanced');
 
 const notice = $('#notice');
 let dismiss;
@@ -559,9 +567,16 @@ const MiB = 1048576;
 const transfer = $('#transfer'), title = $('#file-label'), state = $('#file-status');
 const stats = $('#file-stats'), progress = $('#transfer progress'), save = $('#save-file');
 const resume = $('#continue-file'), cancel = $('#cancel-file');
+const origin = $('#file-origin');
+const reasons = new Map([
+  ['disk', '服务器磁盘余量不足'], ['oversize', '安装包已超过服务器总配额'],
+  ['local', '服务器缓存异常'], ['rate', '上游限流，请稍后再试'],
+  ['quota', '缓存暂时被占用'], ['busy', '下载服务繁忙'],
+  ['missing', '当前发行尚未提供这个构建'], ['source', '暂时无法核实上游安装包']
+]);
 const capable = window.isSecureContext && window.crypto?.subtle && window.ReadableStream &&
     window.AbortController && Promise.allSettled && URL.createObjectURL && (!navigator.deviceMemory || navigator.deviceMemory >= 4);
-const automatic = capable && platform === 'win' && /(?:Chrome|Edg)\//.test(ua) && !navigator.connection?.saveData;
+const automatic = capable && navigator.deviceMemory >= 4 && platform === 'win' && /(?:Chrome|Edg)\//.test(ua) && !navigator.connection?.saveData;
 let current, expiry;
 class InvalidFile extends Error {}
 function cancelWaits(job) {
@@ -574,7 +589,7 @@ function retryDelay(response) {
   if (/^\d+$/.test(value)) ms = Number(value) * 1000;
   else if (/^[A-Za-z]{3}, \d\d [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d GMT$/.test(value))
     ms = Date.parse(value) - Date.now();
-  return ms > 0 ? Math.min(60000, ms) : 0;
+  return ms > 0 ? ms : 0;
 }
 async function waitForServer(job) {
   // A response on either lane may extend the same deadline.
@@ -593,10 +608,13 @@ function stopTransfer() {
     cancelWaits(current);
     for (const request of current.requests.keys()) request.abort();
     current.bytes = null;
+    current.queue.length = 0;
     if (current.blob) URL.revokeObjectURL(current.blob);
     current = null;
   }
   save.hidden = resume.hidden = transfer.hidden = true;
+  origin.textContent = '';
+  $('#file-direct')?.remove();
 }
 save.addEventListener('click', () => {
   if (!current?.blob || save.hidden) return;
@@ -626,14 +644,19 @@ function updateProgress(job, force) {
       ' MiB' + (job.speed ? '　' + job.speed.toFixed(2) + ' MiB/s' : '');
 }
 function validatePart(job, response, part) {
-  if ([408, 429, 500, 502, 503, 504].includes(response.status))
-    throw Object.assign(Error(), {delay:retryDelay(response)});
   const h = response.headers;
+  if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+    const reason = h.get('X-OneVPN-Reason'), delay = retryDelay(response);
+    if (['oversize', 'disk', 'local'].includes(reason) || reason === 'rate' && delay > 60000)
+      throw new InvalidFile(reason);
+    throw Object.assign(Error(), {delay:Math.min(60000, delay), reason});
+  }
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('Content-Range'));
-  const name = /^attachment; filename="(OneClash-(\d+\.\d+\.\d+)-[\w.-]+)"$/.exec(h.get('Content-Disposition'));
+  const name = /^attachment; filename="(OneClash-(\d+(?:\.\d+){2,3})-[\w.-]+)"$/.exec(h.get('Content-Disposition'));
   const tag = h.get('ETag');
   if (response.status !== 206 || !range || !name || !/^"[0-9a-f]{64}"$/.test(tag) ||
       name[1] !== packages.get(job.key).replace('{}', name[2]) ||
+      (h.has('X-OneVPN-Version') && h.get('X-OneVPN-Version') !== name[2]) ||
       h.get('Content-Type') !== 'application/octet-stream' || h.has('Content-Encoding'))
     throw new InvalidFile();
   const size = Number(range[3]), end = Math.min(part.end, size);
@@ -642,16 +665,23 @@ function validatePart(job, response, part) {
     throw new InvalidFile();
   if (!job.tag) {
     if (size > 144 * MiB) throw new InvalidFile('size');
-    try { job.bytes = new Uint8Array(size); } catch { throw new InvalidFile('size'); }
+    try { job.bytes = new Uint8Array(size); } catch { throw new InvalidFile('memory'); }
     job.name = name[1];
     job.size = size;
     job.tag = tag;
     part.end = job.cursor = end;
     title.textContent = job.name;
+    job.time = performance.now();
     job.ready();
   } else if (job.size !== size || job.name !== name[1] || job.tag !== tag) {
     throw new InvalidFile();
   }
+  const source = h.get('X-OneVPN-Cache');
+  if (source === 'fallback') job.source = 'fallback';
+  else if (job.source !== 'fallback' && source !== 'verified') job.source = 'cached';
+  origin.textContent = 'v' + name[2] + ' · ' + (job.source === 'fallback' ?
+      '已回退至校验通过的缓存，无法确认最新版本' : job.source === 'cached' ?
+      '已校验缓存，未核实最新版本' : '已核实最新发布');
 }
 async function receive(job, part, lane) {
   const controller = new AbortController();
@@ -661,11 +691,12 @@ async function receive(job, part, lane) {
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(), ms);
   }
-  // A first request may have to wait for the VPS to fetch and verify the file.
-  deadline(job.tag ? 15000 : 100000);
+  // The first range opts in to preparation. No authentication material is sent upstream.
+  deadline(job.tag ? 15000 : 30000);
   try {
     const headers = {Range: 'bytes=' + part.next + '-' + (part.end - 1)};
     if (job.tag) headers['If-Range'] = job.tag;
+    else headers['X-OneVPN-Prepare'] = '1';
     const response = await fetch(job.key, {headers, mode:'same-origin', redirect:'error',
       credentials:lane, referrerPolicy:'no-referrer', cache:'no-store', signal:controller.signal});
     if (!validJob(job) || part.moved) return;
@@ -738,10 +769,18 @@ async function worker(job, lane, rate) {
       if (part.next < part.end) {
         job.queue.unshift(part);
         const now = performance.now();
+        if (err.reason === 'pending' && !job.tag) {
+          if (now + (err.delay || 3000) >= job.prepareUntil) throw err;
+          job.until = now + (err.delay || 3000);
+          state.textContent = '服务器正在获取并校验安装包';
+          stats.textContent = '准备完成后会自动下载。可取消等待，或打开官方发布页。';
+          continue;
+        }
         if (job.until <= now && ++job.retries > 3) throw err;
         const delay = err.delay || 500 * 2 ** (job.retries - 1);
         job.until = Math.max(job.until, now + delay);
-        state.textContent = '等待重试 · ' + job.retries + '/3';
+        const why = reasons.get(err.reason);
+        state.textContent = (why ? why + ' · ' : '') + '等待重试 · ' + job.retries + '/3';
         stats.textContent = '约 ' + Math.ceil((job.until - now) / 1000) + ' 秒后自动重试，可取消或使用备用下载。';
         continue;
       }
@@ -763,6 +802,7 @@ async function launch(job) {
   job.moved = false;
   job.last = job.done;
   job.time = performance.now();
+  job.prepareUntil = job.time + 240000;
   job.closed = false;
   state.textContent = job.tag ? '正在续传' : '正在准备安装包';
   stats.textContent = '请保持此页打开，可切换到其他标签页。';
@@ -792,11 +832,14 @@ async function launch(job) {
     if (job.done !== job.size) throw new InvalidFile();
     updateProgress(job, true);
     state.textContent = '正在校验 SHA-256';
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', job.bytes));
+    let digest;
+    try { digest = new Uint8Array(await crypto.subtle.digest('SHA-256', job.bytes)); }
+    catch { throw new InvalidFile('memory'); }
     if (!validJob(job)) return;
     const hex = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
     if ('"' + hex + '"' !== job.tag) throw new InvalidFile();
-    job.blob = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'}));
+    try { job.blob = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'})); }
+    catch { throw new InvalidFile('memory'); }
     job.bytes = null;
     job.closed = true;
     save.hidden = false;
@@ -816,12 +859,23 @@ async function launch(job) {
     if (error instanceof InvalidFile || job.done === job.size) {
       job.bytes = null;
       cancel.textContent = '关闭';
-      state.textContent = error.message === 'size' ? '请使用普通下载' :
-          error instanceof InvalidFile ? '安装包信息变化或校验失败' : '未能获取安装包';
-      stats.textContent = '未保存文件。请重试或选择 GitHub 备用下载。';
+      const native = ['size', 'memory'].includes(error.message);
+      state.textContent = native ? '请使用普通下载' : reasons.get(error.message) ||
+          (error instanceof InvalidFile ? '安装包信息变化或校验失败' : '未能获取安装包');
+      stats.textContent = native ? '文件过大或浏览器可用内存不足，未保存文件。' :
+          '未保存文件。可以打开官方发布页，或稍后重新下载。';
+      if (native) {
+        const link = document.createElement('a');
+        link.id = 'file-direct';
+        link.textContent = '普通下载';
+        link.download = '';
+        link.referrerPolicy = 'no-referrer';
+        link.href = job.key;
+        save.before(link);
+      }
     } else {
       resume.hidden = false;
-      state.textContent = job.tag ? '下载中断' : '未能获取安装包';
+      state.textContent = job.tag ? '下载中断' : reasons.get(error.reason) || '未能获取安装包';
       stats.textContent = job.tag ? '本页保留进度 5 分钟，网络恢复后可继续。' : '可继续重试首段，或选择 GitHub 备用下载。';
     }
     expiry = setTimeout(stopTransfer, 300000);
@@ -934,6 +988,10 @@ speed.addEventListener('click', async () => {
   try {
     const start = performance.now();
     const response = await fetch(url, {cache: 'no-store', signal: controller.signal, redirect: 'error'});
+    if ([429, 503].includes(response.status)) {
+      output.textContent = '下载服务繁忙，未测得速度，请稍后再试。';
+      return;
+    }
     if (!response.ok) throw Error();
     const bytes = (await response.arrayBuffer()).byteLength;
     const elapsed = performance.now() - start;
@@ -943,12 +1001,17 @@ speed.addEventListener('click', async () => {
     output.textContent = (bytes * 8 / elapsed / 1000).toFixed(2) + ' Mbps' +
       (transport ? ' · ' + transport : '') + '（含首包等待）';
   } catch {
-    output.textContent = '未完成测速，请稍后再试。';
+    output.textContent = '测速服务暂不可用，未测得速度。';
   } finally {
     clearTimeout(timer);
     speed.disabled = false;
   }
 });
+document.documentElement.classList.add('enhanced');
+basic = null;
+} catch {
+  main.replaceWith(basic);
+}
 })();""".replace("ONECLASH_FILES", json.dumps(
     {key: downloads.CLIENTS[key][1] for key in downloads.OFFICIAL.values()}, separators=(",", ":")))
 COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
@@ -956,17 +1019,17 @@ COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest
 
 IMPORT_CSS = """
 :root{
- color-scheme:light;--ink:#163e45;--sub:#54777f;--soft:#708e95;--accent:#008e86;--mint:#dff7f3;
+ color-scheme:light;--ink:#163e45;--sub:#365f65;--soft:#486a72;--accent:#006b65;--mint:#dff7f3;
  --paper:#f7fbfb;--card:#fff;--line:#dfedef;--h1:#e3faf6;--h2:#f9fcfa;--h3:#c7f2ed;--wash:#eaf7f6;
  --plate:linear-gradient(126deg,#cef2ef 1%,#e8f5f4 47%,#fcf2f4 87%);
- --teal:linear-gradient(112deg,#00b2a1,#009d98);
- font:15px/1.56 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif
+ --teal:linear-gradient(112deg,#00766d,#006860);
+ font:93.75%/1.56 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif
 }
 *{box-sizing:border-box}html{min-width:280px}body{margin:0;color:var(--ink);background:var(--plate) fixed;min-height:100vh;
  display:flex;align-items:center;justify-content:center;padding:clamp(20px,4vh,58px) 24px;overflow-wrap:anywhere}
 a{color:inherit;text-decoration:none}button,select,input{color:inherit;font:inherit;border:0;background:none}button,a,summary,select{cursor:pointer;touch-action:manipulation}
 button{padding:0}button:disabled{cursor:progress}a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,label:focus-within{
- outline:3px solid #50b9b6;outline-offset:3px}h1,h2,h3,p{margin:0}h1,h2,h3,.brand{font-weight:700;line-height:1.34}
+ outline:3px solid var(--accent);outline-offset:3px}h1,h2,h3,p{margin:0}h1,h2,h3,.brand{font-weight:700;line-height:1.34}
 [hidden]{display:none!important}.sprites{position:absolute;overflow:hidden}.icon{display:block;width:1.24em;height:1.24em;
  flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
 main{isolation:isolate;position:relative;min-width:0;width:min(100%,960px);margin:auto;background:var(--paper);
@@ -978,71 +1041,75 @@ main{isolation:isolate;position:relative;min-width:0;width:min(100%,960px);margi
 header,.brand,.device,.help-link,.app-row,h2,h3,.package,.switch,.controls,.picker,.links,.links a,.summary,
  .tools,.get,.open,#copy,#speed,footer,summary,nav,nav a,#alternates,#alternates button{display:flex;align-items:center}
 header{justify-content:space-between}header,.welcome{position:relative;z-index:1}
-.brand{gap:10px;font-size:24px;letter-spacing:-.8px}.brand span,.mark.oc{background:var(--oneclash) no-repeat center/contain}
-.brand span{width:36px;height:36px}.help-link{font-size:14px;color:var(--sub);font-weight:600;gap:8px;padding:8px 0 8px 8px}
+.brand{gap:10px;font-size:1.6rem;letter-spacing:-.8px}.brand span,.mark.oc{background:var(--oneclash) no-repeat center/contain}
+.brand span{width:36px;height:36px}.help-link{font-size:0.9333rem;color:var(--sub);font-weight:600;gap:8px;padding:8px 0 8px 8px}
 .help-link:hover,.device:hover,summary:hover{color:var(--accent)}.help-link .icon{width:17px;height:17px}
 .art{position:absolute;z-index:-1;right:0;bottom:0;width:61%;height:98%;pointer-events:none;
  background:var(--breeze) no-repeat right -13px top 18px/cover;mask-image:linear-gradient(90deg,transparent 0,#000 26%)}
 .welcome{width:max-content;max-width:60%;margin:37px 0 0 5px}
-h1{font-size:clamp(29px,3.8vw,37px);letter-spacing:.025em}
-.welcome p{margin:10px 0 18px;color:var(--sub);font-size:16px}.welcome br{display:none}
-.device{gap:9px;width:fit-content;min-height:38px;border-radius:11px;padding:5px 11px;background:#ffffffba;font-weight:550;font-size:14px}
+h1{font-size:clamp(1.933rem,3.8vw,2.467rem);letter-spacing:.025em}
+.welcome p{margin:10px 0 18px;color:var(--sub);font-size:1.067rem}.welcome br{display:none}
+.device{gap:9px;width:fit-content;min-height:38px;border-radius:11px;padding:5px 11px;background:#ffffffba;font-weight:550;font-size:0.9333rem}
 .device .icon:last-child{width:15px;height:15px;color:var(--sub)}
 .sheet{padding:0 25px;margin-top:21px}.panels{display:flex;flex-direction:column}
 .panel{min-width:0;scroll-margin:16px}article{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:16px}
-.step,details,.panel>noscript details{min-width:0;border:1px solid var(--line);background:var(--card);border-radius:19px}
+.step,details{min-width:0;border:1px solid var(--line);background:var(--card);border-radius:19px}
 .step{display:flex;flex-direction:column;padding:21px 23px}
-h2{font-size:18px;gap:11px;letter-spacing:.015em}h2 b{border-radius:10px;display:grid;place-items:center;color:var(--accent);background:var(--mint);width:36px;height:31px;font-size:14px;font-variant-numeric:tabular-nums}
+h2{font-size:1.2rem;gap:11px;letter-spacing:.015em}h2 b{border-radius:10px;display:grid;place-items:center;color:var(--accent);background:var(--mint);width:36px;height:31px;font-size:0.9333rem;font-variant-numeric:tabular-nums}
 .app-row{gap:12px;margin:17px 0 10px;min-height:50px}.mark{flex:none;background:var(--wash);border-radius:13px;width:46px;height:46px;display:block}
-.mark:not(.oc){padding:4px}.intro{flex:1;min-width:0}.intro h3{font-size:17px;gap:7px;flex-wrap:wrap}.intro p{font-size:13px;color:var(--soft);margin-top:2px}
-em{display:none;font-size:11px;padding:2px 6px;background:var(--mint);color:var(--accent);border-radius:6px;font-style:normal}
-.chooser,.switch,.picker{position:relative;min-width:0}.switch{color:var(--accent);font-size:13px;gap:6px;min-height:40px;white-space:nowrap}
+.mark:not(.oc){padding:4px}.intro{flex:1;min-width:0}.intro h3{font-size:1.133rem;gap:7px;flex-wrap:wrap}.intro p{font-size:0.8667rem;color:var(--soft);margin-top:2px}
+em{display:none;font-size:0.7333rem;padding:2px 6px;background:var(--mint);color:var(--accent);border-radius:6px;font-style:normal}
+.chooser,.switch,.picker{position:relative;min-width:0}.switch{color:var(--accent);font-size:0.8667rem;gap:6px;min-height:40px;white-space:nowrap}
 .switch .icon{width:14px;height:14px;transform:rotate(-90deg)}.switch select{position:absolute;inset:0;width:100%;height:100%;opacity:0}
 select,option{background:var(--card);color:var(--ink)}select{max-width:100%;min-width:0}
 .package{margin:auto 0 12px;gap:5px;min-height:30px;justify-content:space-between;flex-wrap:wrap}
-.package-hint{margin:-3px 0 12px;font-size:12.5px;line-height:1.5;color:var(--sub)}
+.package-hint{margin:-3px 0 12px;font-size:0.8333rem;line-height:1.5;color:var(--sub)}
 .get[aria-disabled=true]{opacity:.55;cursor:default;transform:none}
-.tip{color:var(--soft);font-size:12px;line-height:1.5}.controls-slot:empty{display:none}.controls{gap:8px;justify-content:flex-end;max-width:100%}
-.picker{border-radius:8px;color:var(--sub);background:var(--paper);font-size:12px}.picker .icon{width:13px;height:13px;position:absolute;right:7px;pointer-events:none}
+.tip{color:var(--soft);font-size:0.8rem;line-height:1.5}.controls-slot:empty{display:none}.controls{gap:8px;justify-content:flex-end;max-width:100%}
+.picker{border-radius:8px;color:var(--sub);background:var(--paper);font-size:0.8rem}.picker .icon{width:13px;height:13px;position:absolute;right:7px;pointer-events:none}
 .picker select{font-size:inherit;appearance:none;-webkit-appearance:none;background:none;border:none;color:inherit;border-radius:8px;min-height:30px;padding:0 23px 0 9px}
-.get,.open,#copy,#speed{justify-content:center;gap:8px;font-weight:650}.get,.open{width:100%;height:49px;border-radius:13px;font-size:16px;
+.get,.open,#copy,#speed{justify-content:center;gap:8px;font-weight:650}.get,.open{width:100%;min-height:49px;border-radius:13px;font-size:1.067rem;
  color:white;background:var(--teal);box-shadow:0 7px 17px #009e931f;transition:filter .15s,transform .15s}
 .get:hover,.open:hover{filter:brightness(1.04);transform:translateY(-1px)}.get:active,.open:active{transform:translateY(1px)}
-.alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:13px;margin-top:10px}
-.method{font-size:14px;color:var(--accent);font-weight:600;min-height:36px}.method:hover{text-decoration:underline}
+.alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:0.8667rem;margin-top:10px}
+.method{font-size:0.9333rem;color:var(--accent);font-weight:600;min-height:36px}.method:hover{text-decoration:underline}
 .method:after{content:'';display:inline-block;height:13px;vertical-align:-1px;margin:0 10px 0 14px;border-right:1px solid var(--line)}
 #transfer{border:1px solid var(--line);border-radius:17px 15px 18px 16px;background:var(--card);padding:13px 18px;margin-bottom:16px;font-variant-numeric:tabular-nums;scroll-margin:14px}
 .transfer-line,.transfer-controls{display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap}
-.transfer-line{justify-content:space-between;font-size:13px;color:var(--sub)}
-#file-label{color:var(--ink);font-size:14px;overflow-wrap:anywhere}#file-status,.transfer-controls{color:var(--accent);font-weight:600}
+.transfer-line{justify-content:space-between;font-size:0.8667rem;color:var(--sub)}
+#file-release{color:var(--accent);font-weight:600;display:inline-flex;align-items:center;gap:5px;min-height:32px}
+#file-release:hover,#file-direct:hover{text-decoration:underline}
+#file-origin{flex:1 1 190px}
+#file-label{color:var(--ink);font-size:0.9333rem;overflow-wrap:anywhere}#file-status,.transfer-controls{color:var(--accent);font-weight:600}
 #file-stats{flex:1 1 150px}#cancel-file{color:var(--sub)}.transfer-controls>*{min-height:32px;display:inline-flex;align-items:center}
 #transfer progress{display:block;appearance:none;width:100%;height:7px;margin:10px 0 4px;border:0;border-radius:8px;overflow:hidden;color:var(--accent);background:var(--wash);accent-color:var(--accent)}
 #transfer progress::-webkit-progress-bar{background:var(--wash)}
 #transfer progress::-webkit-progress-value{background:var(--teal);border-radius:8px}
 #transfer progress::-moz-progress-bar{background:var(--teal);border-radius:8px}
 @media(max-width:540px){#transfer{margin-bottom:13px;padding:12px 15px 8px}.transfer-controls{margin-left:auto;gap:18px}#file-stats{flex-basis:100%}}
-.official{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:14px;font-weight:600;min-height:36px;color:var(--accent)}
+.release{padding-left:8px}.official,.release{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:0.9333rem;font-weight:600;min-height:36px;color:var(--accent)}
 .official .icon{width:15px;height:15px}.official:hover{text-decoration:underline}
-.guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:14px;line-height:1.7}
-.copy-group{text-align:center}.copy-slot{margin-top:11px}#copy{margin:auto;min-height:35px;color:var(--accent);font-size:14px}
-#copy:hover{text-decoration:underline}#manual{width:100%;color:var(--ink);background:var(--paper);border-radius:8px;padding:8px;font-size:13px}
+.guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:0.9333rem;line-height:1.7}
+.copy-group{text-align:center}.copy-slot{margin-top:11px}#copy{margin:auto;min-height:35px;color:var(--accent);font-size:0.9333rem}
+#copy:hover{text-decoration:underline}#manual{width:100%;color:var(--ink);background:var(--paper);border-radius:8px;padding:8px;font-size:0.8667rem}
 details{border-radius:16px;scroll-margin:20px}details+details{margin-top:12px}summary{gap:11px;list-style:none;padding:17px 22px;
- font-size:15px;font-weight:600;min-height:57px}summary::-webkit-details-marker{display:none}summary .icon:last-child{margin-left:auto;transform:rotate(-90deg);width:16px}
+ font-size:1rem;font-weight:600;min-height:57px}summary::-webkit-details-marker{display:none}summary .icon:last-child{margin-left:auto;transform:rotate(-90deg);width:16px}
 details[open] summary .icon:last-child{transform:none}details[open] summary{color:var(--accent)}
 .enhanced #help:not([open]){display:none}nav{margin:0 20px 12px;padding:5px;background:var(--paper);border-radius:14px;gap:5px;flex-wrap:wrap}
-nav a{justify-content:center;flex:1;gap:8px;padding:9px 11px;border-radius:10px;color:var(--sub);font-size:14px;font-weight:550}
+nav a{justify-content:center;flex:1;gap:8px;padding:9px 11px;border-radius:10px;color:var(--sub);font-size:0.9333rem;font-weight:550}
 nav a:hover,nav a[aria-selected=true],#alternates button[aria-pressed=true]{background:var(--mint);color:var(--accent)}
 #alternates{flex-wrap:wrap;padding:0 20px 17px;gap:6px}#alternates:empty{display:none}
-#alternates button{gap:7px;font-size:13.5px;font-weight:600;padding:7px 12px;border-radius:11px}#alternates .mark{width:27px;height:27px;border-radius:7px}
-.help{padding:0 22px 20px;color:var(--sub);font-size:14px;line-height:1.8}.help p{margin:7px 0}.help h3{font-size:15px;color:var(--ink);margin-top:12px}
-.links,.summary,.tools{flex-wrap:wrap;gap:8px 16px}.links{margin:12px 0}.links a{gap:4px;color:var(--accent);font-size:13px}
-.links .icon{width:14px;height:14px}.summary{font-size:12.5px;margin:15px 0;gap:4px 8px}.summary i{width:3px;height:3px;border-radius:50%;background:var(--soft)}
-.tools{border-top:1px solid var(--line);padding-top:14px;font-size:13px}#speed{color:var(--accent);min-height:38px;background:var(--mint);padding:6px 11px;border-radius:9px}
-#speed span{font-size:11px}#protocol{margin-left:auto}footer{font-size:13px;gap:7px;justify-content:center;color:var(--soft);padding:19px 16px 23px}
+#alternates button{gap:7px;font-size:0.9rem;font-weight:600;padding:7px 12px;border-radius:11px}#alternates .mark{width:27px;height:27px;border-radius:7px}
+.help{padding:0 22px 20px;color:var(--sub);font-size:0.9333rem;line-height:1.8}.help p{margin:7px 0}.help h3{font-size:1rem;color:var(--ink);margin-top:12px}
+.links,.summary,.tools{flex-wrap:wrap;gap:8px 16px}.links{margin:12px 0}.links a{gap:4px;color:var(--accent);font-size:0.8667rem}
+.links .icon{width:14px;height:14px}.summary{font-size:0.8333rem;margin:15px 0;gap:4px 8px}.summary i{width:3px;height:3px;border-radius:50%;background:var(--soft)}
+.tools{border-top:1px solid var(--line);padding-top:14px;font-size:0.8667rem}#speed{color:var(--accent);min-height:38px;background:var(--mint);padding:6px 11px;border-radius:9px}
+#speed span{font-size:0.7333rem}#protocol{margin-left:auto}footer{font-size:0.8667rem;gap:7px;justify-content:center;color:var(--soft);padding:19px 16px 23px}
 footer .icon{width:15px;height:15px}#notice{position:fixed;bottom:calc(22px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
- background:#143f47;color:#fff;font-size:14px;min-width:min(280px,90vw);max-width:min(480px,90vw);width:max-content;text-align:center;
+ background:#143f47;color:#fff;font-size:0.9333rem;min-width:min(280px,90vw);max-width:min(480px,90vw);width:max-content;text-align:center;
  border-radius:13px;box-shadow:0 7px 35px #193e4930;padding:13px 18px;z-index:3;pointer-events:none}#notice:empty{display:none}
-noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel>noscript details{padding:0 12px;margin-bottom:16px}
+.basic{font-size:0.9333rem;color:var(--sub)}h2.basic{margin:12px 0}details.basic{padding:0 12px;margin-bottom:16px}
+.enhanced .basic{display:none}
 @media(min-width:741px){
  .import .open{order:2}.guide{margin:18px 0 2px;min-height:0}.copy-slot{margin:auto 0 10px}
  .copy-group{text-align:left}#copy{margin:0}#manual{margin:3px 0}
@@ -1054,7 +1121,7 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
 @media(min-width:920px){em{display:inline-block}}
 @media(max-width:880px){
  body{padding:24px 16px}.sheet{padding:0 16px;margin-top:16px}.step{padding:17px 16px}article{gap:13px}
- .hero{padding:22px 26px}.intro h3{font-size:16px}.app-row{gap:9px}.mark{width:40px;height:40px}
+ .hero{padding:22px 26px}.intro h3{font-size:1.067rem}.app-row{gap:9px}.mark{width:40px;height:40px}
 }
 @media(max-width:740px){
  body{align-items:flex-start;padding:clamp(14px,4vw,32px) clamp(12px,4vw,28px)}
@@ -1063,36 +1130,36 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
   linear-gradient(125deg,var(--h1),var(--h2) 63%,var(--h3))}
  .hero:before{inset:-35% -50% -30% -15%;background:repeating-radial-gradient(ellipse at 55% 82%,transparent 0,transparent 56px,#fff 57px,transparent 58px)}
  .art{width:min(51%,197px);height:auto;aspect-ratio:1;bottom:-1%;right:-2%;background:var(--mascot) no-repeat center/contain;mask-image:none}
- .brand{font-size:22px;gap:9px}.brand span{width:33px;height:33px}.help-link{font-size:13px;gap:7px}.help-link .icon{width:15px;height:15px}
- .welcome{margin:38px 0 0;max-width:63%}h1{font-size:clamp(21px,5.95vw,26px);letter-spacing:.012em}
- .welcome p{font-size:14px;line-height:1.7;margin:10px 0 13px}.welcome br{display:block}
- .device{padding:0;background:none;gap:6px;font-size:13px;min-height:33px}.device .icon:last-child{width:13px}
+ .brand{font-size:1.467rem;gap:9px}.brand span{width:33px;height:33px}.help-link{font-size:0.8667rem;gap:7px}.help-link .icon{width:15px;height:15px}
+ .welcome{margin:38px 0 0;max-width:63%}h1{font-size:clamp(1.4rem,5.95vw,1.733rem);letter-spacing:.012em}
+ .welcome p{font-size:0.9333rem;line-height:1.7;margin:10px 0 13px}.welcome br{display:block}
+ .device{padding:0;background:none;gap:6px;font-size:0.8667rem;min-height:33px}.device .icon:last-child{width:13px}
  .sheet{margin-top:14px;padding:0 15px}article{grid-template-columns:1fr;gap:13px;margin-bottom:13px}
- .step{padding:18px 18px 19px;border-radius:18px}h2{font-size:16.5px;gap:10px}h2 b{width:33px;height:28px;font-size:13px;border-radius:9px}
- .app-row{margin:16px 0 10px;gap:11px;min-height:46px}.mark{width:42px;height:42px}.intro h3{font-size:16px}.intro p{font-size:12px}
- .package{margin:0 0 12px;min-height:0}.tip{font-size:11.5px}.switch{font-size:13px;gap:4px}.picker{font-size:12px}
- .guide{font-size:13px;margin:14px 0 15px;min-height:0}.get,.open{height:47px;border-radius:12px}
- .copy-slot{margin-top:10px}.copy-slot:empty{display:none}#copy{font-size:14px;min-height:32px}.import{padding-bottom:15px}
- summary{font-size:14px;padding:16px 18px}nav,#alternates{gap:4px;margin:0 14px 13px}nav a{font-size:12px;flex-basis:27%;gap:5px}
- #alternates{padding:0}#alternates button{font-size:12.5px;padding:6px 9px}.help{padding:0 16px 17px;font-size:13.5px}
- footer{font-size:12px;padding:18px 10px 21px}
+ .step{padding:18px 18px 19px;border-radius:18px}h2{font-size:1.1rem;gap:10px}h2 b{width:33px;height:28px;font-size:0.8667rem;border-radius:9px}
+ .app-row{margin:16px 0 10px;gap:11px;min-height:46px}.mark{width:42px;height:42px}.intro h3{font-size:1.067rem}.intro p{font-size:0.8rem}
+ .package{margin:0 0 12px;min-height:0}.tip{font-size:0.7667rem}.switch{font-size:0.8667rem;gap:4px}.picker{font-size:0.8rem}
+ .guide{font-size:0.8667rem;margin:14px 0 15px;min-height:0}.get,.open{min-height:47px;border-radius:12px}
+ .copy-slot{margin-top:10px}.copy-slot:empty{display:none}#copy{font-size:0.9333rem;min-height:32px}.import{padding-bottom:15px}
+ summary{font-size:0.9333rem;padding:16px 18px}nav,#alternates{gap:4px;margin:0 14px 13px}nav a{font-size:0.8rem;flex-basis:27%;gap:5px}
+ #alternates{padding:0}#alternates button{font-size:0.8333rem;padding:6px 9px}.help{padding:0 16px 17px;font-size:0.9rem}
+ footer{font-size:0.8rem;padding:18px 10px 21px}
 }
 @media(max-width:400px){
  body{padding:12px 10px}main{border-radius:23px}.hero{padding:16px 17px 13px;min-height:218px}
- .art{width:min(50%,176px)}.welcome{margin-top:30px}.welcome p{font-size:13px;margin:9px 0 12px}.device{font-size:12.5px}
+ .art{width:min(50%,176px)}.welcome{margin-top:30px}.welcome p{font-size:0.8667rem;margin:9px 0 12px}.device{font-size:0.8333rem}
  .sheet{padding:0 11px;margin-top:12px}.step{padding:16px 15px}.guide{margin:13px 0}.import{padding-bottom:13px}
- .app-row{gap:9px;margin:13px 0 9px}.mark{width:37px;height:37px}.intro h3{font-size:15px}.intro p{font-size:11.5px}
- .switch{font-size:12px}.package{margin-bottom:10px}.get,.open{height:45px;font-size:15px}h2{font-size:16px}
+ .app-row{gap:9px;margin:13px 0 9px}.mark{width:37px;height:37px}.intro h3{font-size:1rem}.intro p{font-size:0.7667rem}
+ .switch{font-size:0.8rem}.package{margin-bottom:10px}.get,.open{min-height:45px;font-size:1rem}h2{font-size:1.067rem}
 }
 @media(max-width:348px){
  body{padding:8px 5px}.hero{padding:14px}.sheet{padding:0 8px}.step{padding:14px 12px}
- .welcome{margin-top:28px}.art{right:-6%}.app-row{flex-wrap:wrap}.intro{min-width:100px}.switch{font-size:11.5px}.tip{font-size:11px}
- .brand{font-size:20px}.brand span{width:30px;height:30px}.mark{width:30px;height:30px}h1{font-size:20px}
+ .welcome{margin-top:28px}.art{right:-6%}.app-row{flex-wrap:wrap}.intro{min-width:100px}.switch{font-size:0.7667rem}.tip{font-size:0.7333rem}
+ .brand{font-size:1.333rem}.brand span{width:30px;height:30px}.mark{width:30px;height:30px}h1{font-size:1.333rem}
 }
 @media(prefers-color-scheme:dark){
  :root{color-scheme:dark;--ink:#e3f6f5;--sub:#b2cecf;--soft:#91b0b7;--accent:#50dccc;--mint:#15423f;
   --paper:#0f2025;--card:#172c32;--line:#2e484e;--h1:#133f42;--h2:#143136;--h3:#184647;--wash:#264448;
-  --plate:linear-gradient(128deg,#143b3b,#101e25 62%,#272229);--teal:linear-gradient(112deg,#00a697,#008f8b)}
+  --plate:linear-gradient(128deg,#143b3b,#101e25 62%,#272229);--teal:linear-gradient(112deg,#03766d,#00625c)}
  main{border-color:#2a444a}.hero{background:linear-gradient(130deg,var(--h1),var(--h2) 63%,var(--h3))}.hero:before{opacity:.08}
  .device{background:none}.art{filter:brightness(.9)}#notice{background:#e0f7f4;color:#133d43}
 }
@@ -1100,7 +1167,7 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
 :root{--p-ink:#275962;--p-paper:#FFFEF8;--p-mint:#8EE4D5;--p-jade:#079F9A;--p-fog:#D5F7EF;--p-pink:#FF93AE;--p-rose:#D65379;--p-peach:#FFF0E9;--p-honey:#FFDA77;--p-snow:#FFFFFF;--p-denim:#58849A}
 @media(prefers-color-scheme:dark){:root{--p-ink:#ACE4DE;--p-paper:#285056;--p-mint:#499F98;--p-jade:#50D4C0;--p-fog:#236562;--p-pink:#FE97B2;--p-rose:#FFB2C5;--p-peach:#5F414B;--p-honey:#FFCF74;--p-snow:#EEFFFC;--p-denim:#87B7C8}}
 .get,.open{position:relative;border:1.7px solid #097973;border-radius:15px 12px 14px 11px/13px 15px 12px 14px;
- background:linear-gradient(164deg,#0eb2a3,#008c84);box-shadow:0 2px #097973,0 6px 12px #009e931c}
+ background:linear-gradient(164deg,#00756b,#00635f);box-shadow:0 2px #097973,0 6px 12px #009e931c}
 .get:before,.open:before,.get:after,.open:after{content:"";position:absolute;pointer-events:none;width:12px;height:7px}
 .get:before,.open:before{top:4px;left:5px;border:2px solid #ffffffdb;border-width:2px 0 0 2px;border-radius:13px 0 0}
 .get:after,.open:after{bottom:4px;right:5px;border:1.6px solid #ffffffa0;border-width:0 1.6px 1.6px 0;border-radius:0 0 11px}
@@ -1113,7 +1180,7 @@ h1:after{opacity:.74;bottom:.04em;left:20%;height:.075em;width:77%;transform:rot
 .hero>.icon:last-child{left:39.4%;top:37%;width:17px;height:17px}
 header .help-link .icon{height:22px;width:22px}
 h2 b{border:1.3px solid #68cbbf;border-radius:12px 10px 13px 9px;transform:rotate(-3deg)}
-.import h2 b{transform:rotate(3deg);color:#ae4466;background:#fff0f3;border-color:#ec99af}
+.import h2 b{transform:rotate(3deg);color:#9b3657;background:#fff0f3;border-color:#ec99af}
 .picker,.device{border:1px solid #70bdb861;border-radius:12px 8px 10px 9px}
 summary .icon:first-child{width:22px;height:22px}
 nav a[aria-selected=true],#alternates button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #5bcab9}
@@ -1127,9 +1194,14 @@ nav a[aria-selected=true],#alternates button[aria-pressed=true]{box-shadow:inset
  .hero>.icon{top:22%;left:43%}
 }
 @media(prefers-color-scheme:dark){
- .get,.open{border-color:#70dccc;box-shadow:0 2px #38837e;background:linear-gradient(137deg,#078c82,#017972)}
+ .get,.open{border-color:#70dccc;box-shadow:0 2px #38837e;background:linear-gradient(137deg,#08756c,#02615c)}
  .import h2 b{background:#573543;color:#ffb5c7}
 }
+.app-row,.controls{flex-wrap:wrap}.switch,.switch-slot,.picker,.picker select{max-width:100%}
+.switch{white-space:normal}.picker select{min-height:2.2em}
+h2 b{min-width:2.4em;min-height:2em}.intro{min-width:7em}
+.get,.open{padding:7px 12px;text-align:center}
+@media(max-width:365px){.intro{min-width:min(115px,100%)}}
 
 #alternates:not(:empty){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 #alternates button{text-align:left;min-height:46px;border:1px solid var(--line);line-height:1.35;overflow-wrap:anywhere}
@@ -1143,7 +1215,7 @@ nav a[aria-selected=true],#alternates button[aria-pressed=true]{box-shadow:inset
 }
 @media(max-width:365px){
  #alternates:not(:empty){gap:5px}
- #alternates button{font-size:12px;padding:6px}
+ #alternates button{font-size:0.8rem;padding:6px}
  #alternates .mark{width:22px;height:22px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}

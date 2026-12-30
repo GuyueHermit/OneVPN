@@ -206,7 +206,9 @@ def client(key, platform, packages, naive):
                      '<button type="button" class="method" hidden>分段下载</button>'
                      f'<a class="official" href="{packages[0]}-github" target="_blank" '
                      f'rel="noopener noreferrer" referrerpolicy="no-referrer" '
-                     f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a></div>')
+                     f'aria-label="从 GitHub 下载 {name}">GitHub 备用下载{icon("external")}</a>'
+                     f'<a class="release" href="https://github.com/{downloads.ONECLASH}/releases/latest" '
+                     'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">官方发布页</a></div>')
     tag = '<em>推荐</em>' if key == recommended(platform) else ""
     mark = ('<span class="mark oc" aria-hidden="true"></span>' if key == "oc" else
             f'<svg class="mark {key}" viewBox="0 0 48 48" aria-hidden="true"><use href="#m-{key}"/></svg>')
@@ -261,10 +263,10 @@ def panel(key, naive):
                 fallback.append(f'<a download href="{package}">{package_label}</a>')
     other = ""
     if fallback:
-        other = (f'<noscript><details><summary>默认 {arch[0][1]} · 其他安装包</summary>'
-                 f'<div class="links">{"".join(fallback)}</div></details></noscript>')
+        other = (f'<details class="basic"><summary>默认 {arch[0][1]} · 其他安装包</summary>'
+                 f'<div class="links">{"".join(fallback)}</div></details>')
     return (f'<section id="{key}" class="panel {key}" aria-labelledby="tab-{key}">'
-            f'<noscript><h2>{title} 客户端</h2></noscript>{switch}<div class="controls" hidden>{choices}</div>'
+            f'<h2 class="basic">{title} 客户端</h2>{switch}<div class="controls" hidden>{choices}</div>'
             f'{rows}{other}</section>')
 
 
@@ -295,13 +297,16 @@ def template(naive, stats, policy, filter_label, details):
 <div class="sheet"><div class="panels">{panels}</div>
 <section id="transfer" hidden aria-label="安装包下载">
 <div class="transfer-line"><strong id="file-label"></strong><span id="file-status" role="status"></span></div>
+<div class="transfer-line"><span id="file-origin" aria-live="polite"></span>
+<a id="file-release" href="https://github.com/{downloads.ONECLASH}/releases/latest"
+ target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">OneClash 官方发布页{icon("external")}</a></div>
 <progress aria-label="下载进度"></progress>
 <div class="transfer-line"><span id="file-stats"></span><div class="transfer-controls">
 <button id="save-file" type="button" hidden>再次保存</button><button id="continue-file" hidden>继续下载</button>
 <button id="cancel-file">取消</button></div></div></section>
 <div class="copy-group"><button id="copy" hidden aria-label="一键复制链接">{icon("copy")}复制订阅链接</button>
 <input id="manual" hidden readonly aria-label="订阅链接"></div>
-<noscript>点击对应客户端的按钮，或复制地址栏中的订阅链接到客户端。</noscript>
+<p class="basic">手动导入时，复制地址栏中以 clash.yaml 结尾的订阅链接，在客户端添加远程配置。请勿分享链接。</p>
 <details id="devices" open><summary>{icon("device")}其他设备与客户端{icon("chevron")}</summary>
 <nav aria-label="选择设备">{nav}</nav>
 <div id="alternates"></div></details>
@@ -309,7 +314,7 @@ def template(naive, stats, policy, filter_label, details):
 <div class="help"><h3>下载与安装</h3>
 <p>首次下载时服务器会获取并校验安装包。Windows 版 OneClash 已含运行库。升级前先从托盘退出旧版，安装后可从开始菜单打开。安卓不清楚型号时可选 OneClash 通用 APK。FlClash 按处理器分包，Clash Mi 和 Karing 的 ARM 通用包不含 x86。华为设备需要支持安装 APK 和 Android VPN。</p>
 <p>Windows 上部分 Chrome 和 Edge 浏览器会分段下载 OneClash，完成校验后提示保存。请保持此页打开。需要关闭页面时选「普通下载」。其他支持的设备可点「分段下载」。</p>
-<p>如果下载一直很慢，试试「GitHub 备用下载」。它使用上面选择的安装包架构。切换来源需要重新下载，请先取消原任务。</p>
+<p>下载慢时可选「GitHub 备用下载」。如果本页下载服务繁忙，可直接打开下方的 OneClash 官方发布页，按设备架构选择。切换来源前请先取消原任务。</p>
 <p>Linux 的 Ubuntu、Debian 选 DEB，Fedora 选 RPM。AppImage 需允许执行。下载失败时可前往官方发布页。Mac 可在「关于本机」中查看芯片。App Store 提供的版本因地区而异。</p>
 <div class="links">{repos}</div>{caution}
 <h3>浏览器没有打开应用？</h3>
@@ -426,6 +431,10 @@ SYMBOLS = """<svg class="sprites" width="0" height="0" aria-hidden="true" xmlns=
 
 COPY_JS = r"""(() => {
 'use strict';
+// Keep the original native links if any enhancement fails during startup.
+const main = document.querySelector('main');
+let basic = main.cloneNode(true);
+try {
 const $ = selector => document.querySelector(selector);
 const all = selector => Array.from(document.querySelectorAll(selector));
 const nav = $('nav');
@@ -625,7 +634,6 @@ for (const [trigger, target] of [[device, devices], [$('.help-link'), help]]) {
     reveal(target);
   });
 }
-document.documentElement.classList.add('enhanced');
 
 const notice = $('#notice');
 let dismiss;
@@ -641,9 +649,16 @@ const MiB = 1048576;
 const transfer = $('#transfer'), title = $('#file-label'), state = $('#file-status');
 const stats = $('#file-stats'), progress = $('#transfer progress'), save = $('#save-file');
 const resume = $('#continue-file'), cancel = $('#cancel-file');
+const origin = $('#file-origin');
+const reasons = new Map([
+  ['disk', '服务器磁盘余量不足'], ['oversize', '安装包已超过服务器总配额'],
+  ['local', '服务器缓存异常'], ['rate', '上游限流，请稍后再试'],
+  ['quota', '缓存暂时被占用'], ['busy', '下载服务繁忙'],
+  ['missing', '当前发行尚未提供这个构建'], ['source', '暂时无法核实上游安装包']
+]);
 const capable = window.isSecureContext && window.crypto?.subtle && window.ReadableStream &&
     window.AbortController && Promise.allSettled && URL.createObjectURL && (!navigator.deviceMemory || navigator.deviceMemory >= 4);
-const automatic = capable && platform === 'win' && /(?:Chrome|Edg)\//.test(ua) && !navigator.connection?.saveData;
+const automatic = capable && navigator.deviceMemory >= 4 && platform === 'win' && /(?:Chrome|Edg)\//.test(ua) && !navigator.connection?.saveData;
 let current, expiry;
 class InvalidFile extends Error {}
 function cancelWaits(job) {
@@ -656,7 +671,7 @@ function retryDelay(response) {
   if (/^\d+$/.test(value)) ms = Number(value) * 1000;
   else if (/^[A-Za-z]{3}, \d\d [A-Za-z]{3} \d{4} \d\d:\d\d:\d\d GMT$/.test(value))
     ms = Date.parse(value) - Date.now();
-  return ms > 0 ? Math.min(60000, ms) : 0;
+  return ms > 0 ? ms : 0;
 }
 async function waitForServer(job) {
   // A response on either lane may extend the same deadline.
@@ -675,10 +690,13 @@ function stopTransfer() {
     cancelWaits(current);
     for (const request of current.requests.keys()) request.abort();
     current.bytes = null;
+    current.queue.length = 0;
     if (current.blob) URL.revokeObjectURL(current.blob);
     current = null;
   }
   save.hidden = resume.hidden = transfer.hidden = true;
+  origin.textContent = '';
+  $('#file-direct')?.remove();
 }
 save.addEventListener('click', () => {
   if (!current?.blob || save.hidden) return;
@@ -708,14 +726,19 @@ function updateProgress(job, force) {
       ' MiB' + (job.speed ? '　' + job.speed.toFixed(2) + ' MiB/s' : '');
 }
 function validatePart(job, response, part) {
-  if ([408, 429, 500, 502, 503, 504].includes(response.status))
-    throw Object.assign(Error(), {delay:retryDelay(response)});
   const h = response.headers;
+  if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+    const reason = h.get('X-OneVPN-Reason'), delay = retryDelay(response);
+    if (['oversize', 'disk', 'local'].includes(reason) || reason === 'rate' && delay > 60000)
+      throw new InvalidFile(reason);
+    throw Object.assign(Error(), {delay:Math.min(60000, delay), reason});
+  }
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(h.get('Content-Range'));
-  const name = /^attachment; filename="(OneClash-(\d+\.\d+\.\d+)-[\w.-]+)"$/.exec(h.get('Content-Disposition'));
+  const name = /^attachment; filename="(OneClash-(\d+(?:\.\d+){2,3})-[\w.-]+)"$/.exec(h.get('Content-Disposition'));
   const tag = h.get('ETag');
   if (response.status !== 206 || !range || !name || !/^"[0-9a-f]{64}"$/.test(tag) ||
       name[1] !== packages.get(job.key).replace('{}', name[2]) ||
+      (h.has('X-OneVPN-Version') && h.get('X-OneVPN-Version') !== name[2]) ||
       h.get('Content-Type') !== 'application/octet-stream' || h.has('Content-Encoding'))
     throw new InvalidFile();
   const size = Number(range[3]), end = Math.min(part.end, size);
@@ -724,16 +747,23 @@ function validatePart(job, response, part) {
     throw new InvalidFile();
   if (!job.tag) {
     if (size > 144 * MiB) throw new InvalidFile('size');
-    try { job.bytes = new Uint8Array(size); } catch { throw new InvalidFile('size'); }
+    try { job.bytes = new Uint8Array(size); } catch { throw new InvalidFile('memory'); }
     job.name = name[1];
     job.size = size;
     job.tag = tag;
     part.end = job.cursor = end;
     title.textContent = job.name;
+    job.time = performance.now();
     job.ready();
   } else if (job.size !== size || job.name !== name[1] || job.tag !== tag) {
     throw new InvalidFile();
   }
+  const source = h.get('X-OneVPN-Cache');
+  if (source === 'fallback') job.source = 'fallback';
+  else if (job.source !== 'fallback' && source !== 'verified') job.source = 'cached';
+  origin.textContent = 'v' + name[2] + ' · ' + (job.source === 'fallback' ?
+      '已回退至校验通过的缓存，无法确认最新版本' : job.source === 'cached' ?
+      '已校验缓存，未核实最新版本' : '已核实最新发布');
 }
 async function receive(job, part, lane) {
   const controller = new AbortController();
@@ -743,11 +773,12 @@ async function receive(job, part, lane) {
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(), ms);
   }
-  // A first request may have to wait for the VPS to fetch and verify the file.
-  deadline(job.tag ? 15000 : 100000);
+  // The first range opts in to preparation. No authentication material is sent upstream.
+  deadline(job.tag ? 15000 : 30000);
   try {
     const headers = {Range: 'bytes=' + part.next + '-' + (part.end - 1)};
     if (job.tag) headers['If-Range'] = job.tag;
+    else headers['X-OneVPN-Prepare'] = '1';
     const response = await fetch(job.key, {headers, mode:'same-origin', redirect:'error',
       credentials:lane, referrerPolicy:'no-referrer', cache:'no-store', signal:controller.signal});
     if (!validJob(job) || part.moved) return;
@@ -820,10 +851,18 @@ async function worker(job, lane, rate) {
       if (part.next < part.end) {
         job.queue.unshift(part);
         const now = performance.now();
+        if (err.reason === 'pending' && !job.tag) {
+          if (now + (err.delay || 3000) >= job.prepareUntil) throw err;
+          job.until = now + (err.delay || 3000);
+          state.textContent = '服务器正在获取并校验安装包';
+          stats.textContent = '准备完成后会自动下载。可取消等待，或打开官方发布页。';
+          continue;
+        }
         if (job.until <= now && ++job.retries > 3) throw err;
         const delay = err.delay || 500 * 2 ** (job.retries - 1);
         job.until = Math.max(job.until, now + delay);
-        state.textContent = '等待重试 · ' + job.retries + '/3';
+        const why = reasons.get(err.reason);
+        state.textContent = (why ? why + ' · ' : '') + '等待重试 · ' + job.retries + '/3';
         stats.textContent = '约 ' + Math.ceil((job.until - now) / 1000) + ' 秒后自动重试，可取消或使用备用下载。';
         continue;
       }
@@ -845,6 +884,7 @@ async function launch(job) {
   job.moved = false;
   job.last = job.done;
   job.time = performance.now();
+  job.prepareUntil = job.time + 240000;
   job.closed = false;
   state.textContent = job.tag ? '正在续传' : '正在准备安装包';
   stats.textContent = '请保持此页打开，可切换到其他标签页。';
@@ -874,11 +914,14 @@ async function launch(job) {
     if (job.done !== job.size) throw new InvalidFile();
     updateProgress(job, true);
     state.textContent = '正在校验 SHA-256';
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', job.bytes));
+    let digest;
+    try { digest = new Uint8Array(await crypto.subtle.digest('SHA-256', job.bytes)); }
+    catch { throw new InvalidFile('memory'); }
     if (!validJob(job)) return;
     const hex = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
     if ('"' + hex + '"' !== job.tag) throw new InvalidFile();
-    job.blob = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'}));
+    try { job.blob = URL.createObjectURL(new Blob([job.bytes], {type:'application/octet-stream'})); }
+    catch { throw new InvalidFile('memory'); }
     job.bytes = null;
     job.closed = true;
     save.hidden = false;
@@ -898,12 +941,23 @@ async function launch(job) {
     if (error instanceof InvalidFile || job.done === job.size) {
       job.bytes = null;
       cancel.textContent = '关闭';
-      state.textContent = error.message === 'size' ? '请使用普通下载' :
-          error instanceof InvalidFile ? '安装包信息变化或校验失败' : '未能获取安装包';
-      stats.textContent = '未保存文件。请重试或选择 GitHub 备用下载。';
+      const native = ['size', 'memory'].includes(error.message);
+      state.textContent = native ? '请使用普通下载' : reasons.get(error.message) ||
+          (error instanceof InvalidFile ? '安装包信息变化或校验失败' : '未能获取安装包');
+      stats.textContent = native ? '文件过大或浏览器可用内存不足，未保存文件。' :
+          '未保存文件。可以打开官方发布页，或稍后重新下载。';
+      if (native) {
+        const link = document.createElement('a');
+        link.id = 'file-direct';
+        link.textContent = '普通下载';
+        link.download = '';
+        link.referrerPolicy = 'no-referrer';
+        link.href = job.key;
+        save.before(link);
+      }
     } else {
       resume.hidden = false;
-      state.textContent = job.tag ? '下载中断' : '未能获取安装包';
+      state.textContent = job.tag ? '下载中断' : reasons.get(error.reason) || '未能获取安装包';
       stats.textContent = job.tag ? '本页保留进度 5 分钟，网络恢复后可继续。' : '可继续重试首段，或选择 GitHub 备用下载。';
     }
     expiry = setTimeout(stopTransfer, 300000);
@@ -1016,6 +1070,10 @@ speed.addEventListener('click', async () => {
   try {
     const start = performance.now();
     const response = await fetch(url, {cache: 'no-store', signal: controller.signal, redirect: 'error'});
+    if ([429, 503].includes(response.status)) {
+      output.textContent = '下载服务繁忙，未测得速度，请稍后再试。';
+      return;
+    }
     if (!response.ok) throw Error();
     const bytes = (await response.arrayBuffer()).byteLength;
     const elapsed = performance.now() - start;
@@ -1025,12 +1083,17 @@ speed.addEventListener('click', async () => {
     output.textContent = (bytes * 8 / elapsed / 1000).toFixed(2) + ' Mbps' +
       (transport ? ' · ' + transport : '') + '（含首包等待）';
   } catch {
-    output.textContent = '未完成测速，请稍后再试。';
+    output.textContent = '测速服务暂不可用，未测得速度。';
   } finally {
     clearTimeout(timer);
     speed.disabled = false;
   }
 });
+document.documentElement.classList.add('enhanced');
+basic = null;
+} catch {
+  main.replaceWith(basic);
+}
 })();""".replace("ONECLASH_FILES", json.dumps(
     {key: downloads.CLIENTS[key][1] for key in downloads.OFFICIAL.values()}, separators=(",", ":")))
 COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
@@ -1038,17 +1101,17 @@ COPY_HASH = "sha256-" + base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest
 
 IMPORT_CSS = """
 :root{
- color-scheme:light;--ink:#163e45;--sub:#54777f;--soft:#708e95;--accent:#008e86;--mint:#dff7f3;
+ color-scheme:light;--ink:#163e45;--sub:#365f65;--soft:#486a72;--accent:#006b65;--mint:#dff7f3;
  --paper:#f7fbfb;--card:#fff;--line:#dfedef;--h1:#e3faf6;--h2:#f9fcfa;--h3:#c7f2ed;--wash:#eaf7f6;
  --plate:linear-gradient(126deg,#cef2ef 1%,#e8f5f4 47%,#fcf2f4 87%);
- --teal:linear-gradient(112deg,#00b2a1,#009d98);
- font:15px/1.56 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif
+ --teal:linear-gradient(112deg,#00766d,#006860);
+ font:93.75%/1.56 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif
 }
 *{box-sizing:border-box}html{min-width:280px}body{margin:0;color:var(--ink);background:var(--plate) fixed;min-height:100vh;
  display:flex;align-items:center;justify-content:center;padding:clamp(20px,4vh,58px) 24px;overflow-wrap:anywhere}
 a{color:inherit;text-decoration:none}button,select,input{color:inherit;font:inherit;border:0;background:none}button,a,summary,select{cursor:pointer;touch-action:manipulation}
 button{padding:0}button:disabled{cursor:progress}a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible,label:focus-within{
- outline:3px solid #50b9b6;outline-offset:3px}h1,h2,h3,p{margin:0}h1,h2,h3,.brand{font-weight:700;line-height:1.34}
+ outline:3px solid var(--accent);outline-offset:3px}h1,h2,h3,p{margin:0}h1,h2,h3,.brand{font-weight:700;line-height:1.34}
 [hidden]{display:none!important}.sprites{position:absolute;overflow:hidden}.icon{display:block;width:1.24em;height:1.24em;
  flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
 main{isolation:isolate;position:relative;min-width:0;width:min(100%,960px);margin:auto;background:var(--paper);
@@ -1060,71 +1123,75 @@ main{isolation:isolate;position:relative;min-width:0;width:min(100%,960px);margi
 header,.brand,.device,.help-link,.app-row,h2,h3,.package,.switch,.controls,.picker,.links,.links a,.summary,
  .tools,.get,.open,#copy,#speed,footer,summary,nav,nav a,#alternates,#alternates button{display:flex;align-items:center}
 header{justify-content:space-between}header,.welcome{position:relative;z-index:1}
-.brand{gap:10px;font-size:24px;letter-spacing:-.8px}.brand span,.mark.oc{background:var(--oneclash) no-repeat center/contain}
-.brand span{width:36px;height:36px}.help-link{font-size:14px;color:var(--sub);font-weight:600;gap:8px;padding:8px 0 8px 8px}
+.brand{gap:10px;font-size:1.6rem;letter-spacing:-.8px}.brand span,.mark.oc{background:var(--oneclash) no-repeat center/contain}
+.brand span{width:36px;height:36px}.help-link{font-size:0.9333rem;color:var(--sub);font-weight:600;gap:8px;padding:8px 0 8px 8px}
 .help-link:hover,.device:hover,summary:hover{color:var(--accent)}.help-link .icon{width:17px;height:17px}
 .art{position:absolute;z-index:-1;right:0;bottom:0;width:61%;height:98%;pointer-events:none;
  background:var(--breeze) no-repeat right -13px top 18px/cover;mask-image:linear-gradient(90deg,transparent 0,#000 26%)}
 .welcome{width:max-content;max-width:60%;margin:37px 0 0 5px}
-h1{font-size:clamp(29px,3.8vw,37px);letter-spacing:.025em}
-.welcome p{margin:10px 0 18px;color:var(--sub);font-size:16px}.welcome br{display:none}
-.device{gap:9px;width:fit-content;min-height:38px;border-radius:11px;padding:5px 11px;background:#ffffffba;font-weight:550;font-size:14px}
+h1{font-size:clamp(1.933rem,3.8vw,2.467rem);letter-spacing:.025em}
+.welcome p{margin:10px 0 18px;color:var(--sub);font-size:1.067rem}.welcome br{display:none}
+.device{gap:9px;width:fit-content;min-height:38px;border-radius:11px;padding:5px 11px;background:#ffffffba;font-weight:550;font-size:0.9333rem}
 .device .icon:last-child{width:15px;height:15px;color:var(--sub)}
 .sheet{padding:0 25px;margin-top:21px}.panels{display:flex;flex-direction:column}
 .panel{min-width:0;scroll-margin:16px}article{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:16px}
-.step,details,.panel>noscript details{min-width:0;border:1px solid var(--line);background:var(--card);border-radius:19px}
+.step,details{min-width:0;border:1px solid var(--line);background:var(--card);border-radius:19px}
 .step{display:flex;flex-direction:column;padding:21px 23px}
-h2{font-size:18px;gap:11px;letter-spacing:.015em}h2 b{border-radius:10px;display:grid;place-items:center;color:var(--accent);background:var(--mint);width:36px;height:31px;font-size:14px;font-variant-numeric:tabular-nums}
+h2{font-size:1.2rem;gap:11px;letter-spacing:.015em}h2 b{border-radius:10px;display:grid;place-items:center;color:var(--accent);background:var(--mint);width:36px;height:31px;font-size:0.9333rem;font-variant-numeric:tabular-nums}
 .app-row{gap:12px;margin:17px 0 10px;min-height:50px}.mark{flex:none;background:var(--wash);border-radius:13px;width:46px;height:46px;display:block}
-.mark:not(.oc){padding:4px}.intro{flex:1;min-width:0}.intro h3{font-size:17px;gap:7px;flex-wrap:wrap}.intro p{font-size:13px;color:var(--soft);margin-top:2px}
-em{display:none;font-size:11px;padding:2px 6px;background:var(--mint);color:var(--accent);border-radius:6px;font-style:normal}
-.chooser,.switch,.picker{position:relative;min-width:0}.switch{color:var(--accent);font-size:13px;gap:6px;min-height:40px;white-space:nowrap}
+.mark:not(.oc){padding:4px}.intro{flex:1;min-width:0}.intro h3{font-size:1.133rem;gap:7px;flex-wrap:wrap}.intro p{font-size:0.8667rem;color:var(--soft);margin-top:2px}
+em{display:none;font-size:0.7333rem;padding:2px 6px;background:var(--mint);color:var(--accent);border-radius:6px;font-style:normal}
+.chooser,.switch,.picker{position:relative;min-width:0}.switch{color:var(--accent);font-size:0.8667rem;gap:6px;min-height:40px;white-space:nowrap}
 .switch .icon{width:14px;height:14px;transform:rotate(-90deg)}.switch select{position:absolute;inset:0;width:100%;height:100%;opacity:0}
 select,option{background:var(--card);color:var(--ink)}select{max-width:100%;min-width:0}
 .package{margin:auto 0 12px;gap:5px;min-height:30px;justify-content:space-between;flex-wrap:wrap}
-.package-hint{margin:-3px 0 12px;font-size:12.5px;line-height:1.5;color:var(--sub)}
+.package-hint{margin:-3px 0 12px;font-size:0.8333rem;line-height:1.5;color:var(--sub)}
 .get[aria-disabled=true]{opacity:.55;cursor:default;transform:none}
-.tip{color:var(--soft);font-size:12px;line-height:1.5}.controls-slot:empty{display:none}.controls{gap:8px;justify-content:flex-end;max-width:100%}
-.picker{border-radius:8px;color:var(--sub);background:var(--paper);font-size:12px}.picker .icon{width:13px;height:13px;position:absolute;right:7px;pointer-events:none}
+.tip{color:var(--soft);font-size:0.8rem;line-height:1.5}.controls-slot:empty{display:none}.controls{gap:8px;justify-content:flex-end;max-width:100%}
+.picker{border-radius:8px;color:var(--sub);background:var(--paper);font-size:0.8rem}.picker .icon{width:13px;height:13px;position:absolute;right:7px;pointer-events:none}
 .picker select{font-size:inherit;appearance:none;-webkit-appearance:none;background:none;border:none;color:inherit;border-radius:8px;min-height:30px;padding:0 23px 0 9px}
-.get,.open,#copy,#speed{justify-content:center;gap:8px;font-weight:650}.get,.open{width:100%;height:49px;border-radius:13px;font-size:16px;
+.get,.open,#copy,#speed{justify-content:center;gap:8px;font-weight:650}.get,.open{width:100%;min-height:49px;border-radius:13px;font-size:1.067rem;
  color:white;background:var(--teal);box-shadow:0 7px 17px #009e931f;transition:filter .15s,transform .15s}
 .get:hover,.open:hover{filter:brightness(1.04);transform:translateY(-1px)}.get:active,.open:active{transform:translateY(1px)}
-.alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:13px;margin-top:10px}
-.method{font-size:14px;color:var(--accent);font-weight:600;min-height:36px}.method:hover{text-decoration:underline}
+.alternative{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--soft);font-size:0.8667rem;margin-top:10px}
+.method{font-size:0.9333rem;color:var(--accent);font-weight:600;min-height:36px}.method:hover{text-decoration:underline}
 .method:after{content:'';display:inline-block;height:13px;vertical-align:-1px;margin:0 10px 0 14px;border-right:1px solid var(--line)}
 #transfer{border:1px solid var(--line);border-radius:17px 15px 18px 16px;background:var(--card);padding:13px 18px;margin-bottom:16px;font-variant-numeric:tabular-nums;scroll-margin:14px}
 .transfer-line,.transfer-controls{display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap}
-.transfer-line{justify-content:space-between;font-size:13px;color:var(--sub)}
-#file-label{color:var(--ink);font-size:14px;overflow-wrap:anywhere}#file-status,.transfer-controls{color:var(--accent);font-weight:600}
+.transfer-line{justify-content:space-between;font-size:0.8667rem;color:var(--sub)}
+#file-release{color:var(--accent);font-weight:600;display:inline-flex;align-items:center;gap:5px;min-height:32px}
+#file-release:hover,#file-direct:hover{text-decoration:underline}
+#file-origin{flex:1 1 190px}
+#file-label{color:var(--ink);font-size:0.9333rem;overflow-wrap:anywhere}#file-status,.transfer-controls{color:var(--accent);font-weight:600}
 #file-stats{flex:1 1 150px}#cancel-file{color:var(--sub)}.transfer-controls>*{min-height:32px;display:inline-flex;align-items:center}
 #transfer progress{display:block;appearance:none;width:100%;height:7px;margin:10px 0 4px;border:0;border-radius:8px;overflow:hidden;color:var(--accent);background:var(--wash);accent-color:var(--accent)}
 #transfer progress::-webkit-progress-bar{background:var(--wash)}
 #transfer progress::-webkit-progress-value{background:var(--teal);border-radius:8px}
 #transfer progress::-moz-progress-bar{background:var(--teal);border-radius:8px}
 @media(max-width:540px){#transfer{margin-bottom:13px;padding:12px 15px 8px}.transfer-controls{margin-left:auto;gap:18px}#file-stats{flex-basis:100%}}
-.official{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:14px;font-weight:600;min-height:36px;color:var(--accent)}
+.release{padding-left:8px}.official,.release{display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:0.9333rem;font-weight:600;min-height:36px;color:var(--accent)}
 .official .icon{width:15px;height:15px}.official:hover{text-decoration:underline}
-.guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:14px;line-height:1.7}
-.copy-group{text-align:center}.copy-slot{margin-top:11px}#copy{margin:auto;min-height:35px;color:var(--accent);font-size:14px}
-#copy:hover{text-decoration:underline}#manual{width:100%;color:var(--ink);background:var(--paper);border-radius:8px;padding:8px;font-size:13px}
+.guide{color:var(--sub);margin:20px 0 auto;min-height:56px;font-size:0.9333rem;line-height:1.7}
+.copy-group{text-align:center}.copy-slot{margin-top:11px}#copy{margin:auto;min-height:35px;color:var(--accent);font-size:0.9333rem}
+#copy:hover{text-decoration:underline}#manual{width:100%;color:var(--ink);background:var(--paper);border-radius:8px;padding:8px;font-size:0.8667rem}
 details{border-radius:16px;scroll-margin:20px}details+details{margin-top:12px}summary{gap:11px;list-style:none;padding:17px 22px;
- font-size:15px;font-weight:600;min-height:57px}summary::-webkit-details-marker{display:none}summary .icon:last-child{margin-left:auto;transform:rotate(-90deg);width:16px}
+ font-size:1rem;font-weight:600;min-height:57px}summary::-webkit-details-marker{display:none}summary .icon:last-child{margin-left:auto;transform:rotate(-90deg);width:16px}
 details[open] summary .icon:last-child{transform:none}details[open] summary{color:var(--accent)}
 .enhanced #help:not([open]){display:none}nav{margin:0 20px 12px;padding:5px;background:var(--paper);border-radius:14px;gap:5px;flex-wrap:wrap}
-nav a{justify-content:center;flex:1;gap:8px;padding:9px 11px;border-radius:10px;color:var(--sub);font-size:14px;font-weight:550}
+nav a{justify-content:center;flex:1;gap:8px;padding:9px 11px;border-radius:10px;color:var(--sub);font-size:0.9333rem;font-weight:550}
 nav a:hover,nav a[aria-selected=true],#alternates button[aria-pressed=true]{background:var(--mint);color:var(--accent)}
 #alternates{flex-wrap:wrap;padding:0 20px 17px;gap:6px}#alternates:empty{display:none}
-#alternates button{gap:7px;font-size:13.5px;font-weight:600;padding:7px 12px;border-radius:11px}#alternates .mark{width:27px;height:27px;border-radius:7px}
-.help{padding:0 22px 20px;color:var(--sub);font-size:14px;line-height:1.8}.help p{margin:7px 0}.help h3{font-size:15px;color:var(--ink);margin-top:12px}
-.links,.summary,.tools{flex-wrap:wrap;gap:8px 16px}.links{margin:12px 0}.links a{gap:4px;color:var(--accent);font-size:13px}
-.links .icon{width:14px;height:14px}.summary{font-size:12.5px;margin:15px 0;gap:4px 8px}.summary i{width:3px;height:3px;border-radius:50%;background:var(--soft)}
-.tools{border-top:1px solid var(--line);padding-top:14px;font-size:13px}#speed{color:var(--accent);min-height:38px;background:var(--mint);padding:6px 11px;border-radius:9px}
-#speed span{font-size:11px}#protocol{margin-left:auto}footer{font-size:13px;gap:7px;justify-content:center;color:var(--soft);padding:19px 16px 23px}
+#alternates button{gap:7px;font-size:0.9rem;font-weight:600;padding:7px 12px;border-radius:11px}#alternates .mark{width:27px;height:27px;border-radius:7px}
+.help{padding:0 22px 20px;color:var(--sub);font-size:0.9333rem;line-height:1.8}.help p{margin:7px 0}.help h3{font-size:1rem;color:var(--ink);margin-top:12px}
+.links,.summary,.tools{flex-wrap:wrap;gap:8px 16px}.links{margin:12px 0}.links a{gap:4px;color:var(--accent);font-size:0.8667rem}
+.links .icon{width:14px;height:14px}.summary{font-size:0.8333rem;margin:15px 0;gap:4px 8px}.summary i{width:3px;height:3px;border-radius:50%;background:var(--soft)}
+.tools{border-top:1px solid var(--line);padding-top:14px;font-size:0.8667rem}#speed{color:var(--accent);min-height:38px;background:var(--mint);padding:6px 11px;border-radius:9px}
+#speed span{font-size:0.7333rem}#protocol{margin-left:auto}footer{font-size:0.8667rem;gap:7px;justify-content:center;color:var(--soft);padding:19px 16px 23px}
 footer .icon{width:15px;height:15px}#notice{position:fixed;bottom:calc(22px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
- background:#143f47;color:#fff;font-size:14px;min-width:min(280px,90vw);max-width:min(480px,90vw);width:max-content;text-align:center;
+ background:#143f47;color:#fff;font-size:0.9333rem;min-width:min(280px,90vw);max-width:min(480px,90vw);width:max-content;text-align:center;
  border-radius:13px;box-shadow:0 7px 35px #193e4930;padding:13px 18px;z-index:3;pointer-events:none}#notice:empty{display:none}
-noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel>noscript details{padding:0 12px;margin-bottom:16px}
+.basic{font-size:0.9333rem;color:var(--sub)}h2.basic{margin:12px 0}details.basic{padding:0 12px;margin-bottom:16px}
+.enhanced .basic{display:none}
 @media(min-width:741px){
  .import .open{order:2}.guide{margin:18px 0 2px;min-height:0}.copy-slot{margin:auto 0 10px}
  .copy-group{text-align:left}#copy{margin:0}#manual{margin:3px 0}
@@ -1136,7 +1203,7 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
 @media(min-width:920px){em{display:inline-block}}
 @media(max-width:880px){
  body{padding:24px 16px}.sheet{padding:0 16px;margin-top:16px}.step{padding:17px 16px}article{gap:13px}
- .hero{padding:22px 26px}.intro h3{font-size:16px}.app-row{gap:9px}.mark{width:40px;height:40px}
+ .hero{padding:22px 26px}.intro h3{font-size:1.067rem}.app-row{gap:9px}.mark{width:40px;height:40px}
 }
 @media(max-width:740px){
  body{align-items:flex-start;padding:clamp(14px,4vw,32px) clamp(12px,4vw,28px)}
@@ -1145,36 +1212,36 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
   linear-gradient(125deg,var(--h1),var(--h2) 63%,var(--h3))}
  .hero:before{inset:-35% -50% -30% -15%;background:repeating-radial-gradient(ellipse at 55% 82%,transparent 0,transparent 56px,#fff 57px,transparent 58px)}
  .art{width:min(51%,197px);height:auto;aspect-ratio:1;bottom:-1%;right:-2%;background:var(--mascot) no-repeat center/contain;mask-image:none}
- .brand{font-size:22px;gap:9px}.brand span{width:33px;height:33px}.help-link{font-size:13px;gap:7px}.help-link .icon{width:15px;height:15px}
- .welcome{margin:38px 0 0;max-width:63%}h1{font-size:clamp(21px,5.95vw,26px);letter-spacing:.012em}
- .welcome p{font-size:14px;line-height:1.7;margin:10px 0 13px}.welcome br{display:block}
- .device{padding:0;background:none;gap:6px;font-size:13px;min-height:33px}.device .icon:last-child{width:13px}
+ .brand{font-size:1.467rem;gap:9px}.brand span{width:33px;height:33px}.help-link{font-size:0.8667rem;gap:7px}.help-link .icon{width:15px;height:15px}
+ .welcome{margin:38px 0 0;max-width:63%}h1{font-size:clamp(1.4rem,5.95vw,1.733rem);letter-spacing:.012em}
+ .welcome p{font-size:0.9333rem;line-height:1.7;margin:10px 0 13px}.welcome br{display:block}
+ .device{padding:0;background:none;gap:6px;font-size:0.8667rem;min-height:33px}.device .icon:last-child{width:13px}
  .sheet{margin-top:14px;padding:0 15px}article{grid-template-columns:1fr;gap:13px;margin-bottom:13px}
- .step{padding:18px 18px 19px;border-radius:18px}h2{font-size:16.5px;gap:10px}h2 b{width:33px;height:28px;font-size:13px;border-radius:9px}
- .app-row{margin:16px 0 10px;gap:11px;min-height:46px}.mark{width:42px;height:42px}.intro h3{font-size:16px}.intro p{font-size:12px}
- .package{margin:0 0 12px;min-height:0}.tip{font-size:11.5px}.switch{font-size:13px;gap:4px}.picker{font-size:12px}
- .guide{font-size:13px;margin:14px 0 15px;min-height:0}.get,.open{height:47px;border-radius:12px}
- .copy-slot{margin-top:10px}.copy-slot:empty{display:none}#copy{font-size:14px;min-height:32px}.import{padding-bottom:15px}
- summary{font-size:14px;padding:16px 18px}nav,#alternates{gap:4px;margin:0 14px 13px}nav a{font-size:12px;flex-basis:27%;gap:5px}
- #alternates{padding:0}#alternates button{font-size:12.5px;padding:6px 9px}.help{padding:0 16px 17px;font-size:13.5px}
- footer{font-size:12px;padding:18px 10px 21px}
+ .step{padding:18px 18px 19px;border-radius:18px}h2{font-size:1.1rem;gap:10px}h2 b{width:33px;height:28px;font-size:0.8667rem;border-radius:9px}
+ .app-row{margin:16px 0 10px;gap:11px;min-height:46px}.mark{width:42px;height:42px}.intro h3{font-size:1.067rem}.intro p{font-size:0.8rem}
+ .package{margin:0 0 12px;min-height:0}.tip{font-size:0.7667rem}.switch{font-size:0.8667rem;gap:4px}.picker{font-size:0.8rem}
+ .guide{font-size:0.8667rem;margin:14px 0 15px;min-height:0}.get,.open{min-height:47px;border-radius:12px}
+ .copy-slot{margin-top:10px}.copy-slot:empty{display:none}#copy{font-size:0.9333rem;min-height:32px}.import{padding-bottom:15px}
+ summary{font-size:0.9333rem;padding:16px 18px}nav,#alternates{gap:4px;margin:0 14px 13px}nav a{font-size:0.8rem;flex-basis:27%;gap:5px}
+ #alternates{padding:0}#alternates button{font-size:0.8333rem;padding:6px 9px}.help{padding:0 16px 17px;font-size:0.9rem}
+ footer{font-size:0.8rem;padding:18px 10px 21px}
 }
 @media(max-width:400px){
  body{padding:12px 10px}main{border-radius:23px}.hero{padding:16px 17px 13px;min-height:218px}
- .art{width:min(50%,176px)}.welcome{margin-top:30px}.welcome p{font-size:13px;margin:9px 0 12px}.device{font-size:12.5px}
+ .art{width:min(50%,176px)}.welcome{margin-top:30px}.welcome p{font-size:0.8667rem;margin:9px 0 12px}.device{font-size:0.8333rem}
  .sheet{padding:0 11px;margin-top:12px}.step{padding:16px 15px}.guide{margin:13px 0}.import{padding-bottom:13px}
- .app-row{gap:9px;margin:13px 0 9px}.mark{width:37px;height:37px}.intro h3{font-size:15px}.intro p{font-size:11.5px}
- .switch{font-size:12px}.package{margin-bottom:10px}.get,.open{height:45px;font-size:15px}h2{font-size:16px}
+ .app-row{gap:9px;margin:13px 0 9px}.mark{width:37px;height:37px}.intro h3{font-size:1rem}.intro p{font-size:0.7667rem}
+ .switch{font-size:0.8rem}.package{margin-bottom:10px}.get,.open{min-height:45px;font-size:1rem}h2{font-size:1.067rem}
 }
 @media(max-width:348px){
  body{padding:8px 5px}.hero{padding:14px}.sheet{padding:0 8px}.step{padding:14px 12px}
- .welcome{margin-top:28px}.art{right:-6%}.app-row{flex-wrap:wrap}.intro{min-width:100px}.switch{font-size:11.5px}.tip{font-size:11px}
- .brand{font-size:20px}.brand span{width:30px;height:30px}.mark{width:30px;height:30px}h1{font-size:20px}
+ .welcome{margin-top:28px}.art{right:-6%}.app-row{flex-wrap:wrap}.intro{min-width:100px}.switch{font-size:0.7667rem}.tip{font-size:0.7333rem}
+ .brand{font-size:1.333rem}.brand span{width:30px;height:30px}.mark{width:30px;height:30px}h1{font-size:1.333rem}
 }
 @media(prefers-color-scheme:dark){
  :root{color-scheme:dark;--ink:#e3f6f5;--sub:#b2cecf;--soft:#91b0b7;--accent:#50dccc;--mint:#15423f;
   --paper:#0f2025;--card:#172c32;--line:#2e484e;--h1:#133f42;--h2:#143136;--h3:#184647;--wash:#264448;
-  --plate:linear-gradient(128deg,#143b3b,#101e25 62%,#272229);--teal:linear-gradient(112deg,#00a697,#008f8b)}
+  --plate:linear-gradient(128deg,#143b3b,#101e25 62%,#272229);--teal:linear-gradient(112deg,#03766d,#00625c)}
  main{border-color:#2a444a}.hero{background:linear-gradient(130deg,var(--h1),var(--h2) 63%,var(--h3))}.hero:before{opacity:.08}
  .device{background:none}.art{filter:brightness(.9)}#notice{background:#e0f7f4;color:#133d43}
 }
@@ -1182,7 +1249,7 @@ noscript{font-size:14px;color:var(--sub)}.panel>noscript h2{margin:12px 0}.panel
 :root{--p-ink:#275962;--p-paper:#FFFEF8;--p-mint:#8EE4D5;--p-jade:#079F9A;--p-fog:#D5F7EF;--p-pink:#FF93AE;--p-rose:#D65379;--p-peach:#FFF0E9;--p-honey:#FFDA77;--p-snow:#FFFFFF;--p-denim:#58849A}
 @media(prefers-color-scheme:dark){:root{--p-ink:#ACE4DE;--p-paper:#285056;--p-mint:#499F98;--p-jade:#50D4C0;--p-fog:#236562;--p-pink:#FE97B2;--p-rose:#FFB2C5;--p-peach:#5F414B;--p-honey:#FFCF74;--p-snow:#EEFFFC;--p-denim:#87B7C8}}
 .get,.open{position:relative;border:1.7px solid #097973;border-radius:15px 12px 14px 11px/13px 15px 12px 14px;
- background:linear-gradient(164deg,#0eb2a3,#008c84);box-shadow:0 2px #097973,0 6px 12px #009e931c}
+ background:linear-gradient(164deg,#00756b,#00635f);box-shadow:0 2px #097973,0 6px 12px #009e931c}
 .get:before,.open:before,.get:after,.open:after{content:"";position:absolute;pointer-events:none;width:12px;height:7px}
 .get:before,.open:before{top:4px;left:5px;border:2px solid #ffffffdb;border-width:2px 0 0 2px;border-radius:13px 0 0}
 .get:after,.open:after{bottom:4px;right:5px;border:1.6px solid #ffffffa0;border-width:0 1.6px 1.6px 0;border-radius:0 0 11px}
@@ -1195,7 +1262,7 @@ h1:after{opacity:.74;bottom:.04em;left:20%;height:.075em;width:77%;transform:rot
 .hero>.icon:last-child{left:39.4%;top:37%;width:17px;height:17px}
 header .help-link .icon{height:22px;width:22px}
 h2 b{border:1.3px solid #68cbbf;border-radius:12px 10px 13px 9px;transform:rotate(-3deg)}
-.import h2 b{transform:rotate(3deg);color:#ae4466;background:#fff0f3;border-color:#ec99af}
+.import h2 b{transform:rotate(3deg);color:#9b3657;background:#fff0f3;border-color:#ec99af}
 .picker,.device{border:1px solid #70bdb861;border-radius:12px 8px 10px 9px}
 summary .icon:first-child{width:22px;height:22px}
 nav a[aria-selected=true],#alternates button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #5bcab9}
@@ -1209,9 +1276,14 @@ nav a[aria-selected=true],#alternates button[aria-pressed=true]{box-shadow:inset
  .hero>.icon{top:22%;left:43%}
 }
 @media(prefers-color-scheme:dark){
- .get,.open{border-color:#70dccc;box-shadow:0 2px #38837e;background:linear-gradient(137deg,#078c82,#017972)}
+ .get,.open{border-color:#70dccc;box-shadow:0 2px #38837e;background:linear-gradient(137deg,#08756c,#02615c)}
  .import h2 b{background:#573543;color:#ffb5c7}
 }
+.app-row,.controls{flex-wrap:wrap}.switch,.switch-slot,.picker,.picker select{max-width:100%}
+.switch{white-space:normal}.picker select{min-height:2.2em}
+h2 b{min-width:2.4em;min-height:2em}.intro{min-width:7em}
+.get,.open{padding:7px 12px;text-align:center}
+@media(max-width:365px){.intro{min-width:min(115px,100%)}}
 
 #alternates:not(:empty){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 #alternates button{text-align:left;min-height:46px;border:1px solid var(--line);line-height:1.35;overflow-wrap:anywhere}
@@ -1225,7 +1297,7 @@ nav a[aria-selected=true],#alternates button[aria-pressed=true]{box-shadow:inset
 }
 @media(max-width:365px){
  #alternates:not(:empty){gap:5px}
- #alternates button{font-size:12px;padding:6px}
+ #alternates button{font-size:0.8rem;padding:6px}
  #alternates .mark{width:22px;height:22px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
@@ -5893,6 +5965,7 @@ import tempfile
 import threading
 import time
 import weakref
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -5951,17 +6024,27 @@ QUOTA = Path("/opt/onevpn/download-quota")
 BUDGET = 1 << 30
 INDEX = ".onevpn-cache-v1.json"
 STAGING = INDEX + ".tmp."
-PERSIST = False
+PERSIST = BATCH = DEFERRED = False
+STATS = ".onevpn-http-v1.json"
+COUNTERS = {"opens", "head", "full", "partial", "invalid", "unavailable", "preparing",
+            "sent", "complete", "interrupted", "damaged", "rejected", "busy"}
+TOTALS = {}
+LEGACY = {"oversize": "quota", "busy": "quota", "pending": "source", "rate": "source", "missing": "source"}
+WRITE_LOCK = threading.Lock()
+PREPARING = set()
 USAGE = {}
 INFLIGHT = {}
 READERS = weakref.WeakSet()
 REASONS = {"disk": "磁盘余量不足", "quota": "配额不足或缓存正在使用",
-           "source": "上游不可用或未通过校验", "local": "缓存文件异常", "": "无"}
+           "source": "上游不可用或未通过校验", "local": "缓存文件异常", "": "无",
+           "rate": "上游限流", "oversize": "单个安装包已超过总配额，配额不足",
+           "pending": "正在准备安装包", "missing": "当前发行尚未提供这个构建", "busy": "下载服务繁忙"}
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
 RESERVE = 128 << 20
 HEADER = 256
 TTL = 300
+NEGATIVE = 30
 LOCKS = {k: threading.Lock() for k in CLIENTS}
 CHECKS = {}
 VERIFIED = {}
@@ -6030,28 +6113,72 @@ def latest(key):
     return asset_info(key, release_metadata(CLIENTS[key][0]))
 
 
+class Unavailable(OSError):
+    def __init__(self, reason, until=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.until = until if until is not None else time.monotonic() + NEGATIVE
+
+
+def unavailable(error):
+    if isinstance(error, Unavailable):
+        return error
+    if isinstance(error, HTTPError) and error.code in (403, 429):
+        headers = error.headers or {}
+        retry = headers.get("Retry-After", "")
+        reset = headers.get("X-RateLimit-Reset", "")
+        delay = int(retry) if re.fullmatch("[0-9]{1,8}", retry) else 60
+        if re.fullmatch("[0-9]{1,12}", reset) and headers.get("X-RateLimit-Remaining") == "0":
+            delay = max(delay, math.ceil(int(reset) - time.time()))
+        return Unavailable("rate", time.monotonic() + max(1, delay))
+    return Unavailable("source")
+
+
 def current(key):
-    # A single release contains all six builds. Share validated metadata,
-    # never package bytes or request headers, across device choices.
+    # A missing build gets a short shared retry window. Successful builds
+    # keep their source expiry even when another architecture is unavailable.
     if CLIENTS[key][0] != ONECLASH:
         return latest(key)
     with RELEASE_LOCK:
         now = time.monotonic()
-        if now >= RELEASE_INFO.get("until", 0):
+        prior = RELEASE_INFO.get("assets", {})
+        if key in prior and now < RELEASE_INFO["until"]:
+            return prior[key]
+        if now < RELEASE_INFO.get("retry", 0):
+            raise Unavailable(RELEASE_INFO["reason"], RELEASE_INFO["retry"])
+        try:
+            release = release_metadata(ONECLASH)
+        except FETCH_ERRORS as exc:
+            failure = unavailable(exc)
+            RELEASE_INFO.update(reason=failure.reason, retry=failure.until)
+            raise failure from exc
+        assets = {}
+        for candidate in OFFICIAL.values():
             try:
-                release = release_metadata(ONECLASH)
-            except FETCH_ERRORS:
-                RELEASE_INFO.update(until=time.monotonic() + 15, assets={})
-                raise
-            assets = {}
-            for candidate in OFFICIAL.values():
-                try:
-                    assets[candidate] = asset_info(candidate, release)
-                except (ValueError, KeyError, AttributeError, TypeError):
-                    continue
-            RELEASE_INFO.update(until=time.monotonic() + (TTL if assets else 15), assets=assets)
-        # Missing/invalid packages do not get a direct URL.
-        return RELEASE_INFO["assets"][key]
+                assets[candidate] = asset_info(candidate, release)
+            except (ValueError, KeyError, AttributeError, TypeError):
+                continue
+        now = time.monotonic()
+        if assets:
+            RELEASE_INFO.update(until=now+TTL, assets=assets)
+        RELEASE_INFO.update(reason="missing", retry=now+NEGATIVE)
+        if key not in assets:
+            raise Unavailable("missing", RELEASE_INFO["retry"])
+        return assets[key]
+
+
+def check_state(key):
+    until, status, proof = CHECKS.get(key, (0, "cached", None))
+    if CLIENTS[key][0] == ONECLASH and RELEASE_INFO.get("assets"):
+        # An atomic dictionary snapshot is sufficient here. Do not block
+        # If-Range readers on a potentially slow metadata request.
+        known = RELEASE_INFO.get("assets", {}).get(key)
+        if status == "verified":
+            until = min(until, RELEASE_INFO.get("until", 0)) if proof == known else 0
+        elif (status == "fallback" and known and proof is None
+              and time.monotonic() < RELEASE_INFO.get("until", 0)):
+            until = 0
+    return until, status, proof
 
 
 def asset_url(key, version):
@@ -6068,6 +6195,10 @@ def official_url(route):
     return asset_url(key, version)
 
 
+class Damaged(ValueError):
+    """Positive proof of a bad payload, distinct from an unreadable file."""
+
+
 def check_stream(source, key, info, dest=None, *, blocks=None):
     remaining = info[2]
     deadline = time.monotonic() + 180
@@ -6076,29 +6207,31 @@ def check_stream(source, key, info, dest=None, *, blocks=None):
     prefix = trailer = b""
     while remaining:
         chunk = source.read(min(BLOCK, remaining))
-        if not chunk or time.monotonic() > deadline:
-            raise ValueError("incomplete transfer")
+        if time.monotonic() > deadline:
+            raise TimeoutError("transfer timeout")
+        if not chunk:
+            raise Damaged("incomplete transfer")
         if magic == DMG:
             trailer = (trailer + chunk[-512:])[-512:]
         elif len(prefix) < len(magic):
             prefix = (prefix + chunk[:len(magic)])[:len(magic)]
             if not magic.startswith(prefix):
-                raise ValueError("unexpected package format")
+                raise Damaged("unexpected package format")
         h.update(chunk)
         if blocks is not None:
             # Only used with a buffered, regular local file. Build this index
             # in the same pass that authenticates the complete release digest.
             if len(chunk) != min(BLOCK, remaining):
-                raise ValueError("short cache block")
+                raise Damaged("short cache block")
             blocks.append(hashlib.sha256(chunk).digest())
         if dest:
             dest.write(chunk)
         remaining -= len(chunk)
     if (magic == DMG and (len(trailer) != 512 or not trailer.startswith(DMG))) or (
             magic != DMG and prefix != magic):
-        raise ValueError("unexpected package format")
+        raise Damaged("unexpected package format")
     if source.read(1) or h.hexdigest() != info[1]:
-        raise ValueError("package digest mismatch")
+        raise Damaged("package digest mismatch")
 
 
 def signature(f):
@@ -6237,27 +6370,75 @@ def read_index(path):
         return {}
 
 
-def save_index():
-    if not PERSIST:
-        return
-    # Statistics are best effort and never determine authenticity.
-    path = ROOT / INDEX
+def read_totals(path):
+    if not regular(path) or path.stat().st_size > 4096:
+        return {}
     try:
-        if (path.is_symlink() or path.exists()) and not index(ROOT):
+        data = json.loads(path.read_bytes())
+        if (data.keys() == {"format", "counts"} and data["format"] == "OneVPN-http-1"
+                and data["counts"].keys() <= COUNTERS
+                and all(type(v) is int and 0 <= v < 2**64 for v in data["counts"].values())):
+            return data
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        pass
+    return {}
+
+
+def write_snapshot(target, key, data, reader):
+    # Never replace unrecognized files. Losing recent counters on a crash is
+    # acceptable. Authenticity and hard limits never depend on a snapshot.
+    path = ROOT / target
+    try:
+        if (path.is_symlink() or path.exists()) and not reader(path):
             return
-        fd, name = tempfile.mkstemp(dir=ROOT, prefix=STAGING + "index.")
+        fd, name = tempfile.mkstemp(dir=ROOT, prefix=STAGING + key + ".")
         tmp = Path(name)
         try:
             with os.fdopen(fd, "w", encoding="ascii") as f:
-                json.dump(dict(format="OneVPN-cache-1", usage=USAGE, pending=INFLIGHT,
-                               detached=sum(active().values())), f)
-                f.flush()
-                os.fsync(f.fileno())
+                json.dump(data, f, separators=(",", ":"))
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def flush_index():
+    global DEFERRED
+    with WRITE_LOCK:
+        with SPACE_LOCK:
+            DEFERRED = False
+            # Keep the strict v2.7.0 LRU schema readable after a downgrade.
+            usage = {k: dict(v, reason=LEGACY.get(v["reason"], v["reason"])) for k, v in USAGE.items()}
+            state = dict(format="OneVPN-cache-1", usage=usage, pending=dict(INFLIGHT),
+                         detached=sum(active().values()))
+            counts = dict(TOTALS)
+        write_snapshot(INDEX, "index", state, read_index)
+        if counts:
+            write_snapshot(STATS, "http", dict(format="OneVPN-http-1", counts=counts), read_totals)
+
+
+def save_index():
+    global DEFERRED
+    if not PERSIST:
+        return
+    if not BATCH:
+        return flush_index()
+    # All mutations run under SPACE_LOCK. At most one more batch can queue
+    # behind an in-progress write. No disk wait on request threads.
+    if not DEFERRED:
+        DEFERRED = True
+        try:
+            threading.Timer(.25, flush_index).start()
+        except RuntimeError:
+            DEFERRED = False
+
+
+def count(**increments):
+    with SPACE_LOCK:
+        for key, amount in increments.items():
+            TOTALS[key] = min(2**64-1, TOTALS.get(key, 0)+amount)
+        save_index()
 
 
 def note(key, hit, fallback, failed, reason=""):
@@ -6267,6 +6448,7 @@ def note(key, hit, fallback, failed, reason=""):
         row["fallbacks"] += int(fallback)
         row["failures"] += int(failed)
         if not failed:
+            TOTALS["opens"] = TOTALS.get("opens", 0) + 1
             # Filesystems with coarse clocks and clock corrections must not reorder hits.
             row["used"] = max(time.time_ns(), max(r["used"] for r in USAGE.values()) + 1)
         if reason or not (failed or fallback):
@@ -6301,12 +6483,14 @@ def inventory(root, external=False, locked=False):
                     version, stamp = item
                     files.append(dict(key=key, path=path, version=version, size=stamp[2], stamp=stamp,
                                       used=usage.get(key, {}).get("used", stamp[3]) if ext == ".pkg" else 0,
-                                      busy=stamp[:2] in live or LOCKS[key].locked() or key in pending))
+                                      busy=(external and busy) or stamp[:2] in live or LOCKS[key].locked()
+                                      or key in pending))
                     if ext == ".part" and key in pending:
                         pending[key] = max(0, pending[key] - stamp[2])
         used = sum(row["size"] for row in files) + sum(pending.values()) + detached
         return dict(used=used, reserved=sum(pending.values()), detached=detached, busy=busy,
-                    files=sorted(files, key=lambda r: r["used"]), usage=usage)
+                    files=sorted(files, key=lambda r: r["used"]), usage=usage,
+                    totals=read_totals(root / STATS).get("counts", {}) if external else dict(TOTALS))
 
 
 def discard(row):
@@ -6341,6 +6525,7 @@ def clean(root):
 def start_cache():
     with lease(ROOT, exclusive=True):
         USAGE.update(index(ROOT).get("usage", {}))
+        TOTALS.update(read_totals(ROOT / STATS).get("counts", {}))
         try:
             budget = limit()
         except (OSError, ValueError):
@@ -6354,7 +6539,7 @@ def start_cache():
             if not match or not regular(path):
                 continue
             key = match[1]
-            if ((key == "index" and read_index(path)) or
+            if ((key == "index" and read_index(path)) or (key == "http" and read_totals(path)) or
                     (key in CLIENTS and path.stat().st_size == HEADER and metadata(path, key))):
                 path.unlink()
         for row in inventory(ROOT)["files"]:
@@ -6366,16 +6551,19 @@ def start_cache():
         save_index()
 
 
-class NoSpace(OSError):
+class NoSpace(Unavailable):
     pass
 
 
 def reserve(key, charge):
     global RESERVED
+    budget = limit()
+    if charge > budget:
+        raise NoSpace("oversize")
     if shutil.disk_usage(ROOT).free < RESERVED + charge + RESERVE:
         raise NoSpace("disk")
     contents = inventory(ROOT)
-    need = contents["used"] + charge - limit()
+    need = contents["used"] + charge - budget
     victims = [r for r in contents["files"] if r["key"] != key and not r["busy"]]
     if need > sum(r["size"] for r in victims):
         raise NoSpace("quota")
@@ -6414,10 +6602,10 @@ def check_cached_blocks(f, info, blocks, requested, resume):
     for i in range(first, last + 1):
         chunk = f.read(min(BLOCK, size - i * BLOCK))
         if hashlib.sha256(chunk).digest() != blocks[i]:
-            raise ValueError("cache block changed")
+            raise Damaged("cache block changed")
 
 
-def cached(path, key, requested=None, resume=None):
+def cached(path, key, requested=None, resume=None, *, damaged=None):
     try:
         if not regular(path):
             return None
@@ -6438,7 +6626,11 @@ def cached(path, key, requested=None, resume=None):
                 raise ValueError("cache changed")
             VERIFIED[key] = (stamp, info, tuple(blocks))
             return info
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        if isinstance(error, Damaged):
+            count(damaged=1)
+            if damaged is not None:
+                damaged.append((stamp, info))
         # After any observed damage, only full verification can restore trust.
         VERIFIED.pop(key, None)
         return None
@@ -6461,6 +6653,33 @@ def begin_part(path, info):
         staging.unlink(missing_ok=True)
 
 
+def retire_damaged(path, key, evidence, charge):
+    # Only reclaim a recognisable, corrupt and idle object. Re-read it
+    # before removal in case its bytes changed within a single stat tick.
+    stamp, info = evidence
+    if metadata(path, key) != (info[0], stamp):
+        raise Unavailable("local")
+    with SPACE_LOCK:
+        if stamp[:2] in active():
+            raise Unavailable("busy")
+        if charge > limit():
+            raise NoSpace("oversize")
+    with path.open("rb") as f:
+        if signature(f) != stamp or tuple(json.loads(f.read(HEADER))) != info:
+            raise Unavailable("local")
+        try:
+            check_stream(f, key, info)
+        except Damaged:
+            if signature(f) != stamp:
+                raise Unavailable("local")
+        else:
+            raise Unavailable("local")
+    with SPACE_LOCK:
+        if stamp[:2] in active():
+            raise Unavailable("busy")
+        discard(dict(key=key, path=path, version=info[0], stamp=stamp, size=stamp[2]))
+
+
 def replace(path, key, info):
     validate(info, key)
     url = asset_url(key, info[0])
@@ -6471,10 +6690,11 @@ def replace(path, key, info):
     global RESERVED
     charge = info[2] + HEADER
     with SPACE_LOCK:
-        if path.is_symlink() or path.exists() and not metadata(path, key):
-            raise OSError("unrecognized cache object")
+        original = metadata(path, key)
+        if path.is_symlink() or path.exists() and not original:
+            raise Unavailable("local")
         if tmp.is_symlink() or tmp.exists() and not metadata(tmp, key):
-            raise OSError("unrecognized cache part")
+            raise Unavailable("local")
         tmp.unlink(missing_ok=True)
         reserve(key, charge)
     created = False
@@ -6483,10 +6703,16 @@ def replace(path, key, info):
         created = True
         with tmp.open("ab") as out:
             with fetch(url) as response:
-                check_stream(response, key, info, out)
+                try:
+                    check_stream(response, key, info, out)
+                except Damaged:
+                    count(rejected=1)
+                    raise
             out.flush()
             os.fsync(out.fileno())
         with SPACE_LOCK:
+            if path.is_symlink() or metadata(path, key) != original or original is None and path.exists():
+                raise Unavailable("local")
             os.replace(tmp, path)
             created = False
             RESERVED -= INFLIGHT.pop(key)
@@ -6510,35 +6736,68 @@ def acquire(key, refresh=True, resume=None, requested=None):
     path = ROOT / (key + ".pkg")
     with LOCKS[key], contextlib.ExitStack() as guards:
         guards.enter_context(lease(ROOT))
-        old = cached(path, key, requested, resume)
-        previous = old
-        reason = ""
-        until, status = CHECKS.get(key, (0, "cached"))
-        # Resume the exact verified object even when a long download crosses
-        # a metadata refresh boundary. An unmatched If-Range still gets a full response.
-        if old and resume == '"' + old[1] + '"':
-            refresh = False
-        if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
+        until, status, proof = check_state(key)
+        now = time.monotonic()
+        reason = USAGE.get(key, {}).get("reason", "") if status == "fallback" else ""
+        damaged = []
+        # For normal GETs fetch expired metadata before the only cache pass.
+        # An explicit If-Range must prefer its old, still-verified object.
+        looked_up, failure, info = False, None, None
+        if refresh and not resume and now >= until:
+            looked_up = True
             try:
                 info = current(key)
+            except FETCH_ERRORS as error:
+                failure = unavailable(error)
+        old = cached(path, key, requested, resume, damaged=damaged)
+        previous = old
+        if old and resume == '"' + old[1] + '"':
+            refresh = False
+        if refresh and (looked_up or now >= until or (status == "verified" and old != proof)):
+            replacing = False
+            try:
+                if failure:
+                    raise failure
+                if not looked_up:
+                    info = current(key)
                 if old and validate(info, key) < validate(old, key):
-                    raise ValueError("refusing downgrade")
+                    raise Unavailable("source")
                 if old != info:
+                    if damaged:
+                        retire_damaged(path, key, damaged[0], info[2]+HEADER)
+                    elif not old and (path.exists() or path.is_symlink()):
+                        raise Unavailable("local")
+                    replacing = True
                     replace(path, key, info)
-                status = "verified"
+                    old = cached(path, key, requested, resume)
+                    if old != info:
+                        raise Unavailable("local")
+                elif not looked_up:
+                    # A delayed mismatched resume queried the upstream after
+                    # checking local bytes. Do not trust a stale stat alone.
+                    old = cached(path, key, requested, resume)
+                status, until, reason = "verified", time.monotonic() + TTL, ""
+                if CLIENTS[key][0] == ONECLASH:
+                    until = min(until, RELEASE_INFO.get("until", until))
             except FETCH_ERRORS as exc:
-                status = "fallback"
-                reason = str(exc) if isinstance(exc, NoSpace) else "source"
-            CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
-            old = cached(path, key, requested, resume)
+                issue = unavailable(exc)
+                status, until, reason = "fallback", issue.until, issue.reason
+                if replacing and old:
+                    old = cached(path, key, requested, resume)
+            CHECKS[key] = (until, status, info)
+            proof = info
         if not old:
-            note(key, False, False, True, reason)
-            raise OSError("no verified download")
+            reason = reason or ("local" if damaged else "pending")
+            if refresh:
+                note(key, False, False, True, reason)
+            raise Unavailable(reason, until)
+        if status == "verified" and (old != proof or check_state(key)[0] <= time.monotonic()):
+            status = "cached"
         file = Reader(path, guards)
         if signature(file) != VERIFIED[key][0]:
             file.close()
             note(key, False, False, True, "local")
-            raise OSError("cache changed")
+            raise Unavailable("local")
         file.guard = guards.pop_all()
         note(key, previous == old, status == "fallback", False, reason)
         return file, old, status
@@ -6554,6 +6813,52 @@ def byte_range(value, size):
     if start > end:
         raise ValueError
     return start, end
+
+
+def prepare(key):
+    """Opt-in cold GET. Polls never queue behind a network read or consume a second worker."""
+    with SPACE_LOCK:
+        if key in PREPARING or LOCKS[key].locked():
+            raise Unavailable("pending", time.monotonic()+3)
+        until, status, _ = check_state(key)
+        if until > time.monotonic() and (status == "fallback" or regular(ROOT / (key + ".pkg"))):
+            return
+        if len(PREPARING) >= 2:
+            raise Unavailable("busy", time.monotonic()+5)
+        PREPARING.add(key)
+
+    def warm():
+        try:
+            reader, _, _ = acquire(key, requested="bytes=0-0")
+            reader.close()
+        except OSError:
+            pass  # acquire caches the specific error and retry window.
+        finally:
+            with SPACE_LOCK:
+                PREPARING.discard(key)
+
+    try:
+        threading.Thread(target=warm).start()
+    except RuntimeError:
+        with SPACE_LOCK:
+            PREPARING.discard(key)
+        raise Unavailable("busy", time.monotonic()+5) from None
+    raise Unavailable("pending", time.monotonic()+3)
+
+
+def send_body(connection, file, start, length):
+    # socket.sendfile advances file.tell() even after a partial write.
+    # The immediate peer is Caddy. This cannot certify a browser save.
+    offset = HEADER + start
+    sent = 0
+    try:
+        file.seek(offset)
+        sent = connection.sendfile(file, offset=offset, count=length)
+    except OSError:
+        sent = max(0, min(length, file.tell()-offset))
+        raise
+    finally:
+        count(sent=sent, complete=int(sent == length), interrupted=int(sent != length))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -6588,19 +6893,30 @@ class Handler(BaseHTTPRequestHandler):
                 for _ in range((2 << 20) // BLOCK):
                     self.wfile.write(block)
             return
+        if self.command == "HEAD":
+            count(head=1)
         try:
             resume = self.headers.get("If-Range") if self.headers.get("Range") else None
+            if (self.command == "GET" and not resume and self.headers.get("Range")
+                    and self.headers.get("X-OneVPN-Prepare") == "1"):
+                prepare(key)
             file, (version, digest, size), status = acquire(key, self.command == "GET", resume,
                                                            self.headers.get("Range"))
-        except OSError:
-            reason = USAGE.get(key, {}).get("reason")
-            detail = REASONS[reason] + "。" if reason in ("disk", "quota") else ""
+        except OSError as error:
+            reason = error.reason if isinstance(error, Unavailable) else "busy" if isinstance(error, BlockingIOError) else "local"
+            if reason == "pending" and self.command == "GET":
+                count(preparing=1)
+            else:
+                count(unavailable=1)
+            detail = REASONS.get(reason, "无法核实安装包") + "。"
             body = (detail + "暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。").encode()
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            remaining = math.ceil(CHECKS.get(key, (0, ""))[0] - time.monotonic())
-            self.send_header("Retry-After", str(max(1, min(30, remaining))))
+            self.send_header("X-OneVPN-Reason", reason)
+            if reason not in ("disk", "oversize", "local"):
+                remaining = math.ceil(getattr(error, "until", 0) - time.monotonic())
+                self.send_header("Retry-After", str(max(1, remaining) if reason == "rate" else max(1, min(30, remaining))))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command == "GET":
@@ -6613,10 +6929,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 start, end = byte_range(partial, size) if partial else (0, size - 1)
             except ValueError:
+                count(invalid=1)
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
                 self.end_headers()
                 return
+            if self.command == "GET":
+                count(**{"partial" if partial else "full": 1})
             self.send_response(206 if partial else 200)
             if partial:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -6627,14 +6946,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "private, no-store")
             self.send_header("X-OneVPN-Cache", status)
+            self.send_header("X-OneVPN-Version", version)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("ETag", etag)
             self.send_header("Link", f'<https://github.com/{repo}/tree/v{version}>; rel="describedby"')
             self.end_headers()
             if self.command == "HEAD":
                 return
-            # socket.sendfile falls back to ordinary sends where needed.
-            self.connection.sendfile(file, offset=HEADER + start, count=length)
+            send_body(self.connection, file, start, length)
 
     do_HEAD = do_GET
 
@@ -6680,8 +6999,21 @@ class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
 
     def process_request(self, conn, address):
         if not self.slots.acquire(False):
+            count(busy=1)
             try:
-                conn.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 5\r\n\r\n")
+                # Do not close a Unix stream over unread headers. Caddy can
+                # otherwise see ECONNRESET and replace our 503 with a 502.
+                # Only the verified local peer can reach this bounded drain.
+                end = time.monotonic() + .2
+                head = bytearray()
+                while b"\r\n\r\n" not in head and len(head) < 65536:
+                    conn.settimeout(max(.001, end - time.monotonic()))
+                    part = conn.recv(8192)
+                    if not part or time.monotonic() >= end:
+                        break
+                    head.extend(part)
+                conn.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 5\r\nX-OneVPN-Reason: busy\r\n"
+                             b"Cache-Control: no-store\r\nContent-Length: 0\r\n\r\n")
             finally:
                 self.shutdown_request(conn)
             return
@@ -6702,6 +7034,7 @@ if __name__ == "__main__":
         raise SystemExit("systemd socket required")
     PERSIST = True
     start_cache()
+    BATCH = True
     with socket.socket(fileno=3) as listener:
         server = Server(listener.getsockname(), Handler)
         server.socket = listener
@@ -7067,6 +7400,8 @@ def check_cache():
             owned = {row["path"] for row in downloads.inventory(root)["files"]}
             if downloads.index(root):
                 owned.add(root / downloads.INDEX)
+            if downloads.read_totals(root / downloads.STATS):
+                owned.add(root / downloads.STATS)
             if any(p not in owned for p in root.iterdir()):
                 print("下载缓存有未确认归属的文件，将保留这些文件。")
 
@@ -7224,6 +7559,8 @@ def step(log):
                 downloads.trim(root, 0)
                 if downloads.index(root):
                     (root / downloads.INDEX).unlink()
+                if downloads.read_totals(root / downloads.STATS):
+                    (root / downloads.STATS).unlink()
     elif stage == "units":
         for name, stamp in log["refs"].items():
             if name not in ("hop.json", "ufw.json"):
@@ -8889,13 +9226,24 @@ def cache_command(args):
     scan = args.operation == "clean" or args.mib is not None
     proposed = 0
     for row in content["files"]:
-        victim = scan and content["used"] - proposed > keep
+        victim = scan and not row["busy"] and content["used"] - proposed > keep
         if victim:
             proposed += row["size"]
-        print("拟清理" if victim else "保留", row["path"].name, row["version"], row["size"], "字节")
+        label = "暂不可清" if row["busy"] else "拟清理" if victim else "保留"
+        print(label, row["path"].name, row["version"], row["size"], "字节")
     for key, row in sorted(content["usage"].items()):
         print(key, "命中", row["hits"], "回退", row["fallbacks"], "失败", row["failures"],
               "最近异常", downloads.REASONS[row["reason"]])
+    totals = content["totals"]
+    if totals:
+        print("匿名统计（近期请求可能尚未计入）")
+        for fields in (
+            (("opens", "获取对象"), ("damaged", "缓存校验失败"), ("rejected", "上游正文校验失败")),
+            (("head", "HEAD"), ("full", "GET 200"), ("partial", "GET 206"), ("invalid", "416"),
+             ("preparing", "准备中"), ("unavailable", "获取失败 503"), ("busy", "连接超限")),
+            (("sent", "发往网页服务的字节"), ("complete", "完整响应体"), ("interrupted", "传输中断")),
+        ):
+            print("  ".join(f"{label} {totals.get(key, 0)}" for key, label in fields))
     if not scan:
         return
     if args.plan:

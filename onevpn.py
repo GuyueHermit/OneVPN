@@ -1087,13 +1087,24 @@ def cache_command(args):
     scan = args.operation == "clean" or args.mib is not None
     proposed = 0
     for row in content["files"]:
-        victim = scan and content["used"] - proposed > keep
+        victim = scan and not row["busy"] and content["used"] - proposed > keep
         if victim:
             proposed += row["size"]
-        print("拟清理" if victim else "保留", row["path"].name, row["version"], row["size"], "字节")
+        label = "暂不可清" if row["busy"] else "拟清理" if victim else "保留"
+        print(label, row["path"].name, row["version"], row["size"], "字节")
     for key, row in sorted(content["usage"].items()):
         print(key, "命中", row["hits"], "回退", row["fallbacks"], "失败", row["failures"],
               "最近异常", downloads.REASONS[row["reason"]])
+    totals = content["totals"]
+    if totals:
+        print("匿名统计（近期请求可能尚未计入）")
+        for fields in (
+            (("opens", "获取对象"), ("damaged", "缓存校验失败"), ("rejected", "上游正文校验失败")),
+            (("head", "HEAD"), ("full", "GET 200"), ("partial", "GET 206"), ("invalid", "416"),
+             ("preparing", "准备中"), ("unavailable", "获取失败 503"), ("busy", "连接超限")),
+            (("sent", "发往网页服务的字节"), ("complete", "完整响应体"), ("interrupted", "传输中断")),
+        ):
+            print("  ".join(f"{label} {totals.get(key, 0)}" for key, label in fields))
     if not scan:
         return
     if args.plan:

@@ -56,11 +56,12 @@ class Browser(unittest.TestCase):
     def records(self):
         return Page(self.route()["handle"][0]["body"]).records
 
-    def test_b12_noscript_platform_headings(self):
+    def test_b12_basic_platform_headings(self):
         for key, title in (("win", "Windows"), ("android", "安卓"), ("ios", "iPhone 与 iPad"),
                            ("mac", "macOS"), ("linux", "Linux")):
             panel = portal.panel(key, True)
-            self.assertIn(f"<noscript><h2>{title} 客户端</h2></noscript>", panel)
+            self.assertIn(f'<h2 class="basic">{title} 客户端</h2>', panel)
+            self.assertNotIn("<noscript", panel)
             self.assertIn('class="get"', panel)
             self.assertIn('class="open"', panel)
 

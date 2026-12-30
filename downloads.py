@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import weakref
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -76,17 +77,27 @@ QUOTA = Path("/opt/onevpn/download-quota")
 BUDGET = 1 << 30
 INDEX = ".onevpn-cache-v1.json"
 STAGING = INDEX + ".tmp."
-PERSIST = False
+PERSIST = BATCH = DEFERRED = False
+STATS = ".onevpn-http-v1.json"
+COUNTERS = {"opens", "head", "full", "partial", "invalid", "unavailable", "preparing",
+            "sent", "complete", "interrupted", "damaged", "rejected", "busy"}
+TOTALS = {}
+LEGACY = {"oversize": "quota", "busy": "quota", "pending": "source", "rate": "source", "missing": "source"}
+WRITE_LOCK = threading.Lock()
+PREPARING = set()
 USAGE = {}
 INFLIGHT = {}
 READERS = weakref.WeakSet()
 REASONS = {"disk": "磁盘余量不足", "quota": "配额不足或缓存正在使用",
-           "source": "上游不可用或未通过校验", "local": "缓存文件异常", "": "无"}
+           "source": "上游不可用或未通过校验", "local": "缓存文件异常", "": "无",
+           "rate": "上游限流", "oversize": "单个安装包已超过总配额，配额不足",
+           "pending": "正在准备安装包", "missing": "当前发行尚未提供这个构建", "busy": "下载服务繁忙"}
 BLOCK = 256 * 1024
 MAX_SIZE = 200 << 20
 RESERVE = 128 << 20
 HEADER = 256
 TTL = 300
+NEGATIVE = 30
 LOCKS = {k: threading.Lock() for k in CLIENTS}
 CHECKS = {}
 VERIFIED = {}
@@ -155,28 +166,72 @@ def latest(key):
     return asset_info(key, release_metadata(CLIENTS[key][0]))
 
 
+class Unavailable(OSError):
+    def __init__(self, reason, until=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.until = until if until is not None else time.monotonic() + NEGATIVE
+
+
+def unavailable(error):
+    if isinstance(error, Unavailable):
+        return error
+    if isinstance(error, HTTPError) and error.code in (403, 429):
+        headers = error.headers or {}
+        retry = headers.get("Retry-After", "")
+        reset = headers.get("X-RateLimit-Reset", "")
+        delay = int(retry) if re.fullmatch("[0-9]{1,8}", retry) else 60
+        if re.fullmatch("[0-9]{1,12}", reset) and headers.get("X-RateLimit-Remaining") == "0":
+            delay = max(delay, math.ceil(int(reset) - time.time()))
+        return Unavailable("rate", time.monotonic() + max(1, delay))
+    return Unavailable("source")
+
+
 def current(key):
-    # A single release contains all six builds. Share validated metadata,
-    # never package bytes or request headers, across device choices.
+    # A missing build gets a short shared retry window. Successful builds
+    # keep their source expiry even when another architecture is unavailable.
     if CLIENTS[key][0] != ONECLASH:
         return latest(key)
     with RELEASE_LOCK:
         now = time.monotonic()
-        if now >= RELEASE_INFO.get("until", 0):
+        prior = RELEASE_INFO.get("assets", {})
+        if key in prior and now < RELEASE_INFO["until"]:
+            return prior[key]
+        if now < RELEASE_INFO.get("retry", 0):
+            raise Unavailable(RELEASE_INFO["reason"], RELEASE_INFO["retry"])
+        try:
+            release = release_metadata(ONECLASH)
+        except FETCH_ERRORS as exc:
+            failure = unavailable(exc)
+            RELEASE_INFO.update(reason=failure.reason, retry=failure.until)
+            raise failure from exc
+        assets = {}
+        for candidate in OFFICIAL.values():
             try:
-                release = release_metadata(ONECLASH)
-            except FETCH_ERRORS:
-                RELEASE_INFO.update(until=time.monotonic() + 15, assets={})
-                raise
-            assets = {}
-            for candidate in OFFICIAL.values():
-                try:
-                    assets[candidate] = asset_info(candidate, release)
-                except (ValueError, KeyError, AttributeError, TypeError):
-                    continue
-            RELEASE_INFO.update(until=time.monotonic() + (TTL if assets else 15), assets=assets)
-        # Missing/invalid packages do not get a direct URL.
-        return RELEASE_INFO["assets"][key]
+                assets[candidate] = asset_info(candidate, release)
+            except (ValueError, KeyError, AttributeError, TypeError):
+                continue
+        now = time.monotonic()
+        if assets:
+            RELEASE_INFO.update(until=now+TTL, assets=assets)
+        RELEASE_INFO.update(reason="missing", retry=now+NEGATIVE)
+        if key not in assets:
+            raise Unavailable("missing", RELEASE_INFO["retry"])
+        return assets[key]
+
+
+def check_state(key):
+    until, status, proof = CHECKS.get(key, (0, "cached", None))
+    if CLIENTS[key][0] == ONECLASH and RELEASE_INFO.get("assets"):
+        # An atomic dictionary snapshot is sufficient here. Do not block
+        # If-Range readers on a potentially slow metadata request.
+        known = RELEASE_INFO.get("assets", {}).get(key)
+        if status == "verified":
+            until = min(until, RELEASE_INFO.get("until", 0)) if proof == known else 0
+        elif (status == "fallback" and known and proof is None
+              and time.monotonic() < RELEASE_INFO.get("until", 0)):
+            until = 0
+    return until, status, proof
 
 
 def asset_url(key, version):
@@ -193,6 +248,10 @@ def official_url(route):
     return asset_url(key, version)
 
 
+class Damaged(ValueError):
+    """Positive proof of a bad payload, distinct from an unreadable file."""
+
+
 def check_stream(source, key, info, dest=None, *, blocks=None):
     remaining = info[2]
     deadline = time.monotonic() + 180
@@ -201,29 +260,31 @@ def check_stream(source, key, info, dest=None, *, blocks=None):
     prefix = trailer = b""
     while remaining:
         chunk = source.read(min(BLOCK, remaining))
-        if not chunk or time.monotonic() > deadline:
-            raise ValueError("incomplete transfer")
+        if time.monotonic() > deadline:
+            raise TimeoutError("transfer timeout")
+        if not chunk:
+            raise Damaged("incomplete transfer")
         if magic == DMG:
             trailer = (trailer + chunk[-512:])[-512:]
         elif len(prefix) < len(magic):
             prefix = (prefix + chunk[:len(magic)])[:len(magic)]
             if not magic.startswith(prefix):
-                raise ValueError("unexpected package format")
+                raise Damaged("unexpected package format")
         h.update(chunk)
         if blocks is not None:
             # Only used with a buffered, regular local file. Build this index
             # in the same pass that authenticates the complete release digest.
             if len(chunk) != min(BLOCK, remaining):
-                raise ValueError("short cache block")
+                raise Damaged("short cache block")
             blocks.append(hashlib.sha256(chunk).digest())
         if dest:
             dest.write(chunk)
         remaining -= len(chunk)
     if (magic == DMG and (len(trailer) != 512 or not trailer.startswith(DMG))) or (
             magic != DMG and prefix != magic):
-        raise ValueError("unexpected package format")
+        raise Damaged("unexpected package format")
     if source.read(1) or h.hexdigest() != info[1]:
-        raise ValueError("package digest mismatch")
+        raise Damaged("package digest mismatch")
 
 
 def signature(f):
@@ -362,27 +423,75 @@ def read_index(path):
         return {}
 
 
-def save_index():
-    if not PERSIST:
-        return
-    # Statistics are best effort and never determine authenticity.
-    path = ROOT / INDEX
+def read_totals(path):
+    if not regular(path) or path.stat().st_size > 4096:
+        return {}
     try:
-        if (path.is_symlink() or path.exists()) and not index(ROOT):
+        data = json.loads(path.read_bytes())
+        if (data.keys() == {"format", "counts"} and data["format"] == "OneVPN-http-1"
+                and data["counts"].keys() <= COUNTERS
+                and all(type(v) is int and 0 <= v < 2**64 for v in data["counts"].values())):
+            return data
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        pass
+    return {}
+
+
+def write_snapshot(target, key, data, reader):
+    # Never replace unrecognized files. Losing recent counters on a crash is
+    # acceptable. Authenticity and hard limits never depend on a snapshot.
+    path = ROOT / target
+    try:
+        if (path.is_symlink() or path.exists()) and not reader(path):
             return
-        fd, name = tempfile.mkstemp(dir=ROOT, prefix=STAGING + "index.")
+        fd, name = tempfile.mkstemp(dir=ROOT, prefix=STAGING + key + ".")
         tmp = Path(name)
         try:
             with os.fdopen(fd, "w", encoding="ascii") as f:
-                json.dump(dict(format="OneVPN-cache-1", usage=USAGE, pending=INFLIGHT,
-                               detached=sum(active().values())), f)
-                f.flush()
-                os.fsync(f.fileno())
+                json.dump(data, f, separators=(",", ":"))
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def flush_index():
+    global DEFERRED
+    with WRITE_LOCK:
+        with SPACE_LOCK:
+            DEFERRED = False
+            # Keep the strict v2.7.0 LRU schema readable after a downgrade.
+            usage = {k: dict(v, reason=LEGACY.get(v["reason"], v["reason"])) for k, v in USAGE.items()}
+            state = dict(format="OneVPN-cache-1", usage=usage, pending=dict(INFLIGHT),
+                         detached=sum(active().values()))
+            counts = dict(TOTALS)
+        write_snapshot(INDEX, "index", state, read_index)
+        if counts:
+            write_snapshot(STATS, "http", dict(format="OneVPN-http-1", counts=counts), read_totals)
+
+
+def save_index():
+    global DEFERRED
+    if not PERSIST:
+        return
+    if not BATCH:
+        return flush_index()
+    # All mutations run under SPACE_LOCK. At most one more batch can queue
+    # behind an in-progress write. No disk wait on request threads.
+    if not DEFERRED:
+        DEFERRED = True
+        try:
+            threading.Timer(.25, flush_index).start()
+        except RuntimeError:
+            DEFERRED = False
+
+
+def count(**increments):
+    with SPACE_LOCK:
+        for key, amount in increments.items():
+            TOTALS[key] = min(2**64-1, TOTALS.get(key, 0)+amount)
+        save_index()
 
 
 def note(key, hit, fallback, failed, reason=""):
@@ -392,6 +501,7 @@ def note(key, hit, fallback, failed, reason=""):
         row["fallbacks"] += int(fallback)
         row["failures"] += int(failed)
         if not failed:
+            TOTALS["opens"] = TOTALS.get("opens", 0) + 1
             # Filesystems with coarse clocks and clock corrections must not reorder hits.
             row["used"] = max(time.time_ns(), max(r["used"] for r in USAGE.values()) + 1)
         if reason or not (failed or fallback):
@@ -426,12 +536,14 @@ def inventory(root, external=False, locked=False):
                     version, stamp = item
                     files.append(dict(key=key, path=path, version=version, size=stamp[2], stamp=stamp,
                                       used=usage.get(key, {}).get("used", stamp[3]) if ext == ".pkg" else 0,
-                                      busy=stamp[:2] in live or LOCKS[key].locked() or key in pending))
+                                      busy=(external and busy) or stamp[:2] in live or LOCKS[key].locked()
+                                      or key in pending))
                     if ext == ".part" and key in pending:
                         pending[key] = max(0, pending[key] - stamp[2])
         used = sum(row["size"] for row in files) + sum(pending.values()) + detached
         return dict(used=used, reserved=sum(pending.values()), detached=detached, busy=busy,
-                    files=sorted(files, key=lambda r: r["used"]), usage=usage)
+                    files=sorted(files, key=lambda r: r["used"]), usage=usage,
+                    totals=read_totals(root / STATS).get("counts", {}) if external else dict(TOTALS))
 
 
 def discard(row):
@@ -466,6 +578,7 @@ def clean(root):
 def start_cache():
     with lease(ROOT, exclusive=True):
         USAGE.update(index(ROOT).get("usage", {}))
+        TOTALS.update(read_totals(ROOT / STATS).get("counts", {}))
         try:
             budget = limit()
         except (OSError, ValueError):
@@ -479,7 +592,7 @@ def start_cache():
             if not match or not regular(path):
                 continue
             key = match[1]
-            if ((key == "index" and read_index(path)) or
+            if ((key == "index" and read_index(path)) or (key == "http" and read_totals(path)) or
                     (key in CLIENTS and path.stat().st_size == HEADER and metadata(path, key))):
                 path.unlink()
         for row in inventory(ROOT)["files"]:
@@ -491,16 +604,19 @@ def start_cache():
         save_index()
 
 
-class NoSpace(OSError):
+class NoSpace(Unavailable):
     pass
 
 
 def reserve(key, charge):
     global RESERVED
+    budget = limit()
+    if charge > budget:
+        raise NoSpace("oversize")
     if shutil.disk_usage(ROOT).free < RESERVED + charge + RESERVE:
         raise NoSpace("disk")
     contents = inventory(ROOT)
-    need = contents["used"] + charge - limit()
+    need = contents["used"] + charge - budget
     victims = [r for r in contents["files"] if r["key"] != key and not r["busy"]]
     if need > sum(r["size"] for r in victims):
         raise NoSpace("quota")
@@ -539,10 +655,10 @@ def check_cached_blocks(f, info, blocks, requested, resume):
     for i in range(first, last + 1):
         chunk = f.read(min(BLOCK, size - i * BLOCK))
         if hashlib.sha256(chunk).digest() != blocks[i]:
-            raise ValueError("cache block changed")
+            raise Damaged("cache block changed")
 
 
-def cached(path, key, requested=None, resume=None):
+def cached(path, key, requested=None, resume=None, *, damaged=None):
     try:
         if not regular(path):
             return None
@@ -563,7 +679,11 @@ def cached(path, key, requested=None, resume=None):
                 raise ValueError("cache changed")
             VERIFIED[key] = (stamp, info, tuple(blocks))
             return info
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        if isinstance(error, Damaged):
+            count(damaged=1)
+            if damaged is not None:
+                damaged.append((stamp, info))
         # After any observed damage, only full verification can restore trust.
         VERIFIED.pop(key, None)
         return None
@@ -586,6 +706,33 @@ def begin_part(path, info):
         staging.unlink(missing_ok=True)
 
 
+def retire_damaged(path, key, evidence, charge):
+    # Only reclaim a recognisable, corrupt and idle object. Re-read it
+    # before removal in case its bytes changed within a single stat tick.
+    stamp, info = evidence
+    if metadata(path, key) != (info[0], stamp):
+        raise Unavailable("local")
+    with SPACE_LOCK:
+        if stamp[:2] in active():
+            raise Unavailable("busy")
+        if charge > limit():
+            raise NoSpace("oversize")
+    with path.open("rb") as f:
+        if signature(f) != stamp or tuple(json.loads(f.read(HEADER))) != info:
+            raise Unavailable("local")
+        try:
+            check_stream(f, key, info)
+        except Damaged:
+            if signature(f) != stamp:
+                raise Unavailable("local")
+        else:
+            raise Unavailable("local")
+    with SPACE_LOCK:
+        if stamp[:2] in active():
+            raise Unavailable("busy")
+        discard(dict(key=key, path=path, version=info[0], stamp=stamp, size=stamp[2]))
+
+
 def replace(path, key, info):
     validate(info, key)
     url = asset_url(key, info[0])
@@ -596,10 +743,11 @@ def replace(path, key, info):
     global RESERVED
     charge = info[2] + HEADER
     with SPACE_LOCK:
-        if path.is_symlink() or path.exists() and not metadata(path, key):
-            raise OSError("unrecognized cache object")
+        original = metadata(path, key)
+        if path.is_symlink() or path.exists() and not original:
+            raise Unavailable("local")
         if tmp.is_symlink() or tmp.exists() and not metadata(tmp, key):
-            raise OSError("unrecognized cache part")
+            raise Unavailable("local")
         tmp.unlink(missing_ok=True)
         reserve(key, charge)
     created = False
@@ -608,10 +756,16 @@ def replace(path, key, info):
         created = True
         with tmp.open("ab") as out:
             with fetch(url) as response:
-                check_stream(response, key, info, out)
+                try:
+                    check_stream(response, key, info, out)
+                except Damaged:
+                    count(rejected=1)
+                    raise
             out.flush()
             os.fsync(out.fileno())
         with SPACE_LOCK:
+            if path.is_symlink() or metadata(path, key) != original or original is None and path.exists():
+                raise Unavailable("local")
             os.replace(tmp, path)
             created = False
             RESERVED -= INFLIGHT.pop(key)
@@ -635,35 +789,68 @@ def acquire(key, refresh=True, resume=None, requested=None):
     path = ROOT / (key + ".pkg")
     with LOCKS[key], contextlib.ExitStack() as guards:
         guards.enter_context(lease(ROOT))
-        old = cached(path, key, requested, resume)
-        previous = old
-        reason = ""
-        until, status = CHECKS.get(key, (0, "cached"))
-        # Resume the exact verified object even when a long download crosses
-        # a metadata refresh boundary. An unmatched If-Range still gets a full response.
-        if old and resume == '"' + old[1] + '"':
-            refresh = False
-        if refresh and (time.monotonic() >= until or (old is None and status == "verified")):
+        until, status, proof = check_state(key)
+        now = time.monotonic()
+        reason = USAGE.get(key, {}).get("reason", "") if status == "fallback" else ""
+        damaged = []
+        # For normal GETs fetch expired metadata before the only cache pass.
+        # An explicit If-Range must prefer its old, still-verified object.
+        looked_up, failure, info = False, None, None
+        if refresh and not resume and now >= until:
+            looked_up = True
             try:
                 info = current(key)
+            except FETCH_ERRORS as error:
+                failure = unavailable(error)
+        old = cached(path, key, requested, resume, damaged=damaged)
+        previous = old
+        if old and resume == '"' + old[1] + '"':
+            refresh = False
+        if refresh and (looked_up or now >= until or (status == "verified" and old != proof)):
+            replacing = False
+            try:
+                if failure:
+                    raise failure
+                if not looked_up:
+                    info = current(key)
                 if old and validate(info, key) < validate(old, key):
-                    raise ValueError("refusing downgrade")
+                    raise Unavailable("source")
                 if old != info:
+                    if damaged:
+                        retire_damaged(path, key, damaged[0], info[2]+HEADER)
+                    elif not old and (path.exists() or path.is_symlink()):
+                        raise Unavailable("local")
+                    replacing = True
                     replace(path, key, info)
-                status = "verified"
+                    old = cached(path, key, requested, resume)
+                    if old != info:
+                        raise Unavailable("local")
+                elif not looked_up:
+                    # A delayed mismatched resume queried the upstream after
+                    # checking local bytes. Do not trust a stale stat alone.
+                    old = cached(path, key, requested, resume)
+                status, until, reason = "verified", time.monotonic() + TTL, ""
+                if CLIENTS[key][0] == ONECLASH:
+                    until = min(until, RELEASE_INFO.get("until", until))
             except FETCH_ERRORS as exc:
-                status = "fallback"
-                reason = str(exc) if isinstance(exc, NoSpace) else "source"
-            CHECKS[key] = (time.monotonic() + (TTL if status == "verified" else 30), status)
-            old = cached(path, key, requested, resume)
+                issue = unavailable(exc)
+                status, until, reason = "fallback", issue.until, issue.reason
+                if replacing and old:
+                    old = cached(path, key, requested, resume)
+            CHECKS[key] = (until, status, info)
+            proof = info
         if not old:
-            note(key, False, False, True, reason)
-            raise OSError("no verified download")
+            reason = reason or ("local" if damaged else "pending")
+            if refresh:
+                note(key, False, False, True, reason)
+            raise Unavailable(reason, until)
+        if status == "verified" and (old != proof or check_state(key)[0] <= time.monotonic()):
+            status = "cached"
         file = Reader(path, guards)
         if signature(file) != VERIFIED[key][0]:
             file.close()
             note(key, False, False, True, "local")
-            raise OSError("cache changed")
+            raise Unavailable("local")
         file.guard = guards.pop_all()
         note(key, previous == old, status == "fallback", False, reason)
         return file, old, status
@@ -679,6 +866,52 @@ def byte_range(value, size):
     if start > end:
         raise ValueError
     return start, end
+
+
+def prepare(key):
+    """Opt-in cold GET. Polls never queue behind a network read or consume a second worker."""
+    with SPACE_LOCK:
+        if key in PREPARING or LOCKS[key].locked():
+            raise Unavailable("pending", time.monotonic()+3)
+        until, status, _ = check_state(key)
+        if until > time.monotonic() and (status == "fallback" or regular(ROOT / (key + ".pkg"))):
+            return
+        if len(PREPARING) >= 2:
+            raise Unavailable("busy", time.monotonic()+5)
+        PREPARING.add(key)
+
+    def warm():
+        try:
+            reader, _, _ = acquire(key, requested="bytes=0-0")
+            reader.close()
+        except OSError:
+            pass  # acquire caches the specific error and retry window.
+        finally:
+            with SPACE_LOCK:
+                PREPARING.discard(key)
+
+    try:
+        threading.Thread(target=warm).start()
+    except RuntimeError:
+        with SPACE_LOCK:
+            PREPARING.discard(key)
+        raise Unavailable("busy", time.monotonic()+5) from None
+    raise Unavailable("pending", time.monotonic()+3)
+
+
+def send_body(connection, file, start, length):
+    # socket.sendfile advances file.tell() even after a partial write.
+    # The immediate peer is Caddy. This cannot certify a browser save.
+    offset = HEADER + start
+    sent = 0
+    try:
+        file.seek(offset)
+        sent = connection.sendfile(file, offset=offset, count=length)
+    except OSError:
+        sent = max(0, min(length, file.tell()-offset))
+        raise
+    finally:
+        count(sent=sent, complete=int(sent == length), interrupted=int(sent != length))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -713,19 +946,30 @@ class Handler(BaseHTTPRequestHandler):
                 for _ in range((2 << 20) // BLOCK):
                     self.wfile.write(block)
             return
+        if self.command == "HEAD":
+            count(head=1)
         try:
             resume = self.headers.get("If-Range") if self.headers.get("Range") else None
+            if (self.command == "GET" and not resume and self.headers.get("Range")
+                    and self.headers.get("X-OneVPN-Prepare") == "1"):
+                prepare(key)
             file, (version, digest, size), status = acquire(key, self.command == "GET", resume,
                                                            self.headers.get("Range"))
-        except OSError:
-            reason = USAGE.get(key, {}).get("reason")
-            detail = REASONS[reason] + "。" if reason in ("disk", "quota") else ""
+        except OSError as error:
+            reason = error.reason if isinstance(error, Unavailable) else "busy" if isinstance(error, BlockingIOError) else "local"
+            if reason == "pending" and self.command == "GET":
+                count(preparing=1)
+            else:
+                count(unavailable=1)
+            detail = REASONS.get(reason, "无法核实安装包") + "。"
             body = (detail + "暂时无法获取已校验的安装包。请返回上一页，打开「下载帮助」前往官方发布页，或稍后再试。").encode()
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            remaining = math.ceil(CHECKS.get(key, (0, ""))[0] - time.monotonic())
-            self.send_header("Retry-After", str(max(1, min(30, remaining))))
+            self.send_header("X-OneVPN-Reason", reason)
+            if reason not in ("disk", "oversize", "local"):
+                remaining = math.ceil(getattr(error, "until", 0) - time.monotonic())
+                self.send_header("Retry-After", str(max(1, remaining) if reason == "rate" else max(1, min(30, remaining))))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command == "GET":
@@ -738,10 +982,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 start, end = byte_range(partial, size) if partial else (0, size - 1)
             except ValueError:
+                count(invalid=1)
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
                 self.end_headers()
                 return
+            if self.command == "GET":
+                count(**{"partial" if partial else "full": 1})
             self.send_response(206 if partial else 200)
             if partial:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -752,14 +999,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "private, no-store")
             self.send_header("X-OneVPN-Cache", status)
+            self.send_header("X-OneVPN-Version", version)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("ETag", etag)
             self.send_header("Link", f'<https://github.com/{repo}/tree/v{version}>; rel="describedby"')
             self.end_headers()
             if self.command == "HEAD":
                 return
-            # socket.sendfile falls back to ordinary sends where needed.
-            self.connection.sendfile(file, offset=HEADER + start, count=length)
+            send_body(self.connection, file, start, length)
 
     do_HEAD = do_GET
 
@@ -805,8 +1052,21 @@ class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
 
     def process_request(self, conn, address):
         if not self.slots.acquire(False):
+            count(busy=1)
             try:
-                conn.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 5\r\n\r\n")
+                # Do not close a Unix stream over unread headers. Caddy can
+                # otherwise see ECONNRESET and replace our 503 with a 502.
+                # Only the verified local peer can reach this bounded drain.
+                end = time.monotonic() + .2
+                head = bytearray()
+                while b"\r\n\r\n" not in head and len(head) < 65536:
+                    conn.settimeout(max(.001, end - time.monotonic()))
+                    part = conn.recv(8192)
+                    if not part or time.monotonic() >= end:
+                        break
+                    head.extend(part)
+                conn.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 5\r\nX-OneVPN-Reason: busy\r\n"
+                             b"Cache-Control: no-store\r\nContent-Length: 0\r\n\r\n")
             finally:
                 self.shutdown_request(conn)
             return
@@ -827,6 +1087,7 @@ if __name__ == "__main__":
         raise SystemExit("systemd socket required")
     PERSIST = True
     start_cache()
+    BATCH = True
     with socket.socket(fileno=3) as listener:
         server = Server(listener.getsockname(), Handler)
         server.socket = listener

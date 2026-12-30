@@ -25,7 +25,63 @@ SYSTEMS = {
 }
 
 
-def test(browser, device, width, *, script=True):
+def check_text(page, active):
+    """Computed colors including the lightest button stop under hover and 2x text."""
+    def luminance(rgb):
+        s = [v / 255 for v in rgb]
+        return sum(w * (v / 12.92 if v <= .04045 else ((v+.055) / 1.055) ** 2.4)
+                   for v, w in zip(s, (.2126, .7152, .0722)))
+
+    def check(fg, bg):
+        a, b = sorted([luminance(fg), luminance(bg)])
+        assert (b+.05)/(a+.05) >= 4.5, (fg, bg)
+
+    for theme in ("light", "dark"):
+        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+        for name in ("get", "open"):
+            link = active.locator("a." + name)
+            link.hover()
+            colors = link.evaluate(r"""e => {
+                const s = getComputedStyle(e);
+                return [...s.backgroundImage.matchAll(/rgb\(([\d, ]+)\)/g)].map(m =>
+                    m[1].split(',').map(n=>Math.min(255, Math.ceil(Number(n)*1.04))));
+            }""")
+            assert len(colors) >= 2
+            for color in colors:
+                check([255, 255, 255], color)
+            link.focus()
+            page.keyboard.press("Tab")
+            page.keyboard.press("Shift+Tab")
+            # WebKit may skip links in native tab order. Keep the keyboard
+            # modality and set focus on the link under test in every engine.
+            link.focus()
+            assert link.evaluate("e=>e===document.activeElement && parseFloat(getComputedStyle(e).outlineWidth)>=2")
+        for name in (".tip", ".guide", ".intro p", ".method", "h2 b", ".import h2 b", "#copy", ".official"):
+            item = active.locator(name).first
+            if not item.is_visible():
+                continue
+            check(*item.evaluate(r"""e => {
+                const rgb = c => c.match(/\d+/g).slice(0,3).map(Number);
+                const fg = rgb(getComputedStyle(e).color);
+                while (getComputedStyle(e).backgroundColor.endsWith(', 0)')) e = e.parentElement;
+                return [fg, rgb(getComputedStyle(e).backgroundColor)];
+            }"""))
+    page.set_viewport_size({"width": 320, "height": 900})
+    for scale in (15, 30):
+        page.evaluate("px=>document.documentElement.style.fontSize=px+'px'", scale)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for name in (".get", ".open", "h2", ".guide", ".tip", ".alternative", ".intro", ".switch", "#copy"):
+            for box in active.locator(name).all():
+                if not box.is_visible():
+                    continue
+                assert box.evaluate("""e=>{
+                    const rect=e.getBoundingClientRect();
+                    return rect.left>=-1 && rect.right<=innerWidth+1 &&
+                        e.scrollHeight<=e.clientHeight+2 && e.scrollWidth<=e.clientWidth+2;
+                }"""), (scale, name)
+
+
+def test(browser, device, width, *, script=True, fault=None, typography=False):
     cfg = dict(host="onevpn.test", ports=profiles.PORTS, naive=True, naive_port=22343,
                nodes=profiles.RECOMMENDED)
     html = profiles.import_route(cfg, "browser-test")["handle"][0]
@@ -38,10 +94,17 @@ def test(browser, device, width, *, script=True):
         key = urlsplit(url).path.split("/")[-1]
         if url == "https://onevpn.test/assets/" + key and key in portal.ASSETS:
             assert "referer" not in route.request.headers
+            if url.endswith(portal.SCRIPT):
+                if fault == "missing":
+                    return route.fulfill(status=404, body="")
+                if fault == "integrity":
+                    return route.fulfill(body="window.corrupt=true", content_type="text/javascript")
             return route.fulfill(body=portal.ASSETS[key], content_type=portal.MIME[key.split(".")[-1]],
                                  headers={"Referrer-Policy": "no-referrer"})
         if url.startswith(BASE) and key == "speed":
             speed.append(url)
+            if len(speed) == 3:
+                return route.fulfill(status=503, body="")
             return route.fulfill(body=bytes((2 << 20) if len(speed) == 1 else 2048))
         if not url.startswith(BASE) or key not in assets:
             errors.append(url)
@@ -64,6 +127,9 @@ def test(browser, device, width, *, script=True):
             if (a) { event.preventDefault(); window.chosen = a.getAttribute('href'); }
           }, true);
         """)
+        if fault == "interrupt":
+            ctx.add_init_script("Object.defineProperty(performance, 'getEntriesByType', "
+                                "{value: () => {throw Error('startup interrupted')}})")
         page = ctx.new_page()
         page.set_default_timeout(5000)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -98,14 +164,25 @@ def test(browser, device, width, *, script=True):
             assert first.locator("h3 em").inner_text() == "推荐"
             assert "全局路由" in first.locator(".guide").inner_text()
             assert "通用订阅" in first.locator(".tip").inner_text()
-        if not script:
+        if not script or fault:
+            assert page.locator(".enhanced").count() == 0
+            assert not page.evaluate("!!window.corrupt")
+            assert "clash.yaml" in page.locator("p.basic:visible").inner_text()
             assert page.locator(".panel:visible").count() == len(portal.SYSTEMS)
             assert page.locator("#copy").is_hidden()
             titles = {"win": "Windows", "android": "安卓", "ios": "iPhone 与 iPad",
                       "mac": "macOS", "linux": "Linux"}
             for key, label in titles.items():
                 panel = page.locator("#" + key)
-                assert panel.locator("noscript h2, :scope > h2").first.inner_text() == label + " 客户端"
+                assert panel.locator("h2.basic:visible").inner_text() == label + " 客户端"
+                if key != "ios":
+                    panel.locator("details.basic summary").click()
+                    if key == "linux":
+                        assert panel.locator('a[download][href$="-rpm"]:visible').count() > 0
+                    if key == "win":
+                        assert panel.locator('a[href="windows-oneclash-arm64"]:visible').count()
+                    if key == "android":
+                        assert panel.locator('a[href="android-oneclash-universal"]:visible').count()
                 _, arches, apps = portal.SYSTEMS[key]
                 assert panel.locator("a.open").count() == len(apps)
                 for app, targets in apps.items():
@@ -118,9 +195,12 @@ def test(browser, device, width, *, script=True):
                         assert len(targets) == len(arches)
                         assert all(panel.locator(f'a[download][href="{n}"]').count() for n in targets if n)
             return
+        assert not page.locator(".basic:visible").count()
         assert page.locator(".panel:visible").get_attribute("id") == platform
         active = page.locator(".panel:visible article:visible")
         assert active.count() == 1
+        if typography:
+            return check_text(page, active)
         assert active.get_attribute("data-app") == portal.recommended(platform)
         if platform == "ios":
             assert active.get_attribute("data-app") == "sr"
@@ -133,6 +213,8 @@ def test(browser, device, width, *, script=True):
             assert active.get_attribute("data-app") == "oc"
             expected = "windows-oneclash-amd64" if device == "win" else "android-oneclash-universal"
             assert active.locator(".get").get_attribute("href") == expected
+            assert active.locator("a.release:visible").get_attribute("href") == (
+                "https://github.com/GuyueHermit/OneClash/releases/latest")
             if width > 740:
                 first = active.locator(".get").bounding_box()
                 second = active.locator(".open").bounding_box()
@@ -155,10 +237,10 @@ def test(browser, device, width, *, script=True):
                 assert page.locator("nav a:focus").get_attribute("id") == "tab-" + target
                 assert page.locator(".panel:visible").get_attribute("id") == target
             page.click(".help-link")
-            for message in ("Mbps", "未完成"):
+            for message in ("Mbps", "暂不可用", "服务繁忙"):
                 page.click("#speed")
                 page.locator("output").filter(has_text=message).wait_for()
-            assert len(speed) == 2 and all("ignore" not in url for url in speed)
+            assert len(speed) == 3 and all("ignore" not in url for url in speed)
         seen = set()
         panel = page.locator("#" + platform)
         _, arches, apps = portal.SYSTEMS[platform]
@@ -264,6 +346,9 @@ if __name__ == "__main__":
                 assert keys == set(downloads.CLIENTS)
                 test(browser, "mac", 800, script=False)
                 test(browser, "ios", 320, script=False)
+                test(browser, "win", 1000, typography=True)
+                for error in ("missing", "integrity", "interrupt"):
+                    test(browser, "win", 375, fault=error)
                 print("PASS", engine, len(keys), "packages, all platforms, copy, import and speed")
             finally:
                 browser.close()

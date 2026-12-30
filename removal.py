@@ -136,6 +136,8 @@ def check_cache():
             owned = {row["path"] for row in downloads.inventory(root)["files"]}
             if downloads.index(root):
                 owned.add(root / downloads.INDEX)
+            if downloads.read_totals(root / downloads.STATS):
+                owned.add(root / downloads.STATS)
             if any(p not in owned for p in root.iterdir()):
                 print("下载缓存有未确认归属的文件，将保留这些文件。")
 
@@ -293,6 +295,8 @@ def step(log):
                 downloads.trim(root, 0)
                 if downloads.index(root):
                     (root / downloads.INDEX).unlink()
+                if downloads.read_totals(root / downloads.STATS):
+                    (root / downloads.STATS).unlink()
     elif stage == "units":
         for name, stamp in log["refs"].items():
             if name not in ("hop.json", "ufw.json"):
