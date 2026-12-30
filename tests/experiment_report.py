@@ -1,4 +1,4 @@
-"""Audit and reduce the v2.7.0 lab archive. Offline, standard library only."""
+"""Audit and reduce historical and current isolated lab measurements. Standard library only."""
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -14,15 +14,12 @@ import experiment as ex
 
 
 COHORTS = ("formal", "control", "repeat", "pilot")
-SERIES = {"decisions", "probes", "requests", "resources"}
+SERIES = {"decisions", "probes", "requests", "resources", "history", "receipts"}
 ROUTES = {"naive-https", "naive-quic", "reality", "trojan", "hy2"}
-NUMBERS = set("""calibration_n cpu_s cutoff_ms delay_samples dns_drops effective_ms failback_ms
+NUMBERS = set("""warm_probes warm_requests warm_ms restore_start_ms calibration_n cpu_s cutoff_ms delay_samples dns_drops effective_ms failback_ms
     false_switches fault_switches injection_since_start_s long_interrupted longest_failed_run
     measured_jitter_ms measured_loss_pct measured_rtt_ms oscillations outside_tolerance peak_rss_mib
     phase_since_probe_ms probe_bytes probe_count recovery_ms restored_ms sustained_ms wall_s""".split())
-FAILURES = {"", "no_priority_return", "unexpected_route", "dns_not_exercised", "no_warm_route",
-            "no_sustained_alternate", "no_post_fault_route", "worker_deadline", "worker_start",
-            "transport_RuntimeError"}
 HASH = re.compile("[0-9a-f]{64}")
 
 
@@ -36,14 +33,23 @@ def number(value):
 
 
 def inspect_env(row, cohort):
+    require(row.get("event") == "environment" and ("study" in row) == (cohort == "study"),
+            "mixed or unidentified study")
     fields = set("arch binaries cpus design formal_trials groups kernel limits profile_digest python seed version worker_sha256".split())
+    if "study" in row:
+        fields.add("study")
+        s = row["study"]
+        require(isinstance(s, dict) and set(s) == {"probe", "windows"} and s["probe"] in ("http", "https")
+                and s["windows"] in (2, 6) and row["design"] == ex.DESIGN, "invalid study")
     info = {k: row[k] for k in fields}
     require(set(row) <= fields | {"event", "config", "readiness_sha256"}
             and row["config"] == ex.digest(info), "unrecognized environment")
     require(row["groups"] == ex.settings() and row["limits"] == ex.LIMITS
             and row["profile_digest"] == ex.digest(row["groups"])
-            and row["version"] == ex.onevpn.VERSION and row["design"] == ex.DESIGN
-            and row["formal_trials"] == ex.TOTAL and row["seed"] == (271 if cohort == "repeat" else 270),
+            and (row["version"], row["design"]) in {(ex.onevpn.VERSION, ex.DESIGN), ("v2.7.0", 3)}
+            and row["formal_trials"] == ex.TOTAL and type(row["seed"]) is int
+            and (0 <= row["seed"] < 2**31 if row["design"] == ex.DESIGN and cohort == "study"
+                 else row["seed"] == (271 if cohort == "repeat" else 270)),
             "different design, strategy or seed")
     require(row["arch"] == "x86_64" and re.fullmatch(r"[0-9.-]+cloud-amd64", row["kernel"])
             and re.fullmatch(r"3\.\d+\.\d+", row["python"]) and type(row["cpus"]) is int
@@ -54,7 +60,8 @@ def inspect_env(row, cohort):
 
 def inspect_start(row, env, cohort):
     args = [row[k] for k in ("engine", "policy", "rtt_ms", "loss_pct", "jitter_ms", "fault", "interval_s", "repeat")]
-    options = ex.CONTROLS if cohort == "control" else ex.FAULTS + ex.CONTROLS if cohort == "pilot" else ex.FAULTS
+    options = (ex.CONTROLS if cohort == "control" else ex.FAULTS + ex.CONTROLS
+               if cohort in ("pilot", "study") else ex.FAULTS)
     ranges = (ex.ENGINES, ex.POLICIES, ex.RTT, ex.LOSS, ex.JITTER, options, ex.INTERVALS,
               range(3 if cohort == "pilot" else ex.N))
     require(all(v in choices for v, choices in zip(args, ranges)) and type(row["attempt"]) is int,
@@ -74,16 +81,33 @@ def inspect_result(row, start):
                 "unexpected interruption record")
         return
     require(row["event"] == "result" and all(k == "event" or row[k] == v for k, v in start.items())
-            and set(row) <= set(start) | SERIES | NUMBERS | {"outcome", "reason", "targets", "long_route", "victim"}
-            and row["outcome"] in ("ok", "timeout", "failed", "blocked") and row["reason"] in FAILURES,
+            and set(row) <= set(start) | SERIES | NUMBERS | {"outcome", "reason", "targets", "long_route", "victim", "flags"}
+            and row["outcome"] in ("ok", "timeout", "failed", "blocked")
+            and isinstance(row["reason"], str) and row["reason"] in ex.FAILURES,
             "unexpected measurement or mismatched attempt")
     require(all(row[k] is None or number(row[k]) for k in NUMBERS & row.keys())
-            and row["wall_s"] >= 0, "invalid numerical value")
+            and number(row["wall_s"]) and row["wall_s"] >= 0, "invalid numerical value")
+    if ex.WARM.intersection(row):
+        require(ex.WARM <= row.keys() and type(row["warm_probes"]) is type(row["warm_requests"]) is int
+                and min(row["warm_probes"], row["warm_requests"]) >= 0 and number(row["warm_ms"])
+                and 0 <= row["warm_ms"] <= (row["interval_s"]+15)*1000, "invalid warmup")
+        require(ex.warmup(row) != "insufficient" or row["outcome"] in ("blocked", "failed"), "warmup not admitted")
+    if "flags" in row:
+        require(row["flags"] == ex.issues(row), "inconsistent failure flags")
+    if "history" in row or "receipts" in row:
+        require("history" in row and "receipts" in row
+                and all(number(t) and n in ROUTES and code in (204, 503) and reuse in (0, 1)
+                        for t, n, code, reuse in row["receipts"])
+                and all(number(t) and set(routes) == ROUTES
+                        and all(len(items) <= 4 and all(number(at) and number(delay) for at, delay in items)
+                                for items in routes.values()) for t, routes in row["history"]), "bad probe history")
     if not SERIES.intersection(row):
-        require(row["outcome"] != "ok" and not ({"victim", "targets", "long_route"} & row.keys()),
+        require(row["outcome"] != "ok" and not ({"victim", "targets", "long_route", "cutoff_ms"} & row.keys()),
                 "missing observation")
         return
-    require(row["victim"] in ROUTES and set(row["targets"]) <= ROUTES
+    require({"requests", "decisions", "resources", "probes", "victim", "targets", "long_route"} <= row.keys(),
+            "incomplete observation")
+    require(row["victim"] in ROUTES and isinstance(row["targets"], list) and set(row["targets"]) <= ROUTES
             and (row["long_route"] is None or row["long_route"] in ROUTES), "unrecognized transport")
     require(all(number(a) and number(b) and b >= a and (name is None or name in ROUTES)
                 for a, b, name in row["requests"]), "invalid request trace")
@@ -145,7 +169,8 @@ def trace_summary(row):
     return result
 
 
-def read_file(path, cohort):
+def observations(path, cohort):
+    """Yield complete validated pairs, including blocked and interrupted attempts."""
     env = pending = None
     for row in ex.records(path):
         if row["event"] == "environment":
@@ -159,12 +184,18 @@ def read_file(path, cohort):
         else:
             require(pending is not None, "result without start")
             inspect_result(row, pending)
-            compact = {k: v for k, v in row.items() if k not in SERIES}
-            if "cutoff_ms" in row:
-                compact.update(trace_summary(row))
-            yield compact
+            yield env, row
             pending = None
     require(env and pending is None, "unfinished input")
+
+
+def read_file(path, cohort):
+    for _, row in observations(path, cohort):
+        compact = {k: v for k, v in row.items() if k not in SERIES}
+        if "cutoff_ms" in row:
+            compact.setdefault("flags", ex.issues(row))
+            compact.update(trace_summary(row))
+        yield compact
 
 
 def table(path, rows):
@@ -342,6 +373,7 @@ def calibration(rows):
 
 def report(root, out):
     entries, totals, output, inventory, selected, cases = [], [], [], [], {}, defaultdict(set)
+    strata = []
     timing = []
     for cohort in COHORTS:
         data = []
@@ -356,13 +388,21 @@ def report(root, out):
                 cases[cohort].add(r["config"])
                 entries.append(dict(cohort=cohort, file=file.name, id=r["id"], attempt_ns=r["attempt"],
                                     config=r["config"], outcome=r["outcome"], reason=r["reason"],
-                                    last_success=r.get("last_success"), duration_s=r["wall_s"]))
+                                    flags=" ".join(r.get("flags", ex.issues(r))), warmup=ex.warmup(r),
+                                    warm_probes=r.get("warm_probes"), warm_requests=r.get("warm_requests"),
+                                    warm_ms=r.get("warm_ms"), last_success=r.get("last_success"), duration_s=r["wall_s"]))
             data.extend(batch)
         require(len(cases[cohort]) <= 1, "mixed configurations within one cohort")
         timing.extend(rechecks(cohort, data))
         output.extend(groups(cohort, data))
         selected[cohort] = first_attempts(data)
         counts = Counter(v["outcome"] for v in selected[cohort])
+        for status in ("full", "partial", "insufficient", "unknown"):
+            subset = [v for v in selected[cohort] if ex.warmup(v) == status]
+            strata.append(dict(cohort=cohort, warmup=status, n=len(subset),
+                               ok=sum(v["outcome"] == "ok" for v in subset),
+                               timeout=sum(v["outcome"] == "timeout" for v in subset),
+                               failed=sum(v["outcome"] == "failed" for v in subset)))
         totals.append(dict(cohort=cohort, attempts=len(data), blocked=sum(r["outcome"] == "blocked" for r in data),
                            unique=len(selected[cohort]), ok=counts["ok"], failed=counts["failed"],
                            timeout=counts["timeout"],
@@ -374,6 +414,7 @@ def report(root, out):
     table(out/"inventory.csv", inventory)
     table(out/"rechecks.csv", timing)
     table(out/"totals.csv", totals)
+    table(out/"warmup.csv", strata)
     table(out/"groups.csv", output)
     table(out/"comparison.csv", pairs(output))
     table(out/"calibration.csv", calibration(selected["formal"]))

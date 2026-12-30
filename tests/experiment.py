@@ -31,7 +31,57 @@ FAULTS = ("disconnect", "loss", "throttle", "dns")
 CONTROLS = ("steady", "tcp", "udp", "all", "vps", "probe")
 INTERVALS = (10, 15, 20, 30, 45, 60)
 N = 30
-DESIGN = 3
+DESIGN = 4
+STAGES = ("isolation", "credentials", "caddy", "netem", "calibration", "transport", "client",
+          "warmup", "fault", "restore", "summarize", "worker")
+EXCEPTIONS = frozenset(("AssertionError", "ValueError", "RuntimeError", "KeyError", "TypeError",
+                        "FileNotFoundError", "OSError", "TimeoutError", "TimeoutExpired", "CalledProcessError",
+                        "ConnectionError", "PermissionError", "JSONDecodeError", "SSLError", "unclassified"))
+FAILURES = {"", "no_priority_return", "unexpected_route", "dns_not_exercised", "no_warm_route",
+            "no_sustained_alternate", "no_post_fault_route", "worker_deadline", "worker_start",
+            "runner_interrupted", "unclassified"} | {s+"_"+k for s in STAGES for k in EXCEPTIONS}
+WARM = {"warm_probes", "warm_requests", "warm_ms"}
+IDEAL = (5, 4)
+
+
+def blocked(stage, error):
+    # No arguments, repr or arbitrary exception class name crosses the lab boundary.
+    kind = type(error).__name__
+    stage = stage if stage in STAGES else "worker"
+    return dict(outcome="blocked", reason=stage+"_"+(kind if kind in EXCEPTIONS else "unclassified"))
+
+
+def warmup(row):
+    if not WARM <= row.keys():
+        return "unknown"
+    counts = row["warm_probes"], row["warm_requests"]
+    if min(counts) < 1:
+        return "insufficient"
+    return "full" if all(a >= b for a, b in zip(counts, IDEAL)) else "partial"
+
+
+def issues(row):
+    """Independent dimensions. Preserve the primary historical verdict verbatim."""
+    flags = set()
+    if row.get("reason"):
+        flags.add(row["reason"] if row["reason"] in FAILURES else "unclassified")
+    if "cutoff_ms" in row:
+        if row["fault"] in FAULTS + ("tcp", "udp") and row.get("sustained_ms") is None:
+            flags.add("no_sustained_alternate")
+        if "requests" in row:
+            after = [route for start, _, route in row["requests"] if start >= row["restored_ms"] and route]
+            if not after:
+                flags.add("no_post_fault_route")
+            elif row["policy"] == "fallback" and after[-1] != "naive-https":
+                flags.add("no_priority_return")
+            if row["fault"] in ("all", "vps") and any(
+                    name and start >= row["effective_ms"] and row["effective_ms"]+4000 < end <= row["restored_ms"]
+                    for start, end, name in row["requests"]):
+                flags.add("unexpected_route")
+        if row["fault"] == "dns" and row.get("dns_drops") == 0:
+            flags.add("dns_not_exercised")
+    return sorted(flags)
+
 # Pre-registered limits. Never change production defaults from a pilot run.
 LIMITS = {"failure_increase_pp": 1, "false_switch_increase_per_trial": 0.05,
           "probe_byte_increase_pct": 25, "cpu_increase_pct": 10, "rss_increase_pct": 10,
@@ -170,7 +220,7 @@ def append(path, obj):
         os.fsync(out.fileno())
 
 
-def environment(seed):
+def environment(seed, study=None):
     groups = settings()
     binary = {}
     for name in (*ENGINES, "SB", "CADDY"):
@@ -182,6 +232,8 @@ def environment(seed):
                 binaries=binary, seed=seed, limits=LIMITS, kernel=platform.release(), arch=platform.machine(),
                 worker_sha256=hashlib.sha256((ROOT / "tests/experiment_lab.py").read_bytes()).hexdigest(),
                 python=platform.python_version(), cpus=os.cpu_count(), formal_trials=TOTAL)
+    if study:
+        info["study"] = study
     info["config"] = digest(info)
     # Publish the preflight helper separately from the timed worker. A setup
     # timeout can be corrected without invalidating completed measurements.
@@ -205,20 +257,26 @@ def trial(item):
         result = Path(tmp) / "measurement.json"
         cmd = ["unshare", "--net", "--", sys.executable, "-B", str(ROOT / "tests/experiment_lab.py"),
                json.dumps(item), str(result)]
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True, cwd=tmp)
+        proc = None
         try:
-            proc.wait(timeout=150 + 8 * item["interval_s"])
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True, cwd=tmp)
+            windows = item.get("study", {}).get("windows", 2)
+            proc.wait(timeout=150 + (6+windows) * item["interval_s"])
             if result.is_file():
                 data = json.loads(result.read_bytes())
             else:
                 data = dict(outcome="blocked", reason="worker_start")
         except subprocess.TimeoutExpired:
             data = dict(outcome="timeout", reason="worker_deadline")
+        except (OSError, ValueError) as exc:
+            data = blocked("worker", exc)
         finally:
-            if proc.poll() is None:
+            if proc and proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
+        if not isinstance(data, dict) or data.get("reason") not in FAILURES:
+            data = dict(outcome="blocked", reason="unclassified")
         data["wall_s"] = round(time.monotonic()-start, 3)
         return data
 
@@ -266,8 +324,10 @@ def run_locked(args, env):
             continue
         tag = dict(**item, config=env["config"], version=env["version"], attempt=time.time_ns())
         append(args.output, dict(event="start", **tag))
-        data = trial(item)
-        append(args.output, dict(event="result", **tag, **data))
+        data = trial(dict(item, study=env["study"]) if "study" in env else item)
+        row = dict(event="result", **tag, **data)
+        row["flags"] = issues(row)
+        append(args.output, row)
         print(item["id"], data["outcome"], data.get("reason", ""), data["wall_s"], flush=True)
         taken += 1
         failures += int(data["outcome"] != "ok")
@@ -293,7 +353,7 @@ def aggregate(rows):
             continue
         key = (row["config"], row["id"].rsplit("-n", 1)[0])
         # Do not hold every request, decision and /proc sample in memory.
-        compact = {k: v for k, v in row.items() if k not in ("requests", "decisions", "probes", "resources")}
+        compact = {k: v for k, v in row.items() if k not in ("requests", "decisions", "probes", "resources", "receipts", "history")}
         grouped.setdefault(key, []).append(compact)
     for (config, name), items in sorted(grouped.items()):
         # The first non-blocked observation per ID is the primary analysis.

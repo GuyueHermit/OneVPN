@@ -1,6 +1,7 @@
 """One real-time O05 trial inside a fresh, loopback-only QEMU network namespace."""
 import concurrent.futures
 import contextlib
+from datetime import datetime
 import hashlib
 import http.client
 import http.server
@@ -107,6 +108,46 @@ def calibrate(port, count=1000):
                 measured_loss_pct=round(100*(1-len(samples)/sent), 3))
 
 
+class HealthServer(http.server.ThreadingHTTPServer):
+    def finish_request(self, request, client_address):
+        request.settimeout(6)
+        with self.context.wrap_socket(request, server_side=True) as tls:
+            super().finish_request(tls, client_address)
+
+
+def health_context(root):
+    ext = ("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+           "subjectAltName=IP:" + smoke.TARGET + "\n")
+    (root / "health.ext").write_text(ext, encoding="ascii")
+    command(smoke.OPENSSL, "x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key",
+            "-set_serial", "6", "-days", "1", "-extfile", "health.ext", "-out", "health.pem")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(root / "health.pem", root / "key.pem")
+    return context
+
+
+def warm_counts(probes, samples, start, deadline, now):
+    # Include responses at the boundary, but never the ones that arrive after
+    # it, even if scheduling delayed the observer's wakeup.
+    end = min(now, deadline)
+    return dict(warm_probes=sum(t <= end for t, *_ in probes),
+                warm_requests=sum(t <= end and bool(name) for _, t, name in samples),
+                warm_ms=round((end-start)*1000, 2))
+
+
+def history_sample(item, now):
+    """Keep at most four numeric observations per route. No controller payload is retained."""
+    result = []
+    wall = time.time()
+    for entry in (item.get("history") or [])[-4:]:
+        try:
+            stamp = datetime.fromisoformat(entry["time"].replace("Z", "+00:00")).timestamp()
+            result.append([round(now+stamp-wall, 3), int(entry["delay"])])
+        except (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError):
+            continue
+    return result
+
+
 class Origin(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -115,13 +156,19 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         health = self.path.endswith("/generate_204")
-        self.send_response(503 if health and self.server.broken else 204)
+        code = 503 if health and self.server.broken else 204
+        self.send_response(code)
         self.send_header("X-Route", self.server.route)
         self.send_header("Content-Length", "0")
         if health:
             size = len(self.raw_requestline) + len(self.headers.as_bytes()) + sum(map(len, self._headers_buffer)) + 2
             self.server.probes.append((clock(), self.server.route, size))
-        self.end_headers()
+        try:
+            self.end_headers()
+        finally:
+            if health:
+                self.server.receipts.append((clock(), self.server.route, code, int(getattr(self, "reused", False))))
+            self.reused = True
 
     do_HEAD = do_GET
 
@@ -168,6 +215,9 @@ class Lab:
         self.interval = item["interval_s"]
         self.clients, self.probes, self.servers, self.dns = [], [], {}, {}
         self.samples, self.resources, self.decisions = [], [], []
+        self.receipts, self.history, self.health = [], [], {}
+        self.study = item.get("study", {})
+        self.warm = {}
         self.executors = concurrent.futures.ThreadPoolExecutor(7)
         self.long = None
         self.interrupted = None
@@ -178,6 +228,8 @@ class Lab:
 
         def start(*cmd):
             env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root))
+            if STAGE == "client" and self.study.get("probe") == "https":
+                env["SSL_CERT_FILE"] = str(root / "root.pem")
             proc = subprocess.Popen(cmd, env=env, cwd=root, stdout=self.log, stderr=self.log)
             stack.callback(stop, proc)
             self.clients.append(proc)
@@ -214,12 +266,21 @@ class Lab:
         if self.calibration["measured_rtt_ms"] < .7 * item["rtt_ms"]:
             raise ValueError("calibration")
         STAGE = "transport"
+        tls = self.study.get("probe") == "https"
+        if tls:
+            if item["fault"] == "dns":
+                raise ValueError("HTTPS companion uses an IP test origin")
+            context = health_context(root)
+            used.add(443)
         dst = smoke.pick(used)
         host = "route.onevpn.test" if item["fault"] == "dns" else smoke.TARGET
         self.url, self.destination = f"http://{host}:{dst}", (host, dst)
         for name, inbound in incoming.items():
             origin = self.servers[name] = listen(stack, http.server.ThreadingHTTPServer, Origin)
-            origin.route, origin.probes = name, self.probes
+            origin.route, origin.probes, origin.receipts = name, self.probes, self.receipts
+            if tls:
+                health = self.health[name] = listen(stack, HealthServer, Origin)
+                health.route, health.probes, health.receipts, health.context = name, self.probes, self.receipts, context
             delivery = {"ip_cidr": [smoke.TARGET + "/32"], "port": [dst], "action": "route",
                         "outbound": "direct", "override_address": IP, "override_port": origin.server_port}
             conf = dict(server, inbounds=[inbound])
@@ -230,7 +291,8 @@ class Lab:
                 conf["route"] = {"default_domain_resolver": "lab", "rules": [
                     {"action": "resolve", "strategy": "ipv4_only"}, delivery, {"action": "reject"}]}
             else:
-                conf["route"] = dict(server["route"], rules=[delivery, *server["route"]["rules"]])
+                checks = [dict(delivery, port=[443], override_port=health.server_port)] if tls else []
+                conf["route"] = dict(server["route"], rules=[delivery, *checks, *server["route"]["rules"]])
             (root / (name + ".json")).write_text(json.dumps(conf), encoding="utf-8")
             start(smoke.SB, "run", "-c", name + ".json")
         smoke.wait_ready(ports["reality"], self.clients)
@@ -246,7 +308,8 @@ class Lab:
         group = next(g for g in doc["proxy-groups"] if g["type"] == item["policy"])
         if group != design.settings()[item["policy"]] or "DIRECT" in group["proxies"]:
             raise ValueError("group")
-        group.update(interval=self.interval, url=self.url + "/generate_204")
+        probe = f"https://{smoke.TARGET}" if tls else self.url
+        group.update(interval=self.interval, url=probe + "/generate_204")
         self.mixed = smoke.pick(used)
         self.api, self.secret = smoke.pick(used), secrets.token_hex(24)
         self.group = group
@@ -293,6 +356,9 @@ class Lab:
                 history = items[label].get("history") or []
                 values[key] = int(history[-1]["delay"]) if history else None
             self.decisions.append([round(now-self.started, 2), chosen, values])
+            if self.study:
+                t = clock()-self.started
+                self.history.append([round(t, 3), {k: history_sample(items[n], t) for n, k in self.labels.items()}])
         except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
             pass
         finally:
@@ -331,11 +397,17 @@ class Lab:
     def run(self):
         global STAGE
         STAGE = "warmup"
-        self.observe(clock() + self.interval + 15, lambda: len(self.probes) >= 5 and
-                     len([x for x in self.samples if x[2]]) >= 4)
-        initial = [r for _, _, r in self.samples if r]
-        if not initial or not self.probes:
-            return dict(outcome="failed", reason="no_warm_route", **self.calibration)
+        start = clock()
+        deadline = start + self.interval + 15
+
+        def readiness():
+            with self.lock:
+                return warm_counts(list(self.probes), self.samples, start, deadline, clock())
+
+        self.observe(deadline, lambda: design.warmup(readiness()) == "full")
+        self.warm = readiness()
+        if design.warmup(self.warm) == "insufficient":
+            return dict(outcome="failed", reason="no_warm_route", **self.calibration, **self.warm)
         self.long = http.client.HTTPConnection(IP, self.mixed, timeout=5)
         self.long.set_tunnel(*self.destination)
         self.long_route = self.request(self.long, "/hold")
@@ -355,7 +427,7 @@ class Lab:
         STAGE = "fault"
         fault = clock()
         if mode == "probe":
-            for server in self.servers.values():
+            for server in [*self.servers.values(), *self.health.values()]:
                 server.broken = True
         elif mode == "dns":
             self.dns[victim].broken = True
@@ -363,7 +435,7 @@ class Lab:
         # upstream outage. Drop every VPS -> test-origin TCP flow instead.
         if mode == "vps":
             tc("qdisc", "add", "dev", "lo", "parent", "1:4", "handle", "40:", "netem", "loss", "100%")
-            for server in self.servers.values():
+            for server in [*self.servers.values(), *self.health.values()]:
                 for side in ("dport", "sport"):
                     self.link.classify(server.server_port, side, 4, 1, 6)
         else:
@@ -375,12 +447,14 @@ class Lab:
                 self.interrupted = not (self.request(self.long, "/hold") == self.long_route and self.long.sock is sock)
         long_task = self.executors.submit(check_long)
         self.observe(effective + 2*interval + 8)
-        restored = clock()
+        STAGE = "restore"
+        restore_start = clock()
         self.link.restore(targets, mode)
-        for server in [*self.servers.values(), *self.dns.values()]:
+        for server in [*self.servers.values(), *self.health.values(), *self.dns.values()]:
             server.broken = False
+        restored = clock()
         long_task.result()
-        self.observe(restored + 2*interval + 6)
+        self.observe(restored + self.study.get("windows", 2)*interval + 6)
         end = clock()
         STAGE = "summarize"
         with self.lock:
@@ -430,8 +504,11 @@ class Lab:
             return round(1000*(stamp-zero), 2)
 
         previous_probes = [t for t, name, _ in self.probes if t <= fault and name == victim]
+        traces = dict(receipts=[[elapsed(t), name, code, reuse] for t, name, code, reuse in self.receipts],
+                      history=self.history) if self.study else {}
         return dict(outcome=outcome, reason=reason, victim=victim, targets=sorted(targets), **self.calibration,
-                    effective_ms=elapsed(effective), restored_ms=elapsed(restored), cutoff_ms=elapsed(end),
+                    effective_ms=elapsed(effective), restore_start_ms=elapsed(restore_start),
+                    restored_ms=elapsed(restored), cutoff_ms=elapsed(end), **self.warm, **traces,
                     phase_since_probe_ms=elapsed(fault, previous_probes[-1]) if previous_probes else None,
                     recovery_ms=elapsed(recovered[0]) if recovered and targets else None,
                     sustained_ms=elapsed(streak[0]) if streak and targets else None,
@@ -460,5 +537,7 @@ if __name__ == "__main__":
             lab = Lab(Path.cwd(), stack, json.loads(sys.argv[1]))
             payload = lab.run()
     except Exception as exc:
-        payload = {"outcome": "blocked", "reason": STAGE + "_" + type(exc).__name__}
+        payload = design.blocked(STAGE, exc)
+        if "lab" in globals():
+            payload.update(lab.warm)
     result.write_text(json.dumps(payload), encoding="utf-8")
