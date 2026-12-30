@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.onevpn.probe">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:label="OneVPN test" android:debuggable="true" android:allowBackup="false">
+        <activity android:name=".Run" android:exported="true" />
+    </application>
+</manifest>

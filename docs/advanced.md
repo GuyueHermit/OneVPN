@@ -64,7 +64,9 @@
 
 安装后运行 `sudo onevpn url`，独立设备用 `sudo onevpn device url 设备名`。每个身份只有一条以 `clash.yaml` 结尾的订阅。启用 Naive 时，推荐模式的 5 个节点全部写入这份配置。使用过 Beta 专用地址的设备需要重新导入。
 
-[FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 使用的 [Concord](https://github.com/concord-net/concord/blob/main/docs/compatibility.md) 读取 `quic`，而 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 读取 `protocol`。同一节点同时声明两者，避免因客户端自定义 User-Agent 而用错传输。Concord 可能提示忽略 `protocol`，实际使用的传输由 `quic` 决定。若提示未知节点类型或整份订阅导入失败，请先更新内核。私有 CA 场景需另行确认客户端对证书链的信任，保留证书校验。
+[FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 使用的 [Concord](https://github.com/concord-net/concord/blob/main/docs/compatibility.md) 读取 `quic`，而 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 读取 `protocol`。同一节点同时声明两者，避免因客户端自定义 User-Agent 而用错传输。Concord 可能提示忽略 `protocol`，实际使用的传输由 `quic` 决定。若提示未知节点类型或整份订阅导入失败，请先更新内核。
+
+**用私有 CA 时，能更新订阅也可能连不上 Naive。** OneClash 1.7.0 Android x86_64 的 [Naive 库](https://github.com/MetaCubeX/naiveproxy-go/blob/b6ff08cb6b1f/client.go#L50-L53)默认使用 Chrome 根证书库。实测系统信任实验室证书后，HTTPS 订阅能更新，Naive 仍需要单独信任这条证书链。建议使用客户端支持的公共 CA 证书，或在自己管理的客户端中配置已核验的 CA。保留证书校验。详情见 [Android 对照实验](v2.7.1/android.md)。
 
 **只想停用 Naive？** 可先用 `sudo onevpn install --plan --no-naive` 预览。如只检测过 Naive，先把检测范围改回 `sudo onevpn subscription --health-check default`。停用后核对防火墙并刷新各设备，使用旧 Beta 地址的设备请重新导入各自的 `clash.yaml`。退到 v2.5.6 会移除 Naive 凭据，旧版本还会忽略新的客户端策略和缓存配额。请先阅读[回退检查](v2.7.1/release.md#确实需要装回旧版时)。
 

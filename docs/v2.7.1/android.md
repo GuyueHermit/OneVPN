@@ -1,0 +1,54 @@
+# 在 Android 系统里验证 OneClash
+
+[升级步骤](release.md) · [其他客户端与内核检查](interop.md) · [53 组逐次结果](android.csv)
+
+**在线更新后，请点「立即应用」并确认，或断开再连接。** OneClash 1.7.0 显示「有新配置」时，当前隧道仍可能使用旧规则。只更新服务器或客户端只下载一次订阅，都不能保证新规则已生效。
+
+## 同一台设备、同一地址，只换规则
+
+独立设备开启 Hysteria 2 与 HTTPS CONNECT，OneClash 保持「规则」模式。把同一份测试身份分别交给 v2.7.0 和 v2.7.1 生成配置。逐项解析后，唯一差异是 `rules` 由 51 条变成 83 条。通过同一个实验 HTTPS 地址先后返回两份文件，确认服务端确实已送出新版本。选择 HTTPS CONNECT，使用另一个 Android 应用向同一目的地址发送 TCP 和 UDP。
+
+| CSV 行号 n | 当时的操作 | TCP 到达方式 | UDP 到达方式 |
+| --- | --- | --- | --- |
+| 30–31 | 使用旧规则 | 经代理 | **直连** |
+| 32 | 已点「更新」，尚未应用 | 经代理 | **直连** |
+| 33–34、37 | 确认「立即应用」，选 HTTPS CONNECT | 经代理 | 未收到 |
+| 35 | 手动选 DIRECT | 直连 | 直连 |
+| 36、39 | 手动选 Hysteria 2 | 经代理 | 经代理 |
+| 38 | 强制停止应用后重开，恢复固定的 HTTPS CONNECT | 经代理 | 未收到 |
+
+这里的「未收到」指应用等到超时，接收端也没有这个标记。不能单凭超时证明内核执行了哪一条规则。[Linux 内核日志和收包对照](interop.md#udp-实际走了哪条路)与 Windows 内核检查另行验证了匹配动作。
+
+## 其他观察
+
+- **主账号和设备**。原样导入 OneVPN 的 HTTPS 链接。REALITY、Trojan TLS 和 Hysteria 2 都能代理本次 TCP 和 UDP 请求（4–6、17–19）。主动选择 DIRECT、切回直连模式以及断开 VPN 后，接收端能看见 Android 自己的地址。
+- **变更期间**。服务端从推荐配置改为只启用 Hysteria 2 与 HTTPS CONNECT。沿用原 Hysteria 2 身份时，两次请求没有成功。应用新文件前已有一次恢复，应用后也成功（22–26）。这里只能说明存在短时中断，不能从四次取样推算恢复时间。
+- **撤销设备**。停用测试设备后旧订阅返回 404。手机上保留着旧配置，分别选择 Hysteria 2 和 HTTPS CONNECT，各发两组，两种传输均未到达。换回主账号，链接返回 200，两条路径继续按预期工作（40–45）。
+- **只开 HTTPS CONNECT**。订阅更新至一条节点，界面只剩这条和 DIRECT。规则模式、全局模式下 TCP 走代理，UDP 没有到达。主动直连两种传输均到达（46–52）。全局模式只记录这个案例，未证明会执行订阅中的分流规则。
+- **系统授权与断网**。第一次拒绝 VPN 授权时没有建立隧道，允许后可以看到 `tun0`。在系统设置中忘记 VPN 后，应用再次申请授权。关闭虚拟 Wi-Fi，网卡失去 IPv4，隧道接口仍在，业务请求失败。恢复 Wi-Fi 后，业务请求重新经代理到达（14–16）。另外用回环服务器送出从 Caddy 取得的配置，验证了五条节点变为两条、删除广告规则集、立即应用及手动重连两种刷新路径。
+
+### 实验室私有证书的限制
+
+系统信任实验根证书，HTTPS 订阅可以正常下载。使用推荐配置的「稳定优先」以及单选 Naive HTTPS、Naive QUIC 时，原配置均没有取得有效响应（2–3、7–8、20–21）。在第二个受控 HTTPS 来源做了对照，原样文件仍有相同现象。只在两条 Naive 节点显式提供同一个实验根证书，核对其余字段不变后，自动选择和两条手选路径都能代理 TCP 和 UDP（9–11、13）。没有关闭证书验证，也没有把测试证书写进正式订阅。
+
+这与该版本所用 [Naive 客户端的根证书选择](https://github.com/MetaCubeX/naiveproxy-go/blob/b6ff08cb6b1f/client.go#L50-L53)和 [Mihomo 的节点 CA 选项](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/adapter/outbound/naive.go#L70-L100)有关。私有根证书的结果不能外推到公网受信任的证书链。
+
+## 实验边界与复核
+
+2026-12-30 使用 [Android-x86 9.0-r2](https://www.android-x86.org/releases/releasenote-9-0-r2.html)，API 28，Linux 4.19.110，3 个虚拟 CPU、4 GiB 内存。安装 [OneClash 1.7.0 正式 APK](https://github.com/GuyueHermit/OneClash/releases/tag/v1.7.0)，实际运行应用自带的 x86_64 内核与系统 VPN 服务。另一台 Debian 12 虚拟机运行 v2.7.1 安装器。只在这对虚拟机的隔离链路传输。未测 ARM 手机、省电休眠、真实蜂窝切换、iOS 或公网拥塞。
+
+| 输入 | SHA-256 |
+| --- | --- |
+| Android-x86 64 位 ISO | `f7eb8fc56f29ad5432335dc054183acf086c539f3990f0b6e9ff58bd6df4604e` |
+| OneClash x86_64 APK | `686b5173026d4362145df92bc81184fcceaf6400a926b7af1280eb1f876c7988` |
+| APK 内的 libmihomo.so | `5e98b763b385268655ac85a922fe1409f64d0795c11a758f674f186d6e118b35` |
+| OneVPN.sh | `7e5937025b6650b40a1dbe9b52bcef8cdeb6be99965c5c627dc8c53b6145f840` |
+
+[测试源文件](../../tests/interop/android/)给出独立应用、实验接收端和配对脚本。没有发布测试身份、签名密钥或带密钥的配置。复现要点如下。
+
+1. 只在隔离的临时 QEMU 网络内使用。Debian 主机名为 `onevpn-lab`，接口 `enp0s2` 的 MAC 为 `52:54:00:90:00:04`，静态地址 `172.23.71.1/24`，通过 DHCP 只分配 `172.23.71.15`。实验机的 dummy 接口持有 `192.0.2.18` 和 `198.51.100.55`。不能启用源地址转换，否则直连和代理无法区分。
+2. 将 `onevpn.test` 指向 `192.0.2.18`，只在一次性 Android 系统镜像中加入实验根证书。启动 `python3 receiver.py --disposable-qemu`，保存标准输出。DNS 仅应答实验域名，TCP、UDP 接收端共用 `198.51.100.55:18088`。先从无 VPN 的 Android 单独做一次 TCP 直连对照。
+3. 用 JDK 21、Android SDK 36 和 Build Tools 编译 `Run.java` 和 `AndroidManifest.xml`（Java 8 目标，D8 最低 API 28），用一次性测试密钥签名。独立测试应用与 OneClash 使用不同 UID。只向该虚拟机安装。每组生成一个 20 位随机十六进制标记，使用 `am start -W -n test.onevpn.probe/.Run --es label "$marker"`。应用发起一个 HTTP GET 和一个 UDP 数据报，连接与读取各限 7 秒。读取 `run-as test.onevpn.probe cat files/result`，核对标记后按 `[场景名, 标记, TCP结果, UDP结果]` 写为一行 JSON。
+4. 用 `python3 receipts.py --preflight probes.jsonl receiver.log` 交叉核对。每个成功的应用结果必须对应唯一的同协议、同来源、同标记记录。缺少、多出、重复或来源异常都会失败。53 组中应用得到 40 个 TCP 和 28 个 UDP 有效响应，全部能在接收端逐一找到。首个独立 TCP 对照不计入这 53 组。
+
+CSV 中 `proxy`、`direct` 指实际观察到的来源，`none` 表示无对应收包记录。`unexpected` 表示没有收到有效的 HTTP 状态和回显，`SocketTimeoutException` 表示应用等待超时。保留失败和对照组，以免把网络中断、证书错误和预期拦截混在一起。
