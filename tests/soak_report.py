@@ -123,7 +123,7 @@ def summary(rows, actions):
         numbers = dict(samples=len(valid), missing=len(rows)-len(valid),
                        pid_transitions=sum(p[name + "_pid_changed"] is True for p in periods),
                        cpu_observed_s=seconds, cpu_peak_interval_pct=max((v for v, _ in cpu), default=None),
-                       cpu_time_weighted_pct=round(sum(v*s for v, s in cpu)/seconds, 5) if seconds else None)
+                       cpu_time_weighted_pct=round(math.fsum(v*s for v, s in cpu)/seconds, 5) if seconds else None)
         for field in ("rss_KiB", "fd"):
             if valid:
                 series = [r[field] for r in valid]

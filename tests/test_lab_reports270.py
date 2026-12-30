@@ -159,6 +159,12 @@ class Series(unittest.TestCase):
         lab_archive.copy_inputs(target, copy)
         self.assertTrue((copy/"service-v2.6.7/activity").is_file())
         self.assertTrue((copy/"service-v2.7.0/soak.jsonl").is_file())
+        (copy/"service").mkdir()
+        (copy/"service/activity").touch()
+        ordered = io.BytesIO()
+        lab_archive.pack(copy, ordered)
+        with zipfile.ZipFile(ordered) as z:
+            self.assertEqual(z.namelist(), sorted(z.namelist()))
         (folder/"credentials.json").touch()
         with self.assertRaises(ValueError):
             lab_archive.copy_inputs(target, self.root/"private")

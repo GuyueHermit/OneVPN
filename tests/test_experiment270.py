@@ -120,6 +120,16 @@ class Design(unittest.TestCase):
         self.assertEqual(ex.percentile([1, 2, 3, 4], .5), 2)
         self.assertIsNone(ex.percentile([], .5))
 
+    def test_group_rounding_is_independent_of_sample_order(self):
+        # Naive running totals on Python 3.10 round the same samples to 0.101 or 0.102.
+        for values in ((.100, .100, .102, .104), (.104, .102, .100, .100)):
+            rows = [self.result(i, "ok", 100, i, measured_jitter_ms=v, wall_s=v,
+                                cpu_s=v, injection_since_start_s=99, cutoff_ms=1000)
+                    for i, v in enumerate(values)]
+            result, = ex.aggregate(rows)
+            for key in ("measured_jitter_ms", "wall_s", "cpu_pct_one_core"):
+                self.assertEqual(result[key], .102)
+
     def test_first_alternate_is_different_from_sustained_and_end_of_recovery(self):
         item = self.result(0, "failed", 1200, 1, sustained_ms=2700, failback_ms=1300,
                            reason="no_priority_return", probe_count=12, probe_bytes=600,

@@ -185,8 +185,8 @@ def quantile_bounds(values, p):
         return [None, None]
     ordered = sorted(values, key=lambda x: math.inf if x is None else x)
     mass = [math.comb(n, k)*p**k*(1-p)**(n-k) for k in range(n+1)]
-    low = next(k for k in range(n+1) if sum(mass[:k+1]) > .025)
-    high = next(k for k in reversed(range(n+1)) if sum(mass[k:]) > .025)
+    low = next(k for k in range(n+1) if math.fsum(mass[:k+1]) > .025)
+    high = next(k for k in reversed(range(n+1)) if math.fsum(mass[k:]) > .025)
     return [ordered[low-1] if low else None, ordered[high] if high < n else None]
 
 
@@ -366,7 +366,7 @@ def report(root, out):
         totals.append(dict(cohort=cohort, attempts=len(data), blocked=sum(r["outcome"] == "blocked" for r in data),
                            unique=len(selected[cohort]), ok=counts["ok"], failed=counts["failed"],
                            timeout=counts["timeout"],
-                           wall_hours=round(sum(r["wall_s"] for r in data if r["wall_s"] is not None)/3600, 3)))
+                           wall_hours=round(math.fsum(r["wall_s"] for r in data if r["wall_s"] is not None)/3600, 3)))
     require(entries, "no observations")
     require(len(cases["formal"] | cases["pilot"] | cases["control"]) <= 1, "different reference configurations")
     out.mkdir(parents=True, exist_ok=False)

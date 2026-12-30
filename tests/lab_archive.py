@@ -74,12 +74,15 @@ def copy_inputs(source, root, prefix=""):
             shutil.copyfileobj(data, output)
 
 
+def members(root):
+    # Compare the actual ZIP member names, including '/' and case, on every platform.
+    return sorted((p.relative_to(root).as_posix(), p) for p in root.rglob("*") if p.is_file())
+
+
 def pack(root, stream):
     with zipfile.ZipFile(stream, "w") as archive:
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
-            entry = zipfile.ZipInfo(path.relative_to(root).as_posix(), (2020, 1, 1, 0, 0, 0))
+        for name, path in members(root):
+            entry = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
             mode = zipfile.ZIP_STORED if path.suffix == ".gz" else zipfile.ZIP_DEFLATED
@@ -100,8 +103,7 @@ def build(source, target):
         lab_charts.charts(results/"selection/groups.csv", raw/"service", root/"figures")
         subprocess.run([sys.executable, "-B", Path(ex.__file__), "manifest",
                         "--output", root/"manifest.jsonl.gz"], check=True)
-        directory = sorted(root.rglob("*"))
-        sums = [sha(p.read_bytes())+"  "+p.relative_to(root).as_posix()+"\n" for p in directory if p.is_file()]
+        sums = [sha(p.read_bytes())+"  "+name+"\n" for name, p in members(root)]
         (root/"SHA256SUMS").write_bytes("".join(sums).encode("ascii"))
         draft = Path(tmp)/"lab.zip"
         with draft.open("xb") as handle:

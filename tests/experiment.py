@@ -281,6 +281,11 @@ def run_locked(args, env):
     return int(bool(failures))
 
 
+def rounded_mean(values):
+    # Keep rounding stable across runtimes with different float sum implementations.
+    return round(math.fsum(values)/len(values), 3) if values else None
+
+
 def aggregate(rows):
     grouped = {}
     for row in rows:
@@ -323,7 +328,7 @@ def aggregate(rows):
                       "probe_count", "probe_bytes", "cpu_s", "peak_rss_mib", "wall_s", "measured_rtt_ms",
                       "measured_loss_pct", "measured_jitter_ms", "delay_samples", "outside_tolerance"):
             values = [r[field] for r in data if r.get(field) is not None]
-            result[field] = round(sum(values)/len(values), 3) if values else None
+            result[field] = rounded_mean(values)
             if field in ("false_switches", "oscillations", "fault_switches", "probe_bytes", "probe_count",
                          "long_interrupted", "delay_samples", "outside_tolerance"):
                 result[field + "_total"] = sum(values) if values else None
@@ -335,7 +340,7 @@ def aggregate(rows):
                                       ("probe_bytes", "probe_bytes_per_min", 60)):
             values = [factor*r[field] / (r["injection_since_start_s"] + r["cutoff_ms"]/1000)
                       for r in data if field in r and r.get("cutoff_ms")]
-            result[suffix] = round(sum(values)/len(values), 3) if values else None
+            result[suffix] = rounded_mean(values)
         yield result
 
 
