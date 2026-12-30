@@ -9419,11 +9419,9 @@ def migration_notice(previous, cfg):
     if moved:
         messages.append("订阅地址已变更，请获取新链接并重新导入 clash.yaml。" + how)
     else:
-        keys = ("nodes", "ports", "naive_port", "hy2_hop", "egress", *POLICY_KEYS, "allow_domains")
-        same = all(previous.get(k) == cfg.get(k) for k in keys)
-        messages.append("clash.yaml 地址及设置未变，无需重新导入。" if same else
-                        "clash.yaml 地址保持不变，请刷新订阅。")
-        messages.append("本版仅提供 clash.yaml。请核对链接末尾的文件名，使用其他旧订阅地址的设备需要重新导入。" + how)
+        # A renderer upgrade can change routing even with unchanged settings.
+        messages.append("clash.yaml 地址未变。请在主账号和独立设备上刷新订阅，无需重新导入。")
+        messages.append("链接末尾为其他文件名的设备需要重新导入。" + how)
     if cfg.get("health_check") != "off":
         for label, old, new in (("主订阅", previous, cfg),
                                 ("独立设备", p.device_settings(previous), p.device_settings(cfg))):

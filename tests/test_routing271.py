@@ -87,6 +87,13 @@ class Policy(unittest.TestCase):
             notice = app.migration_notice(old, cfg)
             self.assertIn("clash.yaml", notice)
             self.assertIn("重新导入", notice)
+            if cfg == old:
+                self.assertIn("刷新订阅", notice)
+                self.assertIn("无需重新导入", notice)
+                self.assertIn("其他文件名", notice)
+            else:
+                self.assertNotIn("无需重新导入", notice)
+                self.assertIn("获取新链接", notice)
             self.assertNotIn("https://", notice)
             for path in RETIRED:
                 self.assertNotIn(path, notice)
