@@ -6,9 +6,11 @@ import itertools
 import json
 import os
 from pathlib import Path
+import secrets
 import ssl
 import subprocess
 import tempfile
+import time
 
 import yaml
 
@@ -121,7 +123,10 @@ def e2e(root, stack, platform, output):
         return result
     failover.main(root, stack, render=imported)
     result = dict(schema=1, client="oneclash-" + ("windows" if platform == "win" else "android"),
-                  scope="lab", transport="pass", subscription="pass", request="pass", selection="pass")
+                  scope="lab", transport="pass", subscription="pass", request="pass", selection="pass",
+                  measured_at=int(time.time()), run_id=secrets.token_hex(8))
+    if os.environ.get("ONECLASH_VERSION"):
+        result["client_version"] = os.environ["ONECLASH_VERSION"]
     output.write_text(json.dumps(result, indent=2) + "\n")
     print("PASS", platform, "Caddy HTTPS -> OneClash renderer -> real engine, proxy, fallback and return")
 

@@ -210,3 +210,81 @@ class KernelTests(unittest.TestCase):
             kernel.arm(NEW, GRUB)
         self.assertEqual(kernel.read_state()["phase"], "rollback")
         self.assertFalse(kernel.CUSTOM.exists())
+
+
+    def test_manual_and_automatic_boundaries_match(self):
+        self.trial()
+        trial = kernel.read_state()
+        for automatic in (True, False):
+            for uptime in (599, 600, 601.1):
+                for login in (False, True):
+                    kernel.save(trial)
+                    kernel.CUSTOM.write_text(trial["menu"])
+                    self.login.return_value = login
+                    self.run.reset_mock()
+                    with self.subTest(automatic=automatic, uptime=uptime, login=login), \
+                            patch.object(kernel, "text", return_value=str(uptime) + " 0"), \
+                            patch.dict(kernel.os.environ, SUDO_UID=trial["uid"]):
+                        if automatic:
+                            kernel.guard()
+                        elif login and uptime < 600:
+                            kernel.command("confirm", True)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                kernel.command("confirm", True)
+                        phase = "rollback" if uptime >= 600 else "active" if login else "trial"
+                        self.assertEqual(kernel.read_state()["phase"], phase)
+                        if phase != "trial":
+                            kernel.guard()
+                        self.assertEqual(sum(call.args[-1] == "reboot" for call in self.run.call_args_list),
+                                         int(phase == "rollback"))
+                        self.assertEqual(kernel.CUSTOM.exists(), phase != "rollback")
+                        if kernel.CUSTOM.exists():
+                            self.assertEqual(kernel.CUSTOM.read_text().endswith(kernel.DEFAULT), phase == "active")
+
+    def test_loss_of_session_or_time_during_health_never_sets_default(self):
+        self.trial()
+        self.login.return_value = True
+        with patch.object(kernel, "text", return_value="599.0 0"), \
+                patch.dict(kernel.os.environ, SUDO_UID="87654321"):
+            with self.assertRaisesRegex(RuntimeError, "原管理员"):
+                kernel.command("confirm", True)
+            self.healthy.assert_not_called()
+        self.login.side_effect = [True, False]
+        with patch.object(kernel, "text", return_value="599.0 0"):
+            with self.assertRaisesRegex(RuntimeError, "会话已结束"):
+                kernel.guard()
+            self.assertEqual(kernel.read_state()["phase"], "trial")
+            self.assertNotIn(kernel.DEFAULT, kernel.CUSTOM.read_text())
+        self.login.side_effect = None
+        with patch.object(kernel, "text", side_effect=["599.0 0", "599.5 0", "600.1 0"]):
+            kernel.guard()
+        self.assertEqual(kernel.read_state()["phase"], "rollback")
+        self.assertFalse(kernel.CUSTOM.exists())
+
+    def test_package_allocation_grouping_and_exact_reserve(self):
+        from types import SimpleNamespace
+        listing = ("drwxr-xr-x root/root 0 2026-01-01 00:00 ./\n"
+                   "-rw-r--r-- root/root 8192 2026-01-01 00:00 ./boot/vmlinuz-test\n"
+                   "-rw-r--r-- root/root 1 2026-01-01 00:00 ./usr/lib/modules/test/a.ko\n")
+        costs = kernel.package_costs(listing, 64*kernel.MIB)
+        self.assertGreater(costs[0], costs[1])
+        self.assertGreater(costs[2], 96*kernel.MIB)
+        with self.assertRaisesRegex(RuntimeError, "解压空间"):
+            kernel.package_costs("malformed", 0)
+        dirs = ["tmp", "boot", "modules"]
+        for devices in ((1, 1, 1), (1, 2, 2), (1, 2, 3)):
+            with patch.object(Path, "stat", autospec=True,
+                              side_effect=lambda path: SimpleNamespace(st_dev=devices[dirs.index(str(path))])), \
+                    patch.object(kernel.shutil, "disk_usage") as usage:
+                needed = {dev: sum(n for d, n in zip(devices, costs) if d == dev) + kernel.RESERVE for dev in devices}
+                usage.side_effect = lambda path: SimpleNamespace(free=needed[devices[dirs.index(path)]] - delta)
+                for delta in (0, 1):
+                    if not delta:
+                        kernel.require_space(zip(dirs, costs), "test")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "空间不足"):
+                            kernel.require_space(zip(dirs, costs), "test")
+                usage.side_effect = None
+                usage.return_value = SimpleNamespace(free=kernel.RESERVE)
+                kernel.require_space(zip(dirs, [0]*3), "test")

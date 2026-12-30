@@ -25,6 +25,9 @@ MODULES = Path("/lib/modules")
 ENTRY = "onevpn-bbr3"
 TIMER = "onevpn-boot-check.timer"
 WINDOW = 600
+MIB = 1024**2
+MAX_DEB = 384 * MIB
+RESERVE = 256 * MIB
 KEY_ID = "D38D7D1DA1349567ADED882D86F7D09EE734E623"
 KEY_SHA = "ed26eb39330fd296cd037b8229adccea0197b21989ec0a1ad4f4f74f5a41c7a7"
 BASE = "https://deb.xanmod.org/"
@@ -127,7 +130,8 @@ def status():
         phase = {"trial": "待确认", "active": "已设为长期默认", "rollback": "已恢复系统默认启动项"}
         print("OneVPN 内核  " + state["version"] + "  " + phase[state["phase"]])
         if state["phase"] == "trial":
-            print("重启并从外网重新登录后，10 分钟内运行 sudo onevpn kernel confirm。")
+            print("请在重启后 10 分钟内用原管理员账号从外网 SSH 登录。可执行 sudo onevpn kernel confirm。")
+            print("定时器也会核验登录会话和服务。超时将回退并尝试重启。")
         if state["phase"] == "active":
             if (platform.release() != state["version"] or CUSTOM.is_symlink()
                     or text(CUSTOM) != (state["menu"] + DEFAULT).strip()):
@@ -168,7 +172,51 @@ def distro():
     return code
 
 
-def preflight():
+def space_by_device(costs):
+    """Estimate simultaneous writes once per filesystem, including bind mounts."""
+    totals = {}
+    for path, amount in costs:
+        dev = Path(path).stat().st_dev
+        group = totals.setdefault(dev, {"paths": [], "additional": 0})
+        group["paths"].append(str(path))
+        group["additional"] += amount
+    return totals.values()
+
+
+def require_space(costs, stage):
+    for group in space_by_device(costs):
+        paths = group["paths"]
+        free = min(shutil.disk_usage(directory).free for directory in paths)
+        need = group["additional"] + RESERVE
+        where = "、".join(paths)
+        print(f"{stage}  {where}  可用 {free // MIB} MiB，预计还需 {(need + MIB - 1) // MIB} MiB"
+              f"（含 {RESERVE // MIB} MiB 余量）")
+        checked(free >= need, f"{where} 空间不足，未设置新的启动项")
+
+
+def package_costs(listing, previous_initrd):
+    # LC_ALL=C dpkg-deb --contents reports the uncompressed bytes in field 3.
+    # Reserve a block per entry for directory and allocation overhead.
+    unpack = images = modules = 0
+    for line in listing.splitlines():
+        fields = line.split(maxsplit=5)
+        checked(len(fields) == 6 and fields[2].isdigit(), "无法核算内核包解压空间")
+        size = ((int(fields[2]) + 4095) // 4096 + 1) * 4096
+        unpack += size
+        name = fields[-1].removeprefix("./")
+        if name.startswith("boot/"):
+            images += size
+        elif name.startswith(("lib/modules/", "usr/lib/modules/")):
+            modules += size
+    checked(images and modules, "未找到内核与模块大小，停止准备")
+    # The compressed initrd and its staging tree temporarily coexist. These
+    # figures are estimates. A failed builder leaves the original boot intact.
+    initrd = max(256 * MIB, 2 * previous_initrd + 64 * MIB)
+    scratch = max(512 * MIB, modules + 128 * MIB, 3 * initrd)
+    return unpack + scratch, images + initrd, modules + 96 * MIB
+
+
+def preflight(*, prepared=False):
     checked(sys.platform == "linux" and platform.machine() == "x86_64", "自动换核仅支持 AMD64")
     code = distro()
     checked(optional("systemd-detect-virt") in ("kvm", "qemu"), "仅在可自行引导的 KVM/QEMU 服务器上提供换核")
@@ -186,8 +234,9 @@ def preflight():
     checked(re.fullmatch(r"/dev/vd[a-z]\d*\s+ext4", run("findmnt", "-n", "-o", "SOURCE,FSTYPE", "/"))
             and not os.path.ismount("/boot") and not run("grub-probe", "-t", "abstraction", str(GRUB)),
             "需要 virtio 根盘、普通 ext4 分区且 /boot 位于根分区")
-    for folder in ("/boot", "/var/tmp", "/lib/modules"):
-        checked(shutil.disk_usage(folder).free >= 3 * 1024**3, f"{folder} 需要 3 GiB 可用空间")
+    require_space([("/boot", 0), ("/var/tmp", 0 if prepared else MAX_DEB + 16 * MIB),
+                   (MODULES, 0), (STATE.parent if STATE.parent.is_dir() else STATE.parent.parent, 0)],
+                  "启动前" if prepared else "下载前")
     checked(not IMAGES.is_symlink() and not CUSTOM.exists() and not CUSTOM.is_symlink(),
             "已有自定义启动配置，保留原设置")
     checked((GRUB / "grubenv").is_file() and not (GRUB / "grubenv").is_symlink()
@@ -275,11 +324,12 @@ def download(root, code):
     checked("[GNUPG:] VALIDSIG " + KEY_ID + " " in result, "无法确认内核仓库签名")
     fetch(BASE + f"dists/{code}/main/binary-amd64/Packages.gz", index, 4*1024*1024)
     ver, record = packages(plain.read_text(), code, index)
+    checked(record.get("Size", "").isdigit() and 0 < int(record["Size"]) <= MAX_DEB, "内核包大小不符合限制")
     filename = record.get("Filename", "")
     checked(re.fullmatch(r"pool/[a-zA-Z0-9_./+~-]+\.deb", filename) and ".." not in filename, "内核包路径有误")
     deb = root / "linux.deb"
     print("已验证仓库签名，下载内核 " + ver, flush=True)
-    fetch(BASE + filename, deb, 384*1024*1024)
+    fetch(BASE + filename, deb, MAX_DEB)
     checked(str(deb.stat().st_size) == record.get("Size") and sha(deb) == record.get("SHA256"),
             "内核包大小或 SHA-256 不符")
     checked(run("dpkg-deb", "-f", str(deb), "Package") == "linux-image-" + ver, "内核包名不符")
@@ -297,14 +347,22 @@ def prepare(root, ver, deb):
     config = Path("/boot") / ("config-" + ver)
     # A previous rollback retains the exact signed image and its generated initrd.
     record = image / ".onevpn.json"
-    if record.is_file() and not image.is_symlink() and not modules.is_symlink():
+    if (record.is_file() and not record.is_symlink() and not image.is_symlink() and modules.is_dir()
+            and not modules.is_symlink()):
         saved = json.loads(text(record))
+        checked(all((image / n).is_file() and not (image / n).is_symlink()
+                    for n in ("vmlinuz", "config", "initrd.img", "System.map")), "受管镜像文件不完整")
         checked(saved.get("package") == sha(deb) and saved.get("files") == image_hashes(image)
                 and run("modinfo", "-k", ver, "-F", "version", "tcp_bbr") == "3",
                 "试用镜像已变化，停止以免覆盖")
+        print(f"已核对上次保留的受管镜像 {ver}，本次复用。")
         return image
     for path in (modules, image, config):
-        checked(not path.exists() and not path.is_symlink(), f"已存在 {path}，停止以免覆盖")
+        checked(not path.exists() and not path.is_symlink(),
+                f"{path} 已存在但无法确认整套受管镜像。请核对未完成的准备或外部文件，未覆盖。")
+    old = Path("/boot") / ("initrd.img-" + platform.release())
+    costs = package_costs(run("dpkg-deb", "--contents", str(deb), timeout=240), old.stat().st_size)
+    require_space(zip((root, IMAGES.parent, MODULES), costs), "解包与生成 initrd 前")
     extracted = root / "unpack"
     run("dpkg-deb", "-x", str(deb), str(extracted), timeout=480)
     files = extracted / "boot"
@@ -333,7 +391,7 @@ def prepare(root, ver, deb):
         config.symlink_to(image / "config")
         try:
             initrd = image / "initrd.img"
-            run("mkinitramfs", "-o", str(initrd), ver, timeout=600)
+            run("env", "TMPDIR=" + str(root), "mkinitramfs", "-o", str(initrd), ver, timeout=600)
         finally:
             if config.is_symlink() and config.readlink() == image / "config":
                 config.unlink()
@@ -448,11 +506,47 @@ def healthy(state):
     svc.health(settings, cred["token"])
 
 
-def confirm(state):
-    checked(state.get("phase") == "trial" and state["boot"] != boot_id(), "需要先启动待验证的内核")
+def trial_open(state, automatic):
+    # The systemd guard and the CLI hold the same OneVPN lock. Both must
+    # restore the distro default on timeout, even if the CLI won the lock.
+    raw = text("/proc/uptime").split()
+    checked(raw and re.fullmatch(r"\d+(?:\.\d+)?", raw[0]), "无法核实启动时限，未确认内核")
+    if float(raw[0]) < WINDOW:
+        return True
+    print("未在时限内验证远程访问和 OneVPN，恢复原内核。", flush=True)
+    rollback(state, reboot=True)
+    checked(automatic, "试启动已超时，未确认新内核")
+    return False
+
+
+def confirm(state, *, automatic=False):
+    if state.get("phase") != "trial" or state["boot"] == boot_id():
+        checked(automatic, "需要先启动待验证的内核")
+        return
+    if platform.release() != state["version"]:
+        rollback(state)
+        checked(automatic, "未启动试用内核，已恢复系统默认启动项")
+        return
+    if not trial_open(state, automatic):
+        return
+    uid = state["uid"]
+    if not automatic:
+        checked(os.environ.get("SUDO_UID", str(os.getuid())) == uid, "请使用安装时的原管理员账号确认")
+    if not remote_login(uid):
+        checked(automatic, "尚未确认原管理员账号的活动 SSH 会话，请从外网重新登录后再确认")
+        return
     healthy(state)
     managed(state)
-    write_menu(state["menu"] + DEFAULT)
+    # A slow service check can outlive the session or the 600-second window.
+    if not trial_open(state, automatic):
+        return
+    contents = state["menu"] + DEFAULT
+    verify_menu(contents)
+    checked(remote_login(uid), "原管理员 SSH 会话已结束，未确认新内核")
+    if not trial_open(state, automatic):
+        return
+    managed(state)
+    atomic(CUSTOM, contents)
     try:
         save(dict(state, phase="active"))
     except BaseException:
@@ -469,24 +563,14 @@ def remote_login(uid):
         if len(parts) < 2 or parts[1] != uid or not re.fullmatch(r"[0-9a-zA-Z_-]+", parts[0]):
             continue
         info = optional("loginctl", "show-session", parts[0], "-p", "Remote", "-p", "Service",
-                        "-p", "Active").splitlines()
-        if {"Remote=yes", "Service=sshd", "Active=yes"} <= set(info):
+                        "-p", "Active", "-p", "User").splitlines()
+        if {"Remote=yes", "Service=sshd", "Active=yes", "User=" + uid} <= set(info):
             return True
     return False
 
 
 def guard():
-    state = read_state()
-    if state.get("phase") != "trial" or boot_id() == state["boot"]:
-        return
-    if platform.release() != state["version"]:
-        rollback(state)
-        return
-    if float(text("/proc/uptime").split()[0]) >= WINDOW:
-        print("未在时限内验证远程访问和 OneVPN，恢复原内核。", flush=True)
-        rollback(state, reboot=True)
-    elif remote_login(state["uid"]):
-        confirm(state)
+    confirm(read_state(), automatic=True)
 
 
 def check_uninstall():
@@ -523,9 +607,15 @@ def install(menu):
         root = Path(folder)
         ver, deb = download(root, code)
         prepare(root, ver, deb)
-        # Do not overwrite a pending change made during the download or initrd build.
-        checked((code, grub) == preflight(), "系统配置已变化，请重新预检")
-        arm(ver, grub)
+    # Recheck the full boot configuration after the download and unpack tree
+    # have gone. A completed, fingerprinted image is safe to reuse on retry.
+    try:
+        checked((code, grub) == preflight(prepared=True), "系统配置已变化，请重新预检")
+    except ERRORS:
+        print(f"已保留受管镜像 {ver}，未设置试启动。排除问题后可重试 sudo onevpn kernel install。",
+              file=sys.stderr)
+        raise
+    arm(ver, grub)
     print("准备完成。重启后 10 分钟内登录，执行 sudo onevpn kernel confirm。")
     if prompt("现在重启整台服务器？"):
         run("systemctl", "--no-block", "reboot")
@@ -541,7 +631,7 @@ def command(operation, installed):
         if version() == "3":
             print("当前内核已提供 BBRv3，无需更换。")
         else:
-            print(f"{preflight()[0]} 通过本机预检，安装时还会验证仓库、内核和驱动。")
+            print(f"{preflight()[0]} 通过下载前预检。核验签名后将按包内容、模块和 initrd 核算解包峰值。")
     elif operation == "rollback":
         state = read_state()
         checked(state.get("phase") in ("active", "trial"), "没有受管的启动项")

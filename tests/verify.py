@@ -20,7 +20,7 @@ PY = (sys.executable, "-B")
 BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
             "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
-            "transports", "revocation", "health", "firewall", "udp_routing", "integrity")
+            "transports", "revocation", "health", "firewall", "udp_routing", "integrity", "kernel", "measurement")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 

@@ -326,7 +326,7 @@ sudo onevpn device url phone
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.0/OneVPN.sh -o OneVPN.sh
-echo 'fe5b3479271e7ce1b3adbe42ade16fc6a91f47a6c328d42515031f3aa9416c87  OneVPN.sh' | sha256sum -c -
+echo 'aa83987abe2678b69c117c414db0b654e5a67d83b2064b1221c01fe23dba87fb  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -413,10 +413,13 @@ sudo onevpn egress dual    # 恢复双栈
 
 ## 客户端 IPv6
 
+如果本地有可用 IPv6 路由，代理按域名可以打开页面，应用只查 AAAA 却查不到地址，请先核对客户端是否启用了 IPv6 Fake-IP 地址池。直接加载通用配置时，Mihomo 和 Concord 在 `auto` 下可能返回空的 AAAA 结果。可先预览 `--client-ipv6 dual`，确认后去掉 `--plan` 并刷新订阅。纯 IPv4 环境仍可能拿到合成地址，合成地址不能证明本地 IPv6 可用。
+
 VPS 只有 IPv4、本地能用 IPv6 时，可以同时使用 `--egress ipv4` 和 `--client-ipv6 dual`。符合直连规则的 AAAA-only 域名会从客户端本地访问。需要代理的纯 IPv6 目标在这个出口仍然不可用，自动组不会因此选择 DIRECT。
 
 ```bash
 sudo onevpn subscription                         # 查看当前策略
+sudo onevpn subscription --client-ipv6 dual --plan # 预览显式 IPv6 地址池
 sudo onevpn subscription --client-ipv6 auto --plan
 sudo onevpn subscription --client-ipv6 auto      # 应用后刷新各客户端订阅
 sudo onevpn subscription --client-ipv6 legacy    # 恢复旧版行为
@@ -424,7 +427,7 @@ sudo onevpn subscription --client-ipv6 legacy    # 恢复旧版行为
 
 | 选择 | 订阅的全局和 DNS IPv6 | IPv6 Fake-IP 地址池 |
 | --- | --- | --- |
-| `auto` 新装默认 | 允许，由客户端按本地网络调整 | 交给客户端选择 |
+| `auto` 新装默认 | 允许，由客户端按本地网络调整 | 订阅不设地址池，客户端可补充 |
 | `ipv4` | 关闭全局 IPv6 及 DNS AAAA | 不指定 |
 | `dual` | 启用全局 IPv6 及 DNS AAAA | `fdfe:dcba:9876::1/64` |
 | `legacy` 旧安装默认 | 跟随服务端出口，仅在 IPv4 出口时关闭 | 不指定 |

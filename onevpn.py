@@ -539,7 +539,8 @@ def show_client_policy(cfg):
     if choice == "legacy":
         print("可用 sudo onevpn subscription --client-ipv6 auto --plan 预览独立设置。")
     if choice == "auto":
-        print("独立内核若无法自动设置 IPv6 Fake-IP 地址池，可选 dual。")
+        print("若本地 IPv6 可用，代理传域名能访问，但应用单查 AAAA 失败，可预览 "
+              "sudo onevpn subscription --client-ipv6 dual --plan。")
     if choice == "ipv4":
         print("纯 IPv6 网络下，OneClash 可能为保持连接覆盖此设置。")
     if set(cfg["nodes"]) & {"wg", "ovpn"}:

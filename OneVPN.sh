@@ -3308,6 +3308,9 @@ MODULES = Path("/lib/modules")
 ENTRY = "onevpn-bbr3"
 TIMER = "onevpn-boot-check.timer"
 WINDOW = 600
+MIB = 1024**2
+MAX_DEB = 384 * MIB
+RESERVE = 256 * MIB
 KEY_ID = "D38D7D1DA1349567ADED882D86F7D09EE734E623"
 KEY_SHA = "ed26eb39330fd296cd037b8229adccea0197b21989ec0a1ad4f4f74f5a41c7a7"
 BASE = "https://deb.xanmod.org/"
@@ -3410,7 +3413,8 @@ def status():
         phase = {"trial": "待确认", "active": "已设为长期默认", "rollback": "已恢复系统默认启动项"}
         print("OneVPN 内核  " + state["version"] + "  " + phase[state["phase"]])
         if state["phase"] == "trial":
-            print("重启并从外网重新登录后，10 分钟内运行 sudo onevpn kernel confirm。")
+            print("请在重启后 10 分钟内用原管理员账号从外网 SSH 登录。可执行 sudo onevpn kernel confirm。")
+            print("定时器也会核验登录会话和服务。超时将回退并尝试重启。")
         if state["phase"] == "active":
             if (platform.release() != state["version"] or CUSTOM.is_symlink()
                     or text(CUSTOM) != (state["menu"] + DEFAULT).strip()):
@@ -3451,7 +3455,51 @@ def distro():
     return code
 
 
-def preflight():
+def space_by_device(costs):
+    """Estimate simultaneous writes once per filesystem, including bind mounts."""
+    totals = {}
+    for path, amount in costs:
+        dev = Path(path).stat().st_dev
+        group = totals.setdefault(dev, {"paths": [], "additional": 0})
+        group["paths"].append(str(path))
+        group["additional"] += amount
+    return totals.values()
+
+
+def require_space(costs, stage):
+    for group in space_by_device(costs):
+        paths = group["paths"]
+        free = min(shutil.disk_usage(directory).free for directory in paths)
+        need = group["additional"] + RESERVE
+        where = "、".join(paths)
+        print(f"{stage}  {where}  可用 {free // MIB} MiB，预计还需 {(need + MIB - 1) // MIB} MiB"
+              f"（含 {RESERVE // MIB} MiB 余量）")
+        checked(free >= need, f"{where} 空间不足，未设置新的启动项")
+
+
+def package_costs(listing, previous_initrd):
+    # LC_ALL=C dpkg-deb --contents reports the uncompressed bytes in field 3.
+    # Reserve a block per entry for directory and allocation overhead.
+    unpack = images = modules = 0
+    for line in listing.splitlines():
+        fields = line.split(maxsplit=5)
+        checked(len(fields) == 6 and fields[2].isdigit(), "无法核算内核包解压空间")
+        size = ((int(fields[2]) + 4095) // 4096 + 1) * 4096
+        unpack += size
+        name = fields[-1].removeprefix("./")
+        if name.startswith("boot/"):
+            images += size
+        elif name.startswith(("lib/modules/", "usr/lib/modules/")):
+            modules += size
+    checked(images and modules, "未找到内核与模块大小，停止准备")
+    # The compressed initrd and its staging tree temporarily coexist. These
+    # figures are estimates. A failed builder leaves the original boot intact.
+    initrd = max(256 * MIB, 2 * previous_initrd + 64 * MIB)
+    scratch = max(512 * MIB, modules + 128 * MIB, 3 * initrd)
+    return unpack + scratch, images + initrd, modules + 96 * MIB
+
+
+def preflight(*, prepared=False):
     checked(sys.platform == "linux" and platform.machine() == "x86_64", "自动换核仅支持 AMD64")
     code = distro()
     checked(optional("systemd-detect-virt") in ("kvm", "qemu"), "仅在可自行引导的 KVM/QEMU 服务器上提供换核")
@@ -3469,8 +3517,9 @@ def preflight():
     checked(re.fullmatch(r"/dev/vd[a-z]\d*\s+ext4", run("findmnt", "-n", "-o", "SOURCE,FSTYPE", "/"))
             and not os.path.ismount("/boot") and not run("grub-probe", "-t", "abstraction", str(GRUB)),
             "需要 virtio 根盘、普通 ext4 分区且 /boot 位于根分区")
-    for folder in ("/boot", "/var/tmp", "/lib/modules"):
-        checked(shutil.disk_usage(folder).free >= 3 * 1024**3, f"{folder} 需要 3 GiB 可用空间")
+    require_space([("/boot", 0), ("/var/tmp", 0 if prepared else MAX_DEB + 16 * MIB),
+                   (MODULES, 0), (STATE.parent if STATE.parent.is_dir() else STATE.parent.parent, 0)],
+                  "启动前" if prepared else "下载前")
     checked(not IMAGES.is_symlink() and not CUSTOM.exists() and not CUSTOM.is_symlink(),
             "已有自定义启动配置，保留原设置")
     checked((GRUB / "grubenv").is_file() and not (GRUB / "grubenv").is_symlink()
@@ -3558,11 +3607,12 @@ def download(root, code):
     checked("[GNUPG:] VALIDSIG " + KEY_ID + " " in result, "无法确认内核仓库签名")
     fetch(BASE + f"dists/{code}/main/binary-amd64/Packages.gz", index, 4*1024*1024)
     ver, record = packages(plain.read_text(), code, index)
+    checked(record.get("Size", "").isdigit() and 0 < int(record["Size"]) <= MAX_DEB, "内核包大小不符合限制")
     filename = record.get("Filename", "")
     checked(re.fullmatch(r"pool/[a-zA-Z0-9_./+~-]+\.deb", filename) and ".." not in filename, "内核包路径有误")
     deb = root / "linux.deb"
     print("已验证仓库签名，下载内核 " + ver, flush=True)
-    fetch(BASE + filename, deb, 384*1024*1024)
+    fetch(BASE + filename, deb, MAX_DEB)
     checked(str(deb.stat().st_size) == record.get("Size") and sha(deb) == record.get("SHA256"),
             "内核包大小或 SHA-256 不符")
     checked(run("dpkg-deb", "-f", str(deb), "Package") == "linux-image-" + ver, "内核包名不符")
@@ -3580,14 +3630,22 @@ def prepare(root, ver, deb):
     config = Path("/boot") / ("config-" + ver)
     # A previous rollback retains the exact signed image and its generated initrd.
     record = image / ".onevpn.json"
-    if record.is_file() and not image.is_symlink() and not modules.is_symlink():
+    if (record.is_file() and not record.is_symlink() and not image.is_symlink() and modules.is_dir()
+            and not modules.is_symlink()):
         saved = json.loads(text(record))
+        checked(all((image / n).is_file() and not (image / n).is_symlink()
+                    for n in ("vmlinuz", "config", "initrd.img", "System.map")), "受管镜像文件不完整")
         checked(saved.get("package") == sha(deb) and saved.get("files") == image_hashes(image)
                 and run("modinfo", "-k", ver, "-F", "version", "tcp_bbr") == "3",
                 "试用镜像已变化，停止以免覆盖")
+        print(f"已核对上次保留的受管镜像 {ver}，本次复用。")
         return image
     for path in (modules, image, config):
-        checked(not path.exists() and not path.is_symlink(), f"已存在 {path}，停止以免覆盖")
+        checked(not path.exists() and not path.is_symlink(),
+                f"{path} 已存在但无法确认整套受管镜像。请核对未完成的准备或外部文件，未覆盖。")
+    old = Path("/boot") / ("initrd.img-" + platform.release())
+    costs = package_costs(run("dpkg-deb", "--contents", str(deb), timeout=240), old.stat().st_size)
+    require_space(zip((root, IMAGES.parent, MODULES), costs), "解包与生成 initrd 前")
     extracted = root / "unpack"
     run("dpkg-deb", "-x", str(deb), str(extracted), timeout=480)
     files = extracted / "boot"
@@ -3616,7 +3674,7 @@ def prepare(root, ver, deb):
         config.symlink_to(image / "config")
         try:
             initrd = image / "initrd.img"
-            run("mkinitramfs", "-o", str(initrd), ver, timeout=600)
+            run("env", "TMPDIR=" + str(root), "mkinitramfs", "-o", str(initrd), ver, timeout=600)
         finally:
             if config.is_symlink() and config.readlink() == image / "config":
                 config.unlink()
@@ -3731,11 +3789,47 @@ def healthy(state):
     svc.health(settings, cred["token"])
 
 
-def confirm(state):
-    checked(state.get("phase") == "trial" and state["boot"] != boot_id(), "需要先启动待验证的内核")
+def trial_open(state, automatic):
+    # The systemd guard and the CLI hold the same OneVPN lock. Both must
+    # restore the distro default on timeout, even if the CLI won the lock.
+    raw = text("/proc/uptime").split()
+    checked(raw and re.fullmatch(r"\d+(?:\.\d+)?", raw[0]), "无法核实启动时限，未确认内核")
+    if float(raw[0]) < WINDOW:
+        return True
+    print("未在时限内验证远程访问和 OneVPN，恢复原内核。", flush=True)
+    rollback(state, reboot=True)
+    checked(automatic, "试启动已超时，未确认新内核")
+    return False
+
+
+def confirm(state, *, automatic=False):
+    if state.get("phase") != "trial" or state["boot"] == boot_id():
+        checked(automatic, "需要先启动待验证的内核")
+        return
+    if platform.release() != state["version"]:
+        rollback(state)
+        checked(automatic, "未启动试用内核，已恢复系统默认启动项")
+        return
+    if not trial_open(state, automatic):
+        return
+    uid = state["uid"]
+    if not automatic:
+        checked(os.environ.get("SUDO_UID", str(os.getuid())) == uid, "请使用安装时的原管理员账号确认")
+    if not remote_login(uid):
+        checked(automatic, "尚未确认原管理员账号的活动 SSH 会话，请从外网重新登录后再确认")
+        return
     healthy(state)
     managed(state)
-    write_menu(state["menu"] + DEFAULT)
+    # A slow service check can outlive the session or the 600-second window.
+    if not trial_open(state, automatic):
+        return
+    contents = state["menu"] + DEFAULT
+    verify_menu(contents)
+    checked(remote_login(uid), "原管理员 SSH 会话已结束，未确认新内核")
+    if not trial_open(state, automatic):
+        return
+    managed(state)
+    atomic(CUSTOM, contents)
     try:
         save(dict(state, phase="active"))
     except BaseException:
@@ -3752,24 +3846,14 @@ def remote_login(uid):
         if len(parts) < 2 or parts[1] != uid or not re.fullmatch(r"[0-9a-zA-Z_-]+", parts[0]):
             continue
         info = optional("loginctl", "show-session", parts[0], "-p", "Remote", "-p", "Service",
-                        "-p", "Active").splitlines()
-        if {"Remote=yes", "Service=sshd", "Active=yes"} <= set(info):
+                        "-p", "Active", "-p", "User").splitlines()
+        if {"Remote=yes", "Service=sshd", "Active=yes", "User=" + uid} <= set(info):
             return True
     return False
 
 
 def guard():
-    state = read_state()
-    if state.get("phase") != "trial" or boot_id() == state["boot"]:
-        return
-    if platform.release() != state["version"]:
-        rollback(state)
-        return
-    if float(text("/proc/uptime").split()[0]) >= WINDOW:
-        print("未在时限内验证远程访问和 OneVPN，恢复原内核。", flush=True)
-        rollback(state, reboot=True)
-    elif remote_login(state["uid"]):
-        confirm(state)
+    confirm(read_state(), automatic=True)
 
 
 def check_uninstall():
@@ -3806,9 +3890,15 @@ def install(menu):
         root = Path(folder)
         ver, deb = download(root, code)
         prepare(root, ver, deb)
-        # Do not overwrite a pending change made during the download or initrd build.
-        checked((code, grub) == preflight(), "系统配置已变化，请重新预检")
-        arm(ver, grub)
+    # Recheck the full boot configuration after the download and unpack tree
+    # have gone. A completed, fingerprinted image is safe to reuse on retry.
+    try:
+        checked((code, grub) == preflight(prepared=True), "系统配置已变化，请重新预检")
+    except ERRORS:
+        print(f"已保留受管镜像 {ver}，未设置试启动。排除问题后可重试 sudo onevpn kernel install。",
+              file=sys.stderr)
+        raise
+    arm(ver, grub)
     print("准备完成。重启后 10 分钟内登录，执行 sudo onevpn kernel confirm。")
     if prompt("现在重启整台服务器？"):
         run("systemctl", "--no-block", "reboot")
@@ -3824,7 +3914,7 @@ def command(operation, installed):
         if version() == "3":
             print("当前内核已提供 BBRv3，无需更换。")
         else:
-            print(f"{preflight()[0]} 通过本机预检，安装时还会验证仓库、内核和驱动。")
+            print(f"{preflight()[0]} 通过下载前预检。核验签名后将按包内容、模块和 initrd 核算解包峰值。")
     elif operation == "rollback":
         state = read_state()
         checked(state.get("phase") in ("active", "trial"), "没有受管的启动项")
@@ -5167,14 +5257,186 @@ def speed(family="dual", port=None):
         raise RuntimeError("测速不完整，请检查出口、DNS 和目标可用性。")
 
 
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="通过本机 HTTP 代理进行多目标测速，不改变节点或规则")
-    parser.add_argument("--proxy-port", type=int, required=True)
+MODES = ("manual", "stable", "fast")
+TRANSPORTS = ("unknown", "reality", "ss", "snell", "hy2", "tuic", "anytls", "trojan", "vmess",
+              "vless", "wg", "ovpn", "https", "naive-https", "naive-quic")
+WINDOW = 900
+TARGET = "cloudflare-1m"
+
+
+def portal_target(value):
+    # Never put this private URL in a process argument, an error or the report.
+    pattern = r"https://(?:[a-zA-Z0-9.-]{1,253}|\[[0-9a-fA-F:]+\])(?::\d{1,5})?/s/[A-Za-z0-9_-]{32,128}/"
+    if not value.endswith("clash.yaml") or not re.fullmatch(pattern, value[:-10], re.ASCII):
+        raise ValueError("请使用原始 HTTPS clash.yaml 订阅地址。")
+    return value[:-10] + "speed"
+
+
+def timed_download(url, size, family="dual", port=None):
+    import http.client
+    from urllib.parse import urlsplit
+
+    start = time.monotonic()
+    result = dict(ok=False, bytes=0, first_ms=None, total_ms=None, cache="unknown", http="unknown")
+    conn = None
     try:
-        speed(port=parser.parse_args().proxy_port)
-    except (RuntimeError, ValueError) as exc:
-        parser.exit(1, str(exc) + "\n")
+        target = urlsplit(url)
+        if target.scheme != "https" or target.username or target.fragment:
+            raise ValueError()
+        if port is None:
+            source = {"ipv4": ("0.0.0.0", 0), "ipv6": ("::", 0), "dual": None}[family]
+            conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=12, source_address=source)
+        else:
+            conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=12)
+            conn.set_tunnel(target.hostname, target.port or 443)
+        path = target.path + ("?" + target.query if target.query else "")
+        conn.request("GET", path, headers={"Cache-Control": "no-cache", "Accept-Encoding": "identity"})
+        with conn.getresponse() as response:
+            result["http"] = {10: "1.0", 11: "1.1"}.get(response.version, "unknown")
+            cache = (response.getheader("CF-Cache-Status") or response.getheader("X-Cache") or "").lower()
+            if cache in ("hit", "miss", "bypass", "dynamic"):
+                result["cache"] = cache
+            elif "no-store" in response.getheader("Cache-Control", "").lower():
+                result["cache"] = "no-store"
+            if response.status == 200:
+                while result["bytes"] <= size and time.monotonic()-start < 20:
+                    block = response.read1(min(65536, size+1-result["bytes"]))
+                    if not block:
+                        result["ok"] = result["bytes"] == size
+                        break
+                    if result["first_ms"] is None:
+                        result["first_ms"] = round((time.monotonic()-start)*1000, 2)
+                    result["bytes"] += len(block)
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        if conn:
+            conn.close()
+        result["total_ms"] = round((time.monotonic()-start)*1000, 2)
+    return result
+
+
+def statistics_for(rows):
+    import math
+    from statistics import median
+
+    summary = dict(attempts=len(rows), failed=sum(not row["ok"] for row in rows),
+                   bytes=sum(row["bytes"] for row in rows))
+    for key in ("first_ms", "total_ms"):
+        values = sorted(row[key] for row in rows if row["ok"])
+        summary[key] = ({"median": round(median(values), 2), "p95": values[math.ceil(len(values)*.95)-1]}
+                        if values else None)
+    return summary
+
+
+def baseline(family, repeat):
+    if family not in ("ipv4", "ipv6", "dual") or not 1 <= repeat <= 10:
+        raise ValueError("出口或重复次数无效。")
+    _, url, _, size = SPEED_TARGETS[-1]
+    data = dict(schema=1, target=TARGET, run_id=secrets.token_hex(8), family=family, started=int(time.time()))
+    data["server"] = [timed_download(url, size, family) for _ in range(repeat)]
+    data["finished"] = int(time.time())
+    data["summary"] = statistics_for(data["server"])
+    return data
+
+
+def read_baseline(path):
+    import math
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 16384:
+        raise ValueError("请使用本轮生成的基准报告。")
+    with path.open("rb") as f:
+        data = json.loads(f.read(16385))
+    try:
+        if (set(data) != {"schema", "target", "run_id", "family", "started", "finished", "server", "summary"}
+                or type(data["schema"]) is not int or data["schema"] != 1 or data["target"] != TARGET
+                or not re.fullmatch("[0-9a-f]{16}", data["run_id"]) or data["family"] not in ("ipv4", "ipv6", "dual")
+                or not all(type(data[k]) is int for k in ("started", "finished"))
+                or not 0 < data["started"] <= data["finished"] <= int(time.time())
+                or int(time.time()) - data["started"] > WINDOW
+                or not isinstance(data["server"], list) or not 1 <= len(data["server"]) <= 10):
+            raise ValueError
+        for row in data["server"]:
+            if (set(row) != {"ok", "bytes", "first_ms", "total_ms", "cache", "http"}
+                    or type(row["ok"]) is not bool or type(row["bytes"]) is not int
+                    or not 0 <= row["bytes"] <= 1048577 or row["ok"] and row["bytes"] != 1048576
+                    or row["cache"] not in ("hit", "miss", "dynamic", "bypass", "no-store", "unknown")
+                    or row["http"] not in ("1.0", "1.1", "unknown")):
+                raise ValueError
+            for k in ("first_ms", "total_ms"):
+                if k == "first_ms" and row[k] is None and not row["ok"]:
+                    continue
+                if type(row[k]) not in (float, int) or not math.isfinite(row[k]) or not 0 <= row[k] <= 120000:
+                    raise ValueError
+            if row["first_ms"] is not None and row["first_ms"] > row["total_ms"]:
+                raise ValueError
+        data["summary"] = statistics_for(data["server"])
+    except (TypeError, KeyError, ValueError, OverflowError):
+        raise ValueError("基准格式或时钟异常，请在 15 分钟内使用同一轮结果。") from None
+    return data
+
+
+def paired(server, port, mode, protocol, subscription):
+    if not 1 <= port <= 65535 or mode not in MODES or protocol not in TRANSPORTS:
+        raise ValueError("代理端口、模式或协议无效。")
+    endpoint = portal_target(subscription)
+    _, url, _, size = SPEED_TARGETS[-1]
+    report = dict(schema=1, run_id=server["run_id"], target=TARGET, server=server, mode=mode,
+                  declared_protocol=protocol, started=int(time.time()), portal=[], proxy=[])
+    for _ in server["server"]:
+        if time.time() - server["started"] > WINDOW:
+            break
+        report["portal"].append(timed_download(endpoint + "?sample=" + secrets.token_hex(8), 2 << 20))
+        report["proxy"].append(timed_download(url, size, port=port))
+    report["finished"] = int(time.time())
+    report["within_window"] = (len(report["portal"]) == len(server["server"]) and
+                               server["finished"] <= report["started"] <= report["finished"] <= server["started"]+WINDOW)
+    report["summary"] = {key: statistics_for(report[key]) for key in ("portal", "proxy")}
+    return report
+
+
+def main():
+    import argparse
+    import getpass
+    import sys
+    import warnings
+
+    parser = argparse.ArgumentParser(description="主动测速。输出匿名 JSON 时仅包含配置标签和测量数据。",
+                                     allow_abbrev=False)
+    paths = parser.add_mutually_exclusive_group(required=True)
+    paths.add_argument("--baseline", choices=("ipv4", "ipv6", "dual"), help="服务器直出基准，每次下载 1 MiB")
+    paths.add_argument("--proxy-port", type=int, help="本机 HTTP 代理端口")
+    parser.add_argument("--repeat", type=int, choices=range(1, 11))
+    parser.add_argument("--compare", type=Path, help="15 分钟内的基准文件，每轮另下载 2 MiB 门户和 1 MiB 代理样本")
+    parser.add_argument("--mode", choices=MODES, help="实际选择模式，由使用者标注")
+    parser.add_argument("--protocol", choices=TRANSPORTS, help="协议由使用者标注，无法确认时选 unknown")
+    args = parser.parse_args()
+    if (args.repeat and not args.baseline or args.compare and (not args.proxy_port or not args.mode)
+            or not args.compare and (args.mode or args.protocol)):
+        parser.error("--repeat 仅用于 --baseline，--compare 需同时指定 --proxy-port 和 --mode。")
+    try:
+        if args.baseline:
+            data = baseline(args.baseline, args.repeat or 3)
+            successful = not data["summary"]["failed"]
+        elif args.compare:
+            server = read_baseline(args.compare)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                url = getpass.getpass("在本机输入私密 clash.yaml 地址（隐藏输入，不保存）> ")
+            data = paired(server, args.proxy_port, args.mode, args.protocol or "unknown", url)
+            successful = (data["within_window"] and not server["summary"]["failed"]
+                          and all(not row["failed"] for row in data["summary"].values()))
+        else:
+            speed(port=args.proxy_port)
+            return
+        print(json.dumps(data, indent=2, allow_nan=False))
+        if not successful:
+            sys.exit(1)
+    except (RuntimeError, ValueError, OSError, EOFError, getpass.GetPassWarning, RecursionError):
+        parser.exit(1, "测速未完成，请核对参数、交互终端、报告时效及网络。\n")
+
+
+if __name__ == "__main__":
+    main()
 ONEVPN_PERFORMANCE_END
 cat > "$src/exposure.py" <<'ONEVPN_EXPOSURE_END'
 """Least-privilege host rules. Only act on known, unmodified OneVPN objects."""
@@ -7017,6 +7279,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -7043,7 +7306,9 @@ HEADER_LIMIT = 8192
 ORDER = ("fail", "warn", "unknown", "pass", "na")
 LABEL = {"pass": "通过", "warn": "警告", "fail": "失败", "unknown": "无法确认", "na": "不适用"}
 CLIENT_FIELDS = ("transport", "subscription", "request", "selection")
-CLIENT_NAMES = ("oneclash-windows", "oneclash-android", "other")
+CLIENT_NAMES = ("oneclash-windows", "oneclash-android", "shadowrocket", "other")
+CLIENT_METADATA = {"measured_at", "client_version", "core_version", "run_id"}
+CLIENT_MAX_AGE = 24 * 3600
 ADVISORY = ("cloud", "client", "inbound")
 FIX = "请先运行 sudo onevpn check，核对后再决定是否修复。"
 
@@ -7074,6 +7339,8 @@ def bounded(seconds):
 class Report:
     def __init__(self):
         self.rows = []
+        self.policy = None
+        self.changed_at = None
 
     def add(self, layer, subject, name, status, evidence, impact="", step=""):
         if status not in ORDER:
@@ -7157,11 +7424,14 @@ def udp(cfg):
     if not rows:
         return "na", "未配置 UDP 主监听"
     known = [row for row in rows if row["owner"] == "owned" and row["drops"] is not None]
-    if len(known) != len(rows):
-        return ("warn" if any(r["owner"] == "foreign" for r in rows) else "unknown",
-                f"已核实 {len(known)}/{len(rows)} 个套接字，其他归属或计数不明")
     total = sum(row["drops"] for row in known)
-    return ("warn" if total else "pass"), f"已核实 {len(known)} 个套接字，累计丢弃 {total}，未测实时流量"
+    foreign = sum(row["owner"] == "foreign" for row in rows)
+    unknown = len(rows) - len(known) - foreign
+    clear = sum(row["drops"] == 0 for row in known)
+    status = "warn" if total or foreign else "unknown" if unknown else "pass"
+    evidence = (f"已核实 {len(known)}/{len(rows)} 个受管套接字，累计丢弃 {total}，其中 {clear} 个零丢弃。"
+                f"其他进程 {foreign} 个，归属或计数未知 {unknown} 个。仅为当前套接字累计值，未测增量")
+    return status, evidence
 
 
 def schedule():
@@ -7211,11 +7481,38 @@ def network_rules(attr):
     return "fail", "受管规则缺失、冲突或被修改"
 
 
+def volume(directory):
+    # A socket-activated cache need not exist yet. Only ENOENT permits
+    # climbing to a parent. Never turn EACCES into an optimistic result.
+    while True:
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            if directory == directory.parent:
+                raise
+            directory = directory.parent
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("磁盘检查路径不是普通目录")
+        return info.st_dev, shutil.disk_usage(directory).free
+
+
 def cache():
-    state, limit = downloads.inventory(downloads.directory(), external=True), downloads.limit()
-    free = shutil.disk_usage(svc.DATA).free
-    status = "warn" if state["used"] > limit or free < downloads.RESERVE else "pass"
-    return status, f"缓存占用 {state['used']} 字节，预算 {limit} 字节，数据卷可用 {free >> 20} MiB"
+    root = downloads.directory()
+    data_dev, data_free = volume(svc.DATA)
+    cache_dev, cache_free = volume(root)
+    state, limit = downloads.inventory(root, external=True), downloads.limit()
+    reserved = state["reserved"]
+    quota = limit - state["used"]
+    free = cache_free - reserved - downloads.RESERVE
+    capacity = max(0, min(quota - downloads.HEADER, free - downloads.HEADER, downloads.MAX_SIZE))
+    space = (f"数据与缓存同卷，可用 {cache_free >> 20} MiB" if data_dev == cache_dev else
+             f"数据卷可用 {data_free >> 20} MiB，缓存卷可用 {cache_free >> 20} MiB")
+    status = "warn" if data_free < downloads.RESERVE or quota < 0 or free <= downloads.HEADER else "pass"
+    detail = (f"{space}。缓存已计入 {state['used']} 字节，配额 {limit} 字节。"
+              f"待写入 {reserved} 字节，磁盘预留 {downloads.RESERVE >> 20} MiB。"
+              f"不淘汰旧包时，按当前快照单包至多 {capacity >> 20} MiB，实际以下载时校验为准")
+    return status, detail
 
 
 def local(report, app):
@@ -7240,6 +7537,8 @@ def local(report, app):
         if deployment.JOURNAL.exists() or (svc.DATA / "removal.json").exists():
             raise RuntimeError()
         cfg, cred = app.read_state()
+        report.changed_at = int(svc.LIVE.lstat().st_mtime)
+        report.policy = (cfg.get("egress", "dual"), profiles.check_url(cfg) if profiles.selection(cfg)[1] else None)
         checks(report, app, cfg, cred)
 
 
@@ -7311,41 +7610,52 @@ def resolve(host):
 def direct(family, addr, target):
     # Exactly one connection to a fixed destination. Never follow a redirect
     # or use proxy environment variables. Read only a bounded response header.
-    try:
-        with socket.socket(family, socket.SOCK_STREAM) as raw:
-            raw.settimeout(2.5)
-            raw.connect(addr)
-            host = target.hostname
-            with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
-                tls.sendall(f"HEAD {target.path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
-                headers = bytearray()
-                while len(headers) < HEADER_LIMIT:
-                    block = tls.recv(min(1024, HEADER_LIMIT - len(headers)))
-                    if not block:
-                        break
-                    headers.extend(block)
-                    if b"\r\n\r\n" in headers:
-                        return headers.partition(b"\r\n")[0].split()[1:2] == [b"204"]
-    except OSError:
-        pass
+    with socket.socket(family, socket.SOCK_STREAM) as raw:
+        raw.settimeout(2.5)
+        raw.connect(addr)
+        host = target.hostname
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
+            tls.sendall(f"HEAD {target.path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            headers = bytearray()
+            while len(headers) < HEADER_LIMIT:
+                block = tls.recv(min(1024, HEADER_LIMIT - len(headers)))
+                if not block:
+                    break
+                headers.extend(block)
+                if b"\r\n\r\n" in headers:
+                    return headers.partition(b"\r\n")[0].split()[1:2] == [b"204"]
     return False
 
 
 def network(report):
     results = {socket.AF_INET: [], socket.AF_INET6: []}
+    labels = {socket.AF_INET: "IPv4", socket.AF_INET6: "IPv6"}
+    policy = report.policy
+    selected = None
     found = 0
     for label, url, _, _ in performance.SPEED_TARGETS[:2]:
         target = urlsplit(url)
         endpoints = resolve(target.hostname)
         found += int(bool(endpoints))
         hits = 0
+        paths = {}
         for family, values in results.items():
-            ok = direct(family, endpoints[family], target) if family in endpoints else None
+            ok, evidence = None, "DNS 无可用公网记录"
+            if family in endpoints:
+                try:
+                    ok = direct(family, endpoints[family], target)
+                    evidence = "HTTPS 204" if ok else "HTTP 响应不符"
+                except OSError as error:
+                    ok = False
+                    evidence = "TLS 失败" if isinstance(error, ssl.SSLError) else "连接失败"
             values.append(ok)
+            paths[family] = (ok, labels[family] + " " + evidence)
             hits += int(bool(ok))
+        if policy and policy[1] == url:
+            selected = label, paths
         report.add(3, "probe." + label.lower(), label + " 检测目标",
                    "pass" if hits else "fail" if endpoints else "unknown",
-                   f"本机直出成功 {hits}/{len(endpoints)} 条路径，要求 HTTPS 204",
+                   "VPS 直出，" + "，".join(row[1] for row in paths.values()),
                    "该目标可达" if hits else "选线探测可能超时",
                    "无需处理" if hits else "请先检查 DNS、出口和 TLS，必要时切换检测目标。")
     report.add(3, "dns", "系统 DNS", ("fail", "warn", "pass")[found],
@@ -7359,6 +7669,22 @@ def network(report):
         report.add(3, "direct." + name.lower(), name + " 直出", status,
                    f"收到 {passed}/{count} 个预期响应" if count else "没有此地址族的解析结果",
                    "只代表 VPS 直出", "请对照实际代理结果和出口设置。" if status != "pass" else "无需处理。")
+    if not policy:
+        return
+    if not policy[1]:
+        report.add(3, "egress.probe", "当前出口与选线目标", "na", "本次订阅没有自动检测组")
+        return
+    if not selected or policy[0] not in profiles.EGRESS:
+        report.add(3, "egress.probe", "当前出口与选线目标", "unknown", "无法确认当前出口或目标")
+        return
+    label, paths = selected
+    allowed = [row for family, row in paths.items() if policy[0] in ("dual", labels[family].lower())]
+    hit = any(row[0] for row in allowed)
+    status = "pass" if hit else "fail" if any(row[0] is False for row in allowed) else "unknown"
+    detail = f"{label} · " + "，".join(row[1] for row in allowed) + "。仅测允许地址族的 VPS 直出，未验证实际代理"
+    report.add(3, "egress.probe", "当前出口与选线目标", status, detail,
+               "选线目标在允许的地址族可达" if hit else "自动组的目标可能不可用",
+               "请在客户端实测节点。" if hit else "请核对出口策略、DNS 和选线目标，再用客户端复测。")
 
 
 def read_client(path):
@@ -7378,11 +7704,34 @@ def read_client(path):
     if len(raw) > 4096:
         raise ValueError()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    if (not isinstance(data, dict) or set(data) != {"schema", "client", "scope", *CLIENT_FIELDS}
+    required = {"schema", "client", "scope", *CLIENT_FIELDS}
+    if (not isinstance(data, dict) or not required <= set(data) <= required | CLIENT_METADATA
             or type(data["schema"]) is not int or data["schema"] != SCHEMA or data["client"] not in CLIENT_NAMES
             or data["scope"] not in ("lab", "public") or any(data[k] not in ORDER for k in CLIENT_FIELDS)):
         raise ValueError()
+    for field in ("client_version", "core_version"):
+        if field in data and (not isinstance(data[field], str)
+                              or not re.fullmatch(r"\d{1,5}\.\d{1,5}(?:\.\d{1,5})?", data[field], re.ASCII)):
+            raise ValueError()
+    if "measured_at" in data and (type(data["measured_at"]) is not int or not 0 < data["measured_at"] <= 253402300799):
+        raise ValueError()
+    if "run_id" in data and (not isinstance(data["run_id"], str) or not re.fullmatch("[0-9a-f]{16}", data["run_id"])):
+        raise ValueError()
     return data
+
+
+def evidence_age(data, changed_at):
+    stamp = data.get("measured_at")
+    if stamp is None:
+        return False, "时效未知"
+    age = int(time.time()) - stamp
+    if age < 0:
+        return False, "时间晚于服务器，请校时"
+    if changed_at and stamp < changed_at:
+        return False, "早于当前配置切换"
+    if age > CLIENT_MAX_AGE:
+        return False, "距今超过 24 小时"
+    return True, f"距今 {age // 60} 分钟"
 
 
 def client(report, path):
@@ -7398,15 +7747,25 @@ def client(report, path):
                        "未采用客户端结论", "只提供约定字段，文件不超过 4096 字节。")
         else:
             public = data["scope"] == "public"
-            if public and data["transport"] in ("pass", "fail"):
+            fresh, age = evidence_age(data, report.changed_at)
+            if public and fresh and data["transport"] in ("pass", "fail"):
                 inbound = data["transport"]
             prefix = "客户端自报" if public else "隔离联调"
+            meta = [age]
+            if "measured_at" in data:
+                meta.append(renewal.timestamp(data["measured_at"]))
+            for k, name in (("client_version", "客户端"), ("core_version", "内核"), ("run_id", "测试标识")):
+                if k in data:
+                    meta.append(name + " " + data[k])
+            report.add(4, "client.scope", "报告来源与时间", "na", " · ".join((prefix, *meta)),
+                       "一次自报结果，未核实设备与服务器的关联", "请用相同测试标识核对本轮记录。"
+                       if "run_id" in data else "请对照测试时间，必要时重新测量。")
             for field, name in zip(CLIENT_FIELDS, ("连接到服务器", "订阅导入", "实际代理请求", "自动选线")):
                 status = data[field]
                 report.add(4, "client." + field, name, status, f"{prefix} · {data['client']} · {LABEL[status]}",
                            "仅代表这次客户端测试", "请在该设备上复测。" if status in ("warn", "fail", "unknown") else "无需处理")
     report.add(4, "inbound", "公网入站", inbound,
-               "仅依据所提供的客户端报告" if inbound != "unknown" else "没有实际公网客户端连接结果",
+               "仅依据近期客户端自报，未独立确认本次连接" if inbound != "unknown" else "没有时效可确认的公网客户端结果",
                "本机检查不能证明公网入站", "请在目标网络上从客户端验证。")
 
 
@@ -7417,6 +7776,8 @@ def diagnose(args, app):
                "请在云控制台对照 sudo onevpn ports。")
     if args.network:
         report.section(3, "network", NETWORK_SECONDS, lambda: network(report))
+        if report.policy is None:
+            report.add(3, "egress.probe", "当前出口与选线目标", "unknown", "没有可核实的配置快照，未判断代理路径")
     else:
         report.add(3, "network", "直出与 DNS", "na", "未请求联网检查",
                    "未验证外部探测目标", "如需测试请加 --network。")
@@ -7980,7 +8341,8 @@ def show_client_policy(cfg):
     if choice == "legacy":
         print("可用 sudo onevpn subscription --client-ipv6 auto --plan 预览独立设置。")
     if choice == "auto":
-        print("独立内核若无法自动设置 IPv6 Fake-IP 地址池，可选 dual。")
+        print("若本地 IPv6 可用，代理传域名能访问，但应用单查 AAAA 失败，可预览 "
+              "sudo onevpn subscription --client-ipv6 dual --plan。")
     if choice == "ipv4":
         print("纯 IPv6 网络下，OneClash 可能为保持连接覆盖此设置。")
     if set(cfg["nodes"]) & {"wg", "ovpn"}:

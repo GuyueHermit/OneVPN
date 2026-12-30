@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -31,7 +32,9 @@ HEADER_LIMIT = 8192
 ORDER = ("fail", "warn", "unknown", "pass", "na")
 LABEL = {"pass": "通过", "warn": "警告", "fail": "失败", "unknown": "无法确认", "na": "不适用"}
 CLIENT_FIELDS = ("transport", "subscription", "request", "selection")
-CLIENT_NAMES = ("oneclash-windows", "oneclash-android", "other")
+CLIENT_NAMES = ("oneclash-windows", "oneclash-android", "shadowrocket", "other")
+CLIENT_METADATA = {"measured_at", "client_version", "core_version", "run_id"}
+CLIENT_MAX_AGE = 24 * 3600
 ADVISORY = ("cloud", "client", "inbound")
 FIX = "请先运行 sudo onevpn check，核对后再决定是否修复。"
 
@@ -62,6 +65,8 @@ def bounded(seconds):
 class Report:
     def __init__(self):
         self.rows = []
+        self.policy = None
+        self.changed_at = None
 
     def add(self, layer, subject, name, status, evidence, impact="", step=""):
         if status not in ORDER:
@@ -145,11 +150,14 @@ def udp(cfg):
     if not rows:
         return "na", "未配置 UDP 主监听"
     known = [row for row in rows if row["owner"] == "owned" and row["drops"] is not None]
-    if len(known) != len(rows):
-        return ("warn" if any(r["owner"] == "foreign" for r in rows) else "unknown",
-                f"已核实 {len(known)}/{len(rows)} 个套接字，其他归属或计数不明")
     total = sum(row["drops"] for row in known)
-    return ("warn" if total else "pass"), f"已核实 {len(known)} 个套接字，累计丢弃 {total}，未测实时流量"
+    foreign = sum(row["owner"] == "foreign" for row in rows)
+    unknown = len(rows) - len(known) - foreign
+    clear = sum(row["drops"] == 0 for row in known)
+    status = "warn" if total or foreign else "unknown" if unknown else "pass"
+    evidence = (f"已核实 {len(known)}/{len(rows)} 个受管套接字，累计丢弃 {total}，其中 {clear} 个零丢弃。"
+                f"其他进程 {foreign} 个，归属或计数未知 {unknown} 个。仅为当前套接字累计值，未测增量")
+    return status, evidence
 
 
 def schedule():
@@ -199,11 +207,38 @@ def network_rules(attr):
     return "fail", "受管规则缺失、冲突或被修改"
 
 
+def volume(directory):
+    # A socket-activated cache need not exist yet. Only ENOENT permits
+    # climbing to a parent. Never turn EACCES into an optimistic result.
+    while True:
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            if directory == directory.parent:
+                raise
+            directory = directory.parent
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("磁盘检查路径不是普通目录")
+        return info.st_dev, shutil.disk_usage(directory).free
+
+
 def cache():
-    state, limit = downloads.inventory(downloads.directory(), external=True), downloads.limit()
-    free = shutil.disk_usage(svc.DATA).free
-    status = "warn" if state["used"] > limit or free < downloads.RESERVE else "pass"
-    return status, f"缓存占用 {state['used']} 字节，预算 {limit} 字节，数据卷可用 {free >> 20} MiB"
+    root = downloads.directory()
+    data_dev, data_free = volume(svc.DATA)
+    cache_dev, cache_free = volume(root)
+    state, limit = downloads.inventory(root, external=True), downloads.limit()
+    reserved = state["reserved"]
+    quota = limit - state["used"]
+    free = cache_free - reserved - downloads.RESERVE
+    capacity = max(0, min(quota - downloads.HEADER, free - downloads.HEADER, downloads.MAX_SIZE))
+    space = (f"数据与缓存同卷，可用 {cache_free >> 20} MiB" if data_dev == cache_dev else
+             f"数据卷可用 {data_free >> 20} MiB，缓存卷可用 {cache_free >> 20} MiB")
+    status = "warn" if data_free < downloads.RESERVE or quota < 0 or free <= downloads.HEADER else "pass"
+    detail = (f"{space}。缓存已计入 {state['used']} 字节，配额 {limit} 字节。"
+              f"待写入 {reserved} 字节，磁盘预留 {downloads.RESERVE >> 20} MiB。"
+              f"不淘汰旧包时，按当前快照单包至多 {capacity >> 20} MiB，实际以下载时校验为准")
+    return status, detail
 
 
 def local(report, app):
@@ -228,6 +263,8 @@ def local(report, app):
         if deployment.JOURNAL.exists() or (svc.DATA / "removal.json").exists():
             raise RuntimeError()
         cfg, cred = app.read_state()
+        report.changed_at = int(svc.LIVE.lstat().st_mtime)
+        report.policy = (cfg.get("egress", "dual"), profiles.check_url(cfg) if profiles.selection(cfg)[1] else None)
         checks(report, app, cfg, cred)
 
 
@@ -299,41 +336,52 @@ def resolve(host):
 def direct(family, addr, target):
     # Exactly one connection to a fixed destination. Never follow a redirect
     # or use proxy environment variables. Read only a bounded response header.
-    try:
-        with socket.socket(family, socket.SOCK_STREAM) as raw:
-            raw.settimeout(2.5)
-            raw.connect(addr)
-            host = target.hostname
-            with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
-                tls.sendall(f"HEAD {target.path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
-                headers = bytearray()
-                while len(headers) < HEADER_LIMIT:
-                    block = tls.recv(min(1024, HEADER_LIMIT - len(headers)))
-                    if not block:
-                        break
-                    headers.extend(block)
-                    if b"\r\n\r\n" in headers:
-                        return headers.partition(b"\r\n")[0].split()[1:2] == [b"204"]
-    except OSError:
-        pass
+    with socket.socket(family, socket.SOCK_STREAM) as raw:
+        raw.settimeout(2.5)
+        raw.connect(addr)
+        host = target.hostname
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
+            tls.sendall(f"HEAD {target.path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            headers = bytearray()
+            while len(headers) < HEADER_LIMIT:
+                block = tls.recv(min(1024, HEADER_LIMIT - len(headers)))
+                if not block:
+                    break
+                headers.extend(block)
+                if b"\r\n\r\n" in headers:
+                    return headers.partition(b"\r\n")[0].split()[1:2] == [b"204"]
     return False
 
 
 def network(report):
     results = {socket.AF_INET: [], socket.AF_INET6: []}
+    labels = {socket.AF_INET: "IPv4", socket.AF_INET6: "IPv6"}
+    policy = report.policy
+    selected = None
     found = 0
     for label, url, _, _ in performance.SPEED_TARGETS[:2]:
         target = urlsplit(url)
         endpoints = resolve(target.hostname)
         found += int(bool(endpoints))
         hits = 0
+        paths = {}
         for family, values in results.items():
-            ok = direct(family, endpoints[family], target) if family in endpoints else None
+            ok, evidence = None, "DNS 无可用公网记录"
+            if family in endpoints:
+                try:
+                    ok = direct(family, endpoints[family], target)
+                    evidence = "HTTPS 204" if ok else "HTTP 响应不符"
+                except OSError as error:
+                    ok = False
+                    evidence = "TLS 失败" if isinstance(error, ssl.SSLError) else "连接失败"
             values.append(ok)
+            paths[family] = (ok, labels[family] + " " + evidence)
             hits += int(bool(ok))
+        if policy and policy[1] == url:
+            selected = label, paths
         report.add(3, "probe." + label.lower(), label + " 检测目标",
                    "pass" if hits else "fail" if endpoints else "unknown",
-                   f"本机直出成功 {hits}/{len(endpoints)} 条路径，要求 HTTPS 204",
+                   "VPS 直出，" + "，".join(row[1] for row in paths.values()),
                    "该目标可达" if hits else "选线探测可能超时",
                    "无需处理" if hits else "请先检查 DNS、出口和 TLS，必要时切换检测目标。")
     report.add(3, "dns", "系统 DNS", ("fail", "warn", "pass")[found],
@@ -347,6 +395,22 @@ def network(report):
         report.add(3, "direct." + name.lower(), name + " 直出", status,
                    f"收到 {passed}/{count} 个预期响应" if count else "没有此地址族的解析结果",
                    "只代表 VPS 直出", "请对照实际代理结果和出口设置。" if status != "pass" else "无需处理。")
+    if not policy:
+        return
+    if not policy[1]:
+        report.add(3, "egress.probe", "当前出口与选线目标", "na", "本次订阅没有自动检测组")
+        return
+    if not selected or policy[0] not in profiles.EGRESS:
+        report.add(3, "egress.probe", "当前出口与选线目标", "unknown", "无法确认当前出口或目标")
+        return
+    label, paths = selected
+    allowed = [row for family, row in paths.items() if policy[0] in ("dual", labels[family].lower())]
+    hit = any(row[0] for row in allowed)
+    status = "pass" if hit else "fail" if any(row[0] is False for row in allowed) else "unknown"
+    detail = f"{label} · " + "，".join(row[1] for row in allowed) + "。仅测允许地址族的 VPS 直出，未验证实际代理"
+    report.add(3, "egress.probe", "当前出口与选线目标", status, detail,
+               "选线目标在允许的地址族可达" if hit else "自动组的目标可能不可用",
+               "请在客户端实测节点。" if hit else "请核对出口策略、DNS 和选线目标，再用客户端复测。")
 
 
 def read_client(path):
@@ -366,11 +430,34 @@ def read_client(path):
     if len(raw) > 4096:
         raise ValueError()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    if (not isinstance(data, dict) or set(data) != {"schema", "client", "scope", *CLIENT_FIELDS}
+    required = {"schema", "client", "scope", *CLIENT_FIELDS}
+    if (not isinstance(data, dict) or not required <= set(data) <= required | CLIENT_METADATA
             or type(data["schema"]) is not int or data["schema"] != SCHEMA or data["client"] not in CLIENT_NAMES
             or data["scope"] not in ("lab", "public") or any(data[k] not in ORDER for k in CLIENT_FIELDS)):
         raise ValueError()
+    for field in ("client_version", "core_version"):
+        if field in data and (not isinstance(data[field], str)
+                              or not re.fullmatch(r"\d{1,5}\.\d{1,5}(?:\.\d{1,5})?", data[field], re.ASCII)):
+            raise ValueError()
+    if "measured_at" in data and (type(data["measured_at"]) is not int or not 0 < data["measured_at"] <= 253402300799):
+        raise ValueError()
+    if "run_id" in data and (not isinstance(data["run_id"], str) or not re.fullmatch("[0-9a-f]{16}", data["run_id"])):
+        raise ValueError()
     return data
+
+
+def evidence_age(data, changed_at):
+    stamp = data.get("measured_at")
+    if stamp is None:
+        return False, "时效未知"
+    age = int(time.time()) - stamp
+    if age < 0:
+        return False, "时间晚于服务器，请校时"
+    if changed_at and stamp < changed_at:
+        return False, "早于当前配置切换"
+    if age > CLIENT_MAX_AGE:
+        return False, "距今超过 24 小时"
+    return True, f"距今 {age // 60} 分钟"
 
 
 def client(report, path):
@@ -386,15 +473,25 @@ def client(report, path):
                        "未采用客户端结论", "只提供约定字段，文件不超过 4096 字节。")
         else:
             public = data["scope"] == "public"
-            if public and data["transport"] in ("pass", "fail"):
+            fresh, age = evidence_age(data, report.changed_at)
+            if public and fresh and data["transport"] in ("pass", "fail"):
                 inbound = data["transport"]
             prefix = "客户端自报" if public else "隔离联调"
+            meta = [age]
+            if "measured_at" in data:
+                meta.append(renewal.timestamp(data["measured_at"]))
+            for k, name in (("client_version", "客户端"), ("core_version", "内核"), ("run_id", "测试标识")):
+                if k in data:
+                    meta.append(name + " " + data[k])
+            report.add(4, "client.scope", "报告来源与时间", "na", " · ".join((prefix, *meta)),
+                       "一次自报结果，未核实设备与服务器的关联", "请用相同测试标识核对本轮记录。"
+                       if "run_id" in data else "请对照测试时间，必要时重新测量。")
             for field, name in zip(CLIENT_FIELDS, ("连接到服务器", "订阅导入", "实际代理请求", "自动选线")):
                 status = data[field]
                 report.add(4, "client." + field, name, status, f"{prefix} · {data['client']} · {LABEL[status]}",
                            "仅代表这次客户端测试", "请在该设备上复测。" if status in ("warn", "fail", "unknown") else "无需处理")
     report.add(4, "inbound", "公网入站", inbound,
-               "仅依据所提供的客户端报告" if inbound != "unknown" else "没有实际公网客户端连接结果",
+               "仅依据近期客户端自报，未独立确认本次连接" if inbound != "unknown" else "没有时效可确认的公网客户端结果",
                "本机检查不能证明公网入站", "请在目标网络上从客户端验证。")
 
 
@@ -405,6 +502,8 @@ def diagnose(args, app):
                "请在云控制台对照 sudo onevpn ports。")
     if args.network:
         report.section(3, "network", NETWORK_SECONDS, lambda: network(report))
+        if report.policy is None:
+            report.add(3, "egress.probe", "当前出口与选线目标", "unknown", "没有可核实的配置快照，未判断代理路径")
     else:
         report.add(3, "network", "直出与 DNS", "na", "未请求联网检查",
                    "未验证外部探测目标", "如需测试请加 --network。")

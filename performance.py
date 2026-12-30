@@ -677,11 +677,183 @@ def speed(family="dual", port=None):
         raise RuntimeError("测速不完整，请检查出口、DNS 和目标可用性。")
 
 
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="通过本机 HTTP 代理进行多目标测速，不改变节点或规则")
-    parser.add_argument("--proxy-port", type=int, required=True)
+MODES = ("manual", "stable", "fast")
+TRANSPORTS = ("unknown", "reality", "ss", "snell", "hy2", "tuic", "anytls", "trojan", "vmess",
+              "vless", "wg", "ovpn", "https", "naive-https", "naive-quic")
+WINDOW = 900
+TARGET = "cloudflare-1m"
+
+
+def portal_target(value):
+    # Never put this private URL in a process argument, an error or the report.
+    pattern = r"https://(?:[a-zA-Z0-9.-]{1,253}|\[[0-9a-fA-F:]+\])(?::\d{1,5})?/s/[A-Za-z0-9_-]{32,128}/"
+    if not value.endswith("clash.yaml") or not re.fullmatch(pattern, value[:-10], re.ASCII):
+        raise ValueError("请使用原始 HTTPS clash.yaml 订阅地址。")
+    return value[:-10] + "speed"
+
+
+def timed_download(url, size, family="dual", port=None):
+    import http.client
+    from urllib.parse import urlsplit
+
+    start = time.monotonic()
+    result = dict(ok=False, bytes=0, first_ms=None, total_ms=None, cache="unknown", http="unknown")
+    conn = None
     try:
-        speed(port=parser.parse_args().proxy_port)
-    except (RuntimeError, ValueError) as exc:
-        parser.exit(1, str(exc) + "\n")
+        target = urlsplit(url)
+        if target.scheme != "https" or target.username or target.fragment:
+            raise ValueError()
+        if port is None:
+            source = {"ipv4": ("0.0.0.0", 0), "ipv6": ("::", 0), "dual": None}[family]
+            conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=12, source_address=source)
+        else:
+            conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=12)
+            conn.set_tunnel(target.hostname, target.port or 443)
+        path = target.path + ("?" + target.query if target.query else "")
+        conn.request("GET", path, headers={"Cache-Control": "no-cache", "Accept-Encoding": "identity"})
+        with conn.getresponse() as response:
+            result["http"] = {10: "1.0", 11: "1.1"}.get(response.version, "unknown")
+            cache = (response.getheader("CF-Cache-Status") or response.getheader("X-Cache") or "").lower()
+            if cache in ("hit", "miss", "bypass", "dynamic"):
+                result["cache"] = cache
+            elif "no-store" in response.getheader("Cache-Control", "").lower():
+                result["cache"] = "no-store"
+            if response.status == 200:
+                while result["bytes"] <= size and time.monotonic()-start < 20:
+                    block = response.read1(min(65536, size+1-result["bytes"]))
+                    if not block:
+                        result["ok"] = result["bytes"] == size
+                        break
+                    if result["first_ms"] is None:
+                        result["first_ms"] = round((time.monotonic()-start)*1000, 2)
+                    result["bytes"] += len(block)
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        if conn:
+            conn.close()
+        result["total_ms"] = round((time.monotonic()-start)*1000, 2)
+    return result
+
+
+def statistics_for(rows):
+    import math
+    from statistics import median
+
+    summary = dict(attempts=len(rows), failed=sum(not row["ok"] for row in rows),
+                   bytes=sum(row["bytes"] for row in rows))
+    for key in ("first_ms", "total_ms"):
+        values = sorted(row[key] for row in rows if row["ok"])
+        summary[key] = ({"median": round(median(values), 2), "p95": values[math.ceil(len(values)*.95)-1]}
+                        if values else None)
+    return summary
+
+
+def baseline(family, repeat):
+    if family not in ("ipv4", "ipv6", "dual") or not 1 <= repeat <= 10:
+        raise ValueError("出口或重复次数无效。")
+    _, url, _, size = SPEED_TARGETS[-1]
+    data = dict(schema=1, target=TARGET, run_id=secrets.token_hex(8), family=family, started=int(time.time()))
+    data["server"] = [timed_download(url, size, family) for _ in range(repeat)]
+    data["finished"] = int(time.time())
+    data["summary"] = statistics_for(data["server"])
+    return data
+
+
+def read_baseline(path):
+    import math
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 16384:
+        raise ValueError("请使用本轮生成的基准报告。")
+    with path.open("rb") as f:
+        data = json.loads(f.read(16385))
+    try:
+        if (set(data) != {"schema", "target", "run_id", "family", "started", "finished", "server", "summary"}
+                or type(data["schema"]) is not int or data["schema"] != 1 or data["target"] != TARGET
+                or not re.fullmatch("[0-9a-f]{16}", data["run_id"]) or data["family"] not in ("ipv4", "ipv6", "dual")
+                or not all(type(data[k]) is int for k in ("started", "finished"))
+                or not 0 < data["started"] <= data["finished"] <= int(time.time())
+                or int(time.time()) - data["started"] > WINDOW
+                or not isinstance(data["server"], list) or not 1 <= len(data["server"]) <= 10):
+            raise ValueError
+        for row in data["server"]:
+            if (set(row) != {"ok", "bytes", "first_ms", "total_ms", "cache", "http"}
+                    or type(row["ok"]) is not bool or type(row["bytes"]) is not int
+                    or not 0 <= row["bytes"] <= 1048577 or row["ok"] and row["bytes"] != 1048576
+                    or row["cache"] not in ("hit", "miss", "dynamic", "bypass", "no-store", "unknown")
+                    or row["http"] not in ("1.0", "1.1", "unknown")):
+                raise ValueError
+            for k in ("first_ms", "total_ms"):
+                if k == "first_ms" and row[k] is None and not row["ok"]:
+                    continue
+                if type(row[k]) not in (float, int) or not math.isfinite(row[k]) or not 0 <= row[k] <= 120000:
+                    raise ValueError
+            if row["first_ms"] is not None and row["first_ms"] > row["total_ms"]:
+                raise ValueError
+        data["summary"] = statistics_for(data["server"])
+    except (TypeError, KeyError, ValueError, OverflowError):
+        raise ValueError("基准格式或时钟异常，请在 15 分钟内使用同一轮结果。") from None
+    return data
+
+
+def paired(server, port, mode, protocol, subscription):
+    if not 1 <= port <= 65535 or mode not in MODES or protocol not in TRANSPORTS:
+        raise ValueError("代理端口、模式或协议无效。")
+    endpoint = portal_target(subscription)
+    _, url, _, size = SPEED_TARGETS[-1]
+    report = dict(schema=1, run_id=server["run_id"], target=TARGET, server=server, mode=mode,
+                  declared_protocol=protocol, started=int(time.time()), portal=[], proxy=[])
+    for _ in server["server"]:
+        if time.time() - server["started"] > WINDOW:
+            break
+        report["portal"].append(timed_download(endpoint + "?sample=" + secrets.token_hex(8), 2 << 20))
+        report["proxy"].append(timed_download(url, size, port=port))
+    report["finished"] = int(time.time())
+    report["within_window"] = (len(report["portal"]) == len(server["server"]) and
+                               server["finished"] <= report["started"] <= report["finished"] <= server["started"]+WINDOW)
+    report["summary"] = {key: statistics_for(report[key]) for key in ("portal", "proxy")}
+    return report
+
+
+def main():
+    import argparse
+    import getpass
+    import sys
+    import warnings
+
+    parser = argparse.ArgumentParser(description="主动测速。输出匿名 JSON 时仅包含配置标签和测量数据。",
+                                     allow_abbrev=False)
+    paths = parser.add_mutually_exclusive_group(required=True)
+    paths.add_argument("--baseline", choices=("ipv4", "ipv6", "dual"), help="服务器直出基准，每次下载 1 MiB")
+    paths.add_argument("--proxy-port", type=int, help="本机 HTTP 代理端口")
+    parser.add_argument("--repeat", type=int, choices=range(1, 11))
+    parser.add_argument("--compare", type=Path, help="15 分钟内的基准文件，每轮另下载 2 MiB 门户和 1 MiB 代理样本")
+    parser.add_argument("--mode", choices=MODES, help="实际选择模式，由使用者标注")
+    parser.add_argument("--protocol", choices=TRANSPORTS, help="协议由使用者标注，无法确认时选 unknown")
+    args = parser.parse_args()
+    if (args.repeat and not args.baseline or args.compare and (not args.proxy_port or not args.mode)
+            or not args.compare and (args.mode or args.protocol)):
+        parser.error("--repeat 仅用于 --baseline，--compare 需同时指定 --proxy-port 和 --mode。")
+    try:
+        if args.baseline:
+            data = baseline(args.baseline, args.repeat or 3)
+            successful = not data["summary"]["failed"]
+        elif args.compare:
+            server = read_baseline(args.compare)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                url = getpass.getpass("在本机输入私密 clash.yaml 地址（隐藏输入，不保存）> ")
+            data = paired(server, args.proxy_port, args.mode, args.protocol or "unknown", url)
+            successful = (data["within_window"] and not server["summary"]["failed"]
+                          and all(not row["failed"] for row in data["summary"].values()))
+        else:
+            speed(port=args.proxy_port)
+            return
+        print(json.dumps(data, indent=2, allow_nan=False))
+        if not successful:
+            sys.exit(1)
+    except (RuntimeError, ValueError, OSError, EOFError, getpass.GetPassWarning, RecursionError):
+        parser.exit(1, "测速未完成，请核对参数、交互终端、报告时效及网络。\n")
+
+
+if __name__ == "__main__":
+    main()

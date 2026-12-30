@@ -113,7 +113,21 @@ def query6(port, host):
     return ipaddress.IPv6Address(answer[-16:]) if answer[6:8] == b"\0\1" else None
 
 
-def trial(root, stack, concord, egress, local, client, policies=None):
+def connect_address(address, port):
+    if not address:
+        return None
+    conn = http.client.HTTPConnection(str(address), port, timeout=3)
+    try:
+        conn.request("GET", "/")
+        reply = conn.getresponse()
+        return reply.read() if reply.status == 200 else None
+    except (http.client.HTTPException, OSError):
+        return None
+    finally:
+        conn.close()
+
+
+def trial(root, stack, concord, egress, local, client, policies=None, *, tun=False):
     used = set()
     requested = client
     target = pick(used)
@@ -141,6 +155,8 @@ def trial(root, stack, concord, egress, local, client, policies=None):
     config["route"]["rules"].append({"action": "reject"})
     (root / "server.json").write_text(json.dumps(config))
     doc = p.profile(list(proxies.values()), egress, "off", policy=cfg)
+    if client == "legacy":
+        client = "auto" if doc["ipv6"] else "ipv4"
     if policies is not None:
         # Import only validated, non-identifying resolver flags from the renderer.
         values = policies[f"{egress}/{client}/{local}"]
@@ -162,6 +178,10 @@ def trial(root, stack, concord, egress, local, client, policies=None):
     doc["dns"].update(listen=f"{IP}:{dns}", nameserver=[direct])
     doc["dns"]["nameserver-policy"] = {k: [direct] for k in ("+.cn", "+.lan")}
     doc["dns"]["proxy-server-nameserver"] = [direct]
+    if tun:
+        doc["tun"] = {"enable": True, "stack": "gvisor", "device": "labtun0",
+                      "auto-route": False, "auto-detect-interface": False,
+                      "inet6-address": ["fd00:feab::1/126"]}
     (root / "client.yaml").write_text(p.yaml_text(doc), encoding="utf-8")
     cmd = [os.environ["CONCORD"], "run"] if concord else [M]
     with launch(root, [SB, "run", "-c", "server.json"], nodeport), \
@@ -177,16 +197,28 @@ def trial(root, stack, concord, egress, local, client, policies=None):
                 choices &= {kind}
             expected = {b"local4" if k == 1 else b"local6" for k in choices}
             assert body in (expected or {None}), (host, body, expected)
+        answer = query6(dns, "aaaa.cn")
+        if tun and answer and answer in ipaddress.ip_network(p.FAKE6, strict=False):
+            subprocess.run(["ip", "-6", "route", "replace", str(answer)+"/128", "dev", "labtun0"], check=True)
+        by_address = (connect_address(answer, target) if tun else get(mixed, "["+str(answer)+"]", target)
+                      if answer else None)
+        print("RAW", requested, egress, local, "tun" if tun else "mixed", answer, by_address, flush=True)
         if client == "dual":
-            answer = query6(dns, "aaaa.cn")
             # Stock Mihomo checks for a usable v6 source before synthesizing AAAA.
             # A sandbox with lo alone has no such route, Concord still synthesizes.
             if concord or local != "ipv4" and usable:
                 assert answer and answer in ipaddress.ip_network(p.FAKE6, strict=False)
             elif answer:
                 assert answer in ipaddress.ip_network(p.FAKE6, strict=False)
-        if client == "ipv4":
-            assert query6(dns, "aaaa.cn") is None
+        else:
+            # Raw auto and legacy enable IPv6 on some links but leave the
+            # Fake-IP v6 pool unset. Domain forwarding was tested separately.
+            assert answer is None, (requested, local, answer)
+        if usable:
+            if tun:
+                assert any(n == "labtun0" for _, n in socket.if_nameindex())
+            expected = b"local6" if local != "ipv4" and client == "dual" else None
+            assert by_address == expected, (requested, local, answer, by_address)
         if local != "ipv6":
             assert get(mixed, IP, target) == b"local4"
         if local != "ipv4" and client != "ipv4":
@@ -233,6 +265,7 @@ def link(network, enabled):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--concord", action="store_true")
+    cli.add_argument("--tun", action="store_true")
     cli.add_argument("--policies", type=Path, help="anonymous output of interop_client.py matrix")
     cli.add_argument("--disposable-qemu", action="store_true")
     args = cli.parse_args()
@@ -245,11 +278,13 @@ if __name__ == "__main__":
                    or not Path("/root/lab.crt").is_file() or os.environ.get("GITHUB_ACTIONS")
                    or os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net")):
         raise SystemExit("requires an isolated QEMU guest namespace")
+    if args.tun and not usable:
+        raise SystemExit("TUN requires a disposable guest namespace")
     print("Network simulation", "dummy default routes" if usable else "loopback DNS answers only")
     for vps in ("ipv4", "dual", "ipv6"):
         for path in ("dual", "ipv6", "ipv4"):
             with link(path, usable):
-                for choice in ("dual", "auto", "ipv4"):
+                for choice in (("dual", "auto", "ipv4") if policies else ("dual", "auto", "ipv4", "legacy")):
                     print("Testing", vps, path, choice, flush=True)
                     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as resources:
-                        trial(Path(tmp), resources, args.concord, vps, path, choice, policies)
+                        trial(Path(tmp), resources, args.concord, vps, path, choice, policies, tun=args.tun)

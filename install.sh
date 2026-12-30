@@ -23,7 +23,7 @@ onevpn_options() {
 }
 
 onevpn_start() {
-    local wanted='fe5b3479271e7ce1b3adbe42ade16fc6a91f47a6c328d42515031f3aa9416c87'
+    local wanted='aa83987abe2678b69c117c414db0b654e5a67d83b2064b1221c01fe23dba87fb'
     local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.0/OneVPN.sh'
     local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.7.0/OneVPN.sh'
     local file='' script_dir='' preview=0

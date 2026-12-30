@@ -42,8 +42,8 @@ class ReportTests(unittest.TestCase):
                 file.write_text(text)
                 with self.assertRaises(ValueError):
                     doctor.read_client(file)
-            for scope, result, code, inbound in (("lab", "pass", 0, "unknown"), ("public", "pass", 0, "pass"),
-                                                  ("lab", "fail", 1, "unknown"), ("public", "fail", 1, "fail"),
+            for scope, result, code, inbound in (("lab", "pass", 0, "unknown"), ("public", "pass", 0, "unknown"),
+                                                  ("lab", "fail", 1, "unknown"), ("public", "fail", 1, "unknown"),
                                                   ("lab", "warn", 2, "unknown"), ("lab", "unknown", 3, "unknown")):
                 report = doctor.Report()
                 file.write_text(json.dumps(dict(EXAMPLE, scope=scope, transport=result)))
