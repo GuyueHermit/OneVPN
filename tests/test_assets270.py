@@ -29,6 +29,10 @@ class Assets(Local):
         tokens = [self.cred["token"], self.cred["devices"]["phone"]["token"]]
         for route in rules[:-1]:
             paths = route["match"][0]["path"]
+            if paths[0].startswith("/rules/"):
+                self.assertEqual(set(paths), {portal.rules_path(t) + k for t in tokens for k in portal.downloads.RULES})
+                self.assertTrue(all(t not in repr(route) for t in tokens))
+                continue
             if route["handle"][-1]["handler"] != "file_server":
                 for path in paths:
                     self.assertTrue(any(path.startswith("/s/" + t + "/") for t in tokens))

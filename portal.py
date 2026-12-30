@@ -297,7 +297,24 @@ def route(settings, token, base, check, common=None, *, details=""):
         "terminal": True}
 
 
-def import_styles(tokens):
+def rules_path(token):
+    # A failed rule update may appear in a screenshot. Its address must not
+    # reveal the subscription or grant access to downloads and credentials.
+    tag = hashlib.sha256(b"onevpn/rules/v1\0" + token.encode("ascii")).hexdigest()[:32]
+    return "/rules/" + tag + "/"
+
+
+def relay(paths):
+    # Only the terminal, allowlisted filename reaches the on-demand worker.
+    return {"match": [{"method": ["GET", "HEAD"], "path": paths}],
+            "handle": [{"handler": "rewrite", "uri": "/{http.request.uri.path.file}?"},
+                       {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
+                        "headers": {"request": {"delete": ["Authorization", "Cookie", "Referer"]}},
+                        "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
+            "terminal": True}
+
+
+def import_styles(tokens, rulesets=downloads.RULES):
     def asset(name, body, mime, platform=""):
         match = {"method": ["GET", "HEAD"], "path": [f"/s/{t}/{name}" for t in tokens]}
         if platform:
@@ -315,12 +332,10 @@ def import_styles(tokens):
     # Match only full private paths and strip the credential and query before
     # delegating to the Unix socket. No URLs or paths from a query parameter.
     paths = [f"/s/{t}/{key}" for t in tokens for key in (*downloads.CLIENTS, *downloads.OFFICIAL, "speed")]
-    yield {"match": [{"method": ["GET", "HEAD"], "path": paths}],
-           "handle": [{"handler": "rewrite", "uri": "/{http.request.uri.path.file}?"},
-                      {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
-                       "headers": {"request": {"delete": ["Authorization", "Cookie", "Referer"]}},
-                       "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
-           "terminal": True}
+    rules = relay([rules_path(t) + name for t in tokens for name in rulesets])
+    rules["handle"].insert(0, {"handler": "encode", "encodings": {"gzip": {}}})
+    yield rules
+    yield relay(paths)
 
 
 # Original inline symbols keep the page usable without icon fonts, CDNs or tracking pixels.

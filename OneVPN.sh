@@ -379,7 +379,24 @@ def route(settings, token, base, check, common=None, *, details=""):
         "terminal": True}
 
 
-def import_styles(tokens):
+def rules_path(token):
+    # A failed rule update may appear in a screenshot. Its address must not
+    # reveal the subscription or grant access to downloads and credentials.
+    tag = hashlib.sha256(b"onevpn/rules/v1\0" + token.encode("ascii")).hexdigest()[:32]
+    return "/rules/" + tag + "/"
+
+
+def relay(paths):
+    # Only the terminal, allowlisted filename reaches the on-demand worker.
+    return {"match": [{"method": ["GET", "HEAD"], "path": paths}],
+            "handle": [{"handler": "rewrite", "uri": "/{http.request.uri.path.file}?"},
+                       {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
+                        "headers": {"request": {"delete": ["Authorization", "Cookie", "Referer"]}},
+                        "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
+            "terminal": True}
+
+
+def import_styles(tokens, rulesets=downloads.RULES):
     def asset(name, body, mime, platform=""):
         match = {"method": ["GET", "HEAD"], "path": [f"/s/{t}/{name}" for t in tokens]}
         if platform:
@@ -397,12 +414,10 @@ def import_styles(tokens):
     # Match only full private paths and strip the credential and query before
     # delegating to the Unix socket. No URLs or paths from a query parameter.
     paths = [f"/s/{t}/{key}" for t in tokens for key in (*downloads.CLIENTS, *downloads.OFFICIAL, "speed")]
-    yield {"match": [{"method": ["GET", "HEAD"], "path": paths}],
-           "handle": [{"handler": "rewrite", "uri": "/{http.request.uri.path.file}?"},
-                      {"handler": "reverse_proxy", "upstreams": [{"dial": "unix//run/onevpn-download.sock"}],
-                       "headers": {"request": {"delete": ["Authorization", "Cookie", "Referer"]}},
-                       "transport": {"protocol": "http", "keep_alive": {"enabled": False}}}],
-           "terminal": True}
+    rules = relay([rules_path(t) + name for t in tokens for name in rulesets])
+    rules["handle"].insert(0, {"handler": "encode", "encodings": {"gzip": {}}})
+    yield rules
+    yield relay(paths)
 
 
 # Original inline symbols keep the page usable without icon fonts, CDNs or tracking pixels.
@@ -1513,7 +1528,6 @@ ONEVPN_PORTAL_END
 cat > "$src/profiles.py" <<'ONEVPN_PROFILES_END'
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
-import portal
 import ipaddress
 import json
 import re
@@ -1522,6 +1536,9 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+
+import downloads
+import portal
 
 # Key -> default public port, transports, display name.
 NODES = {
@@ -1609,7 +1626,7 @@ CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIREC
 LAN_SUFFIXES = ("localhost", "lan", "local", "home.arpa")
 LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
-GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+GEO_BASE = downloads.GEO_BASE
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
 WEB = "onevpn-proxy-web"
 # The first visit must work even before the remote domain list is cached.
@@ -1952,10 +1969,19 @@ def yaml_text(value):
     return yaml.dump(value, Dumper=ProfileDumper, sort_keys=False, width=120, allow_unicode=True)
 
 
-def cn_ruleset(name, source, behavior):
-    return {"type": "http", "format": "mrs", "behavior": behavior,
-            "url": f"{GEO_BASE}/{source}/cn.mrs", "path": f"./ruleset/{name}.mrs",
-            "interval": 86400, "proxy": "OneVPN"}
+def enabled_rules(policy):
+    return [name for name in downloads.RULES if name != AD_RULESET or (policy or {}).get("ads", True)]
+
+
+def remote_rules(policy, token):
+    # Rendered subscriptions always have an identity. Standalone policy
+    # fixtures without a server still point to the original public lists.
+    base = web_origin(policy) + portal.rules_path(token) if token else ""
+    for name in enabled_rules(policy):
+        source = downloads.RULES[name]
+        yield name, {"type": "http", "format": "mrs", "behavior": "ipcidr" if name == CN_IP else "domain",
+                     "url": base + name if base else f"{GEO_BASE}/{source}.mrs",
+                     "path": f"./ruleset/{name}.mrs", "interval": 86400, "proxy": "DIRECT" if base else "OneVPN"}
 
 
 def split_dns(family="dual", client="legacy"):
@@ -2075,7 +2101,7 @@ def check_url(policy):
     return CHECK_URLS[(policy or {}).get("probe", "google")]
 
 
-def profile(nodes, family="dual", health_check="default", *, policy=None):
+def profile(nodes, family="dual", health_check="default", *, policy=None, token=None):
     names = [p["name"] for p in nodes]
     by_name = {info[2]: key for key, info in NODES.items()}
     by_name.update({name: k for k, name in NAIVE_NAMES.items()})
@@ -2100,27 +2126,19 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
                            "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
-    providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
-    providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
-    providers[WEB] = {"type": "http", "format": "mrs", "behavior": "domain",
-                      "url": f"{GEO_BASE}/geosite/gfw.mrs", "path": f"./ruleset/{WEB}.mrs",
-                      "interval": 86400, "proxy": "OneVPN"}
-    if (policy or {}).get("ads", True):
-        providers[AD_RULESET] = {"type": "http", "behavior": "domain", "format": "mrs",
-                                 "url": f"{GEO_BASE}/geosite/category-ads.mrs",
-                                 "path": f"./ruleset/{AD_RULESET}.mrs", "interval": 86400, "proxy": "OneVPN"}
+    providers.update(remote_rules(policy, token))
     guard = any(node.get("udp") is False for node in nodes)
     cfg.update({"rule-providers": providers, "rules": split_rules(policy, guard_udp=guard)})
     return cfg
 
 
-def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
+def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None, token=None):
     """One complete subscription per identity. All clients receive the same YAML."""
     nodes = list(proxies.values())
     if hop and (policy or {}).get("hy2_client") != "fixed":
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    return {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy))}
+    return {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy, token=token))}
 
 
 def native_files(settings, cred):
@@ -2152,10 +2170,14 @@ def native_files(settings, cred):
     return result
 
 
-def subscription_base(settings, token):
+def web_origin(settings):
     port = settings["ports"]["web"]
     suffix = "" if port == 443 else f":{port}"
-    return f"https://{settings['host']}{suffix}/s/{token}/"
+    return f"https://{settings['host']}{suffix}"
+
+
+def subscription_base(settings, token):
+    return web_origin(settings) + f"/s/{token}/"
 
 
 COPY_JS = portal.COPY_JS
@@ -2169,17 +2191,25 @@ def import_route(settings, token, common=None):
                         details=selection_summary(settings))
 
 
-def subscription_body(text, common=None):
+def subscription_body(text, common=None, token=None):
     """Only share literal policy sections. The proxy list stays on its own exact route."""
     if "{" in text or "}" in text:
         raise ValueError("订阅包含 Caddy 占位符。")
     if common is None:
         return text
 
+    def reference(value):
+        name = common.setdefault(value, f"ovpolicy{len(common)}")
+        return "{http.vars." + name + "}"
+
     def literal(part):
+        if token and part.startswith("rule-providers:"):
+            # Only the opaque, per-identity rule path varies. Use adjacent
+            # substitutions so Caddy never needs a nested replacement.
+            path = portal.rules_path(token)
+            return path.join(reference(piece) for piece in part.split(path))
         if part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:")):
-            name = common.setdefault(part, f"ovpolicy{len(common)}")
-            return "{http.vars." + name + "}"
+            return reference(part)
         return part
 
     return "".join(map(literal, re.split(r"(?m)(?=^[a-z][a-z-]*:)", text)))
@@ -2187,7 +2217,7 @@ def subscription_body(text, common=None):
 
 def web_config(settings, token, cert, key, docs, common=None):
     page = import_route(settings, token, common)
-    body = subscription_body(docs["clash.yaml"], common)
+    body = subscription_body(docs["clash.yaml"], common, token)
     subscription = {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"]}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
@@ -2236,7 +2266,7 @@ def device_profiles(settings, cred, cert, key, config, proxies):
                 client[k]["ws-opts"] = proxies[k]["ws-opts"]
             inbound[k]["users"].append(user)
         yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"),
-                                                cfg.get("health_check", "default"), policy=cfg)
+                                                cfg.get("health_check", "default"), policy=cfg, token=item["token"])
 
 
 CREDENTIAL_LIMIT = 1024 * 1024
@@ -2264,7 +2294,7 @@ def credential_json(name, obj):
 def documents(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
     docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"),
-                         settings.get("health_check", "default"), policy=settings)
+                         settings.get("health_check", "default"), policy=settings, token=cred["token"])
     common = {} if cred.get("devices") else None
     web = web_config(settings, cred["token"], cert, key, docs, common)
     routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
@@ -2281,7 +2311,7 @@ def documents(settings, cred, cert, key):
     if common:
         routes[0]["handle"].append({"handler": "vars", **{key: part for part, key in common.items()}})
     routes[-1:-1] = portal.file_routes(tokens, settings.get("portal_previous", ()))
-    routes[-1:-1] = import_styles(tokens)
+    routes[-1:-1] = import_styles(tokens, enabled_rules(settings))
     return config, web, docs
 
 
@@ -6111,6 +6141,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+# Fixed public rule resources only. Never pass subscription URLs or client headers upstream.
+GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+RULES = {"onevpn-geosite-cn": "geosite/cn", "onevpn-geoip-cn": "geoip/cn",
+         "onevpn-proxy-web": "geosite/gfw", "onevpn-ads": "geosite/category-ads"}
+
 ONECLASH = "GuyueHermit/OneClash"
 FL = "concord-net/FlClash"
 VERGE = "clash-verge-rev/clash-verge-rev"
@@ -7003,16 +7038,162 @@ def send_body(connection, file, start, length):
         count(sent=sent, complete=int(sent == length), interrupted=int(sent != length))
 
 
+# Only the download worker can fetch data, never a privileged CLI command.
+# Keep at most one copy per resource and wire format. Idle workers exit and
+# leave no new files, subscriptions or database to manage on the server.
+RULE_LOCKS = {(key, plain): threading.Lock() for key in RULES for plain in (False, True)}
+RULE_CACHE = {}
+RULE_RETRY = {}
+RULE_HOST = urlsplit(GEO_BASE).hostname
+CLIENT_SLOTS = threading.BoundedSemaphore(6)
+RULE_SLOTS = threading.BoundedSemaphore(8)
+
+
+def fetch_rules(source, plain):
+    """GET a fixed resource, without redirects, environment proxies or browser headers."""
+    if source not in RULES.values():
+        raise ValueError("unlisted rule source")
+    path = urlsplit(GEO_BASE).path + "/" + source + (".list" if plain else ".mrs")
+    limit = (4 if plain else 2) << 20
+    deadline = time.monotonic() + 15
+    with contextlib.closing(http.client.HTTPSConnection(RULE_HOST, timeout=8)) as conn:
+        conn.request("GET", path, headers={"User-Agent": "OneVPN-rules"})
+        with conn.getresponse() as reply:
+            if reply.status != 200 or reply.getheader("Content-Encoding", "identity") != "identity":
+                raise ValueError("rule source unavailable")
+            size = reply.length
+            if size is not None and not 0 < size <= limit:
+                raise ValueError("bad rule size")
+            data = bytearray()
+            while len(data) <= limit:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("rule download deadline")
+                if conn.sock is not None:
+                    conn.sock.settimeout(min(8, left))
+                part = reply.read1(min(65536, limit + 1 - len(data)))
+                if not part:
+                    break
+                data.extend(part)
+            if len(data) > limit or (size is not None and size != len(data)):
+                raise ValueError("incomplete or oversized rules")
+            return bytes(data)
+
+
+def encode_rules(source, data, plain):
+    if not plain:
+        # Sanity check the Zstandard envelope. The client checks MRS before
+        # switching its live rules. Never replace a usable list with HTML.
+        if len(data) < 512 or not data.startswith(b"\x28\xb5\x2f\xfd"):
+            raise ValueError("bad rules")
+        return data
+    # Text RULE-SET readers expect explicit rule types, unlike Mihomo's
+    # optimized domain and CIDR providers. Never pass arbitrary rule text on.
+    import ipaddress
+    networks = source.startswith("geoip/")
+    domain = re.compile(rb"[a-zA-Z0-9_-]{1,63}(?:\.[a-zA-Z0-9_-]{1,63})*")
+    output = io.BytesIO()
+    count = 0
+    for item in io.BytesIO(data):
+        value = item.rstrip(b"\r\n")
+        if networks:
+            if b"/" not in value or not re.fullmatch(rb"[0-9a-fA-F:./]{3,55}", value):
+                raise ValueError("invalid network")
+            ipaddress.ip_network(value.decode("ascii"))
+            kind = b"IP-CIDR,"  # The text reader uses IP-CIDR for both address families.
+        else:
+            kind = b"DOMAIN-SUFFIX," if value.startswith(b"+.") else b"DOMAIN,"
+            value = value.removeprefix(b"+.")
+            if len(value) > 253 or not domain.fullmatch(value):
+                raise ValueError("invalid domain")
+        output.write(kind + value + b"\n")
+        count += 1
+        if output.tell() > 8 << 20:
+            raise ValueError("rules too large")
+    if count < 100:
+        raise ValueError("rules incomplete")
+    return output.getvalue()
+
+
+def rule_response(key, plain):
+    slot = key, plain
+    with RULE_LOCKS[slot]:
+        time_now = time.monotonic()
+        saved = RULE_CACHE.get(slot)
+        if saved and time_now - saved[0] < 3600:
+            return saved[1:]
+        if time_now >= RULE_RETRY.get(slot, 0):
+            source = RULES[key]
+            try:
+                data = encode_rules(source, fetch_rules(source, plain), plain)
+            except FETCH_ERRORS:
+                RULE_RETRY[slot] = time.monotonic() + NEGATIVE
+            else:
+                saved = time.monotonic(), data, '"' + hashlib.sha256(data).hexdigest() + '"'
+                RULE_CACHE[slot] = saved
+                return saved[1:]
+        if saved and time_now - saved[0] <= 86400:
+            return saved[1:]
+        raise OSError("no rules available")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def rules(self, key):
+        # All clients import the exact same YAML. Only rule data uses content
+        # negotiation. No credential, proxy selection or policy is rewritten.
+        plain = "shadowrocket" in self.headers.get("User-Agent", "").lower()
+        try:
+            body, etag = rule_response(key, plain)
+        except OSError:
+            self.send_response(503)
+            self.send_header("Retry-After", str(NEGATIVE))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        same = self.headers.get("If-None-Match") == etag
+        self.send_response(304 if same else 200)
+        self.send_header("Vary", "User-Agent")
+        self.send_header("Cache-Control", "private, no-cache" if plain else "private, no-cache, no-transform")
+        self.send_header("ETag", etag)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Type", "text/plain; charset=utf-8" if plain else "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "GET" and not same:
+            self.wfile.write(body)
+
     def do_GET(self):
         key = self.path.removeprefix("/")
-        if key not in CLIENTS and key not in OFFICIAL and key != "speed":
+        rules = key in RULES
+        if not rules and key not in CLIENTS and key not in OFFICIAL and key != "speed":
             return self.send_error(404)
         if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
             return self.send_error(403)
+        # Leave room for a full set of rules even if six packages are in
+        # flight. Never hold the package quota or metadata locks during a GET.
+        pool = RULE_SLOTS if rules else CLIENT_SLOTS
+        if not pool.acquire(False):
+            if not rules:
+                count(busy=1)
+            self.send_response(503)
+            self.send_header("Retry-After", "5")
+            self.send_header("X-OneVPN-Reason", "busy")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            if rules:
+                return Handler.rules(self, key)
+            return Handler.download(self, key)
+        finally:
+            pool.release()
+
+    def download(self, key):
         if key in OFFICIAL:
             # Redirect only to a known public release. Never use browser-supplied
             # URLs or the browser_download_url field from the API.
@@ -7119,7 +7300,8 @@ def web_user(uid, runtime=Path("/run/onevpn-web")):
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
-    slots = threading.BoundedSemaphore(6)
+    # Cap even incomplete requests from the local socket, below TasksMax.
+    slots = threading.BoundedSemaphore(14)
 
     def fileno(self):
         return self.socket.fileno()

@@ -1,6 +1,5 @@
 """OneVPN profiles. Nothing is written to system paths by this module."""
 import base64
-import portal
 import ipaddress
 import json
 import re
@@ -9,6 +8,9 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+
+import downloads
+import portal
 
 # Key -> default public port, transports, display name.
 NODES = {
@@ -96,7 +98,7 @@ CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIREC
 LAN_SUFFIXES = ("localhost", "lan", "local", "home.arpa")
 LAN_CIDRS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
              "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
-GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+GEO_BASE = downloads.GEO_BASE
 CN_SITE, CN_IP = "onevpn-geosite-cn", "onevpn-geoip-cn"
 WEB = "onevpn-proxy-web"
 # The first visit must work even before the remote domain list is cached.
@@ -439,10 +441,19 @@ def yaml_text(value):
     return yaml.dump(value, Dumper=ProfileDumper, sort_keys=False, width=120, allow_unicode=True)
 
 
-def cn_ruleset(name, source, behavior):
-    return {"type": "http", "format": "mrs", "behavior": behavior,
-            "url": f"{GEO_BASE}/{source}/cn.mrs", "path": f"./ruleset/{name}.mrs",
-            "interval": 86400, "proxy": "OneVPN"}
+def enabled_rules(policy):
+    return [name for name in downloads.RULES if name != AD_RULESET or (policy or {}).get("ads", True)]
+
+
+def remote_rules(policy, token):
+    # Rendered subscriptions always have an identity. Standalone policy
+    # fixtures without a server still point to the original public lists.
+    base = web_origin(policy) + portal.rules_path(token) if token else ""
+    for name in enabled_rules(policy):
+        source = downloads.RULES[name]
+        yield name, {"type": "http", "format": "mrs", "behavior": "ipcidr" if name == CN_IP else "domain",
+                     "url": base + name if base else f"{GEO_BASE}/{source}.mrs",
+                     "path": f"./ruleset/{name}.mrs", "interval": 86400, "proxy": "DIRECT" if base else "OneVPN"}
 
 
 def split_dns(family="dual", client="legacy"):
@@ -562,7 +573,7 @@ def check_url(policy):
     return CHECK_URLS[(policy or {}).get("probe", "google")]
 
 
-def profile(nodes, family="dual", health_check="default", *, policy=None):
+def profile(nodes, family="dual", health_check="default", *, policy=None, token=None):
     names = [p["name"] for p in nodes]
     by_name = {info[2]: key for key, info in NODES.items()}
     by_name.update({name: k for k, name in NAIVE_NAMES.items()})
@@ -587,27 +598,19 @@ def profile(nodes, family="dual", health_check="default", *, policy=None):
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",
                            "payload": ["+." + domain for domain in DOMESTIC_DOMAINS]}
-    providers[CN_SITE] = cn_ruleset(CN_SITE, "geosite", "domain")
-    providers[CN_IP] = cn_ruleset(CN_IP, "geoip", "ipcidr")
-    providers[WEB] = {"type": "http", "format": "mrs", "behavior": "domain",
-                      "url": f"{GEO_BASE}/geosite/gfw.mrs", "path": f"./ruleset/{WEB}.mrs",
-                      "interval": 86400, "proxy": "OneVPN"}
-    if (policy or {}).get("ads", True):
-        providers[AD_RULESET] = {"type": "http", "behavior": "domain", "format": "mrs",
-                                 "url": f"{GEO_BASE}/geosite/category-ads.mrs",
-                                 "path": f"./ruleset/{AD_RULESET}.mrs", "interval": 86400, "proxy": "OneVPN"}
+    providers.update(remote_rules(policy, token))
     guard = any(node.get("udp") is False for node in nodes)
     cfg.update({"rule-providers": providers, "rules": split_rules(policy, guard_udp=guard)})
     return cfg
 
 
-def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None):
+def subscriptions(proxies, family="dual", hop=None, health_check="default", *, policy=None, token=None):
     """One complete subscription per identity. All clients receive the same YAML."""
     nodes = list(proxies.values())
     if hop and (policy or {}).get("hy2_client") != "fixed":
         nodes = [{**v, "ports": f"{v['port']},{hop[0]}-{hop[1]}", "hop-interval": 30}
                  if k == "hy2" else v for k, v in proxies.items()]
-    return {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy))}
+    return {"clash.yaml": yaml_text(profile(nodes, family, health_check, policy=policy, token=token))}
 
 
 def native_files(settings, cred):
@@ -639,10 +642,14 @@ def native_files(settings, cred):
     return result
 
 
-def subscription_base(settings, token):
+def web_origin(settings):
     port = settings["ports"]["web"]
     suffix = "" if port == 443 else f":{port}"
-    return f"https://{settings['host']}{suffix}/s/{token}/"
+    return f"https://{settings['host']}{suffix}"
+
+
+def subscription_base(settings, token):
+    return web_origin(settings) + f"/s/{token}/"
 
 
 COPY_JS = portal.COPY_JS
@@ -656,17 +663,25 @@ def import_route(settings, token, common=None):
                         details=selection_summary(settings))
 
 
-def subscription_body(text, common=None):
+def subscription_body(text, common=None, token=None):
     """Only share literal policy sections. The proxy list stays on its own exact route."""
     if "{" in text or "}" in text:
         raise ValueError("订阅包含 Caddy 占位符。")
     if common is None:
         return text
 
+    def reference(value):
+        name = common.setdefault(value, f"ovpolicy{len(common)}")
+        return "{http.vars." + name + "}"
+
     def literal(part):
+        if token and part.startswith("rule-providers:"):
+            # Only the opaque, per-identity rule path varies. Use adjacent
+            # substitutions so Caddy never needs a nested replacement.
+            path = portal.rules_path(token)
+            return path.join(reference(piece) for piece in part.split(path))
         if part.startswith(("dns:", "rules:", "rule-providers:", "proxy-groups:")):
-            name = common.setdefault(part, f"ovpolicy{len(common)}")
-            return "{http.vars." + name + "}"
+            return reference(part)
         return part
 
     return "".join(map(literal, re.split(r"(?m)(?=^[a-z][a-z-]*:)", text)))
@@ -674,7 +689,7 @@ def subscription_body(text, common=None):
 
 def web_config(settings, token, cert, key, docs, common=None):
     page = import_route(settings, token, common)
-    body = subscription_body(docs["clash.yaml"], common)
+    body = subscription_body(docs["clash.yaml"], common, token)
     subscription = {
         "match": [{"method": ["GET", "HEAD"], "path": [f"/s/{token}/clash.yaml"]}],
         "handle": [{"handler": "static_response", "status_code": 200, "body": body, "headers": {
@@ -723,7 +738,7 @@ def device_profiles(settings, cred, cert, key, config, proxies):
                 client[k]["ws-opts"] = proxies[k]["ws-opts"]
             inbound[k]["users"].append(user)
         yield cfg, item["token"], subscriptions(client, cfg.get("egress", "dual"), cfg.get("hy2_hop"),
-                                                cfg.get("health_check", "default"), policy=cfg)
+                                                cfg.get("health_check", "default"), policy=cfg, token=item["token"])
 
 
 CREDENTIAL_LIMIT = 1024 * 1024
@@ -751,7 +766,7 @@ def credential_json(name, obj):
 def documents(settings, cred, cert, key):
     config, proxies = server_and_clients(settings, cred, cert, key)
     docs = subscriptions(proxies, settings.get("egress", "dual"), settings.get("hy2_hop"),
-                         settings.get("health_check", "default"), policy=settings)
+                         settings.get("health_check", "default"), policy=settings, token=cred["token"])
     common = {} if cred.get("devices") else None
     web = web_config(settings, cred["token"], cert, key, docs, common)
     routes = web["apps"]["http"]["servers"]["subscription"]["routes"]
@@ -768,7 +783,7 @@ def documents(settings, cred, cert, key):
     if common:
         routes[0]["handle"].append({"handler": "vars", **{key: part for part, key in common.items()}})
     routes[-1:-1] = portal.file_routes(tokens, settings.get("portal_previous", ()))
-    routes[-1:-1] = import_styles(tokens)
+    routes[-1:-1] = import_styles(tokens, enabled_rules(settings))
     return config, web, docs
 
 

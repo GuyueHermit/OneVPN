@@ -44,11 +44,12 @@ def cases(args):
             for name, extra in (("smoke", ["--ip", "--recommended", "--naive", "--split-naive"]),
                                 ("selection", []), ("failover", ["--quick"]),
                                 ("routing", ["--snapshot", os.environ.get("RULES", "")]),
+                                ("rule_mirror", ["--snapshot", os.environ.get("RULES", "")]),
                                 ("cold_rules", ["--snapshot", os.environ.get("RULES", "")])):
                 requires = ("yaml", "openssl", "SB", "CADDY", client)
-                if name in ("routing", "cold_rules"):
+                if name in ("routing", "cold_rules", "rule_mirror"):
                     requires += ("RULES",)
-                if name == "cold_rules":
+                if name in ("cold_rules", "rule_mirror"):
                     requires += ("loopback",)
                 yield f"{name}.{client}", (*PY, f"tests/{name}.py", *flags, *extra), 420, requires
         yield "dns_failover", (*PY, "tests/dns_failover.py"), 300, ("yaml", "openssl", "SB", "MIHOMO", "loopback")

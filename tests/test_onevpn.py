@@ -796,8 +796,8 @@ class Tests(unittest.TestCase):
         web = cfg["rule-providers"][profiles.WEB]
         self.assertEqual(web, {
             "type": "http", "format": "mrs", "behavior": "domain", "interval": 86400,
-            "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
-            "path": "./ruleset/onevpn-proxy-web.mrs", "proxy": "OneVPN",
+            "url": profiles.web_origin(self.cfg) + profiles.portal.rules_path(self.cred["token"]) + profiles.WEB,
+            "path": "./ruleset/onevpn-proxy-web.mrs", "proxy": "DIRECT",
         })
         tail = ["DOMAIN-SUFFIX,cn,DIRECT", "RULE-SET,onevpn-geosite-cn,DIRECT",
                 "RULE-SET,onevpn-proxy-web,OneVPN",
@@ -813,11 +813,11 @@ class Tests(unittest.TestCase):
         for kind, behavior in (("geosite", "domain"), ("geoip", "ipcidr")):
             key = "onevpn-" + kind + "-cn"
             rule = cfg["rule-providers"][key]
-            self.assertEqual(rule["url"], "https://raw.githubusercontent.com/MetaCubeX/"
-                             f"meta-rules-dat/meta/geo/{kind}/cn.mrs")
+            self.assertEqual(rule["url"], profiles.web_origin(self.cfg)
+                             + profiles.portal.rules_path(self.cred["token"]) + key)
             self.assertEqual(rule["path"], f"./ruleset/{key}.mrs")
             self.assertEqual((rule["type"], rule["format"], rule["behavior"]), ("http", "mrs", behavior))
-            self.assertEqual((rule["proxy"], rule["interval"]), ("OneVPN", 86400))
+            self.assertEqual((rule["proxy"], rule["interval"]), ("DIRECT", 86400))
 
     def test_steam_split_precedes_process_and_geo(self):
         cfg = yaml.safe_load(self.files["clash.yaml"])
@@ -970,6 +970,10 @@ class Tests(unittest.TestCase):
             if route["handle"][-1]["handler"] == "file_server":
                 self.assertEqual(len(paths), 1)
                 public.remove(paths[0])
+                self.assertNotIn(self.cred["token"], repr(route))
+            elif paths[0].startswith("/rules/"):
+                prefix = profiles.portal.rules_path(self.cred["token"])
+                self.assertEqual(set(paths), {prefix + k for k in profiles.portal.downloads.RULES})
                 self.assertNotIn(self.cred["token"], repr(route))
             else:
                 self.assertTrue(all(self.cred["token"] in path for path in paths))

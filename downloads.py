@@ -22,6 +22,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+# Fixed public rule resources only. Never pass subscription URLs or client headers upstream.
+GEO_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+RULES = {"onevpn-geosite-cn": "geosite/cn", "onevpn-geoip-cn": "geoip/cn",
+         "onevpn-proxy-web": "geosite/gfw", "onevpn-ads": "geosite/category-ads"}
+
 ONECLASH = "GuyueHermit/OneClash"
 FL = "concord-net/FlClash"
 VERGE = "clash-verge-rev/clash-verge-rev"
@@ -914,16 +919,162 @@ def send_body(connection, file, start, length):
         count(sent=sent, complete=int(sent == length), interrupted=int(sent != length))
 
 
+# Only the download worker can fetch data, never a privileged CLI command.
+# Keep at most one copy per resource and wire format. Idle workers exit and
+# leave no new files, subscriptions or database to manage on the server.
+RULE_LOCKS = {(key, plain): threading.Lock() for key in RULES for plain in (False, True)}
+RULE_CACHE = {}
+RULE_RETRY = {}
+RULE_HOST = urlsplit(GEO_BASE).hostname
+CLIENT_SLOTS = threading.BoundedSemaphore(6)
+RULE_SLOTS = threading.BoundedSemaphore(8)
+
+
+def fetch_rules(source, plain):
+    """GET a fixed resource, without redirects, environment proxies or browser headers."""
+    if source not in RULES.values():
+        raise ValueError("unlisted rule source")
+    path = urlsplit(GEO_BASE).path + "/" + source + (".list" if plain else ".mrs")
+    limit = (4 if plain else 2) << 20
+    deadline = time.monotonic() + 15
+    with contextlib.closing(http.client.HTTPSConnection(RULE_HOST, timeout=8)) as conn:
+        conn.request("GET", path, headers={"User-Agent": "OneVPN-rules"})
+        with conn.getresponse() as reply:
+            if reply.status != 200 or reply.getheader("Content-Encoding", "identity") != "identity":
+                raise ValueError("rule source unavailable")
+            size = reply.length
+            if size is not None and not 0 < size <= limit:
+                raise ValueError("bad rule size")
+            data = bytearray()
+            while len(data) <= limit:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("rule download deadline")
+                if conn.sock is not None:
+                    conn.sock.settimeout(min(8, left))
+                part = reply.read1(min(65536, limit + 1 - len(data)))
+                if not part:
+                    break
+                data.extend(part)
+            if len(data) > limit or (size is not None and size != len(data)):
+                raise ValueError("incomplete or oversized rules")
+            return bytes(data)
+
+
+def encode_rules(source, data, plain):
+    if not plain:
+        # Sanity check the Zstandard envelope. The client checks MRS before
+        # switching its live rules. Never replace a usable list with HTML.
+        if len(data) < 512 or not data.startswith(b"\x28\xb5\x2f\xfd"):
+            raise ValueError("bad rules")
+        return data
+    # Text RULE-SET readers expect explicit rule types, unlike Mihomo's
+    # optimized domain and CIDR providers. Never pass arbitrary rule text on.
+    import ipaddress
+    networks = source.startswith("geoip/")
+    domain = re.compile(rb"[a-zA-Z0-9_-]{1,63}(?:\.[a-zA-Z0-9_-]{1,63})*")
+    output = io.BytesIO()
+    count = 0
+    for item in io.BytesIO(data):
+        value = item.rstrip(b"\r\n")
+        if networks:
+            if b"/" not in value or not re.fullmatch(rb"[0-9a-fA-F:./]{3,55}", value):
+                raise ValueError("invalid network")
+            ipaddress.ip_network(value.decode("ascii"))
+            kind = b"IP-CIDR,"  # The text reader uses IP-CIDR for both address families.
+        else:
+            kind = b"DOMAIN-SUFFIX," if value.startswith(b"+.") else b"DOMAIN,"
+            value = value.removeprefix(b"+.")
+            if len(value) > 253 or not domain.fullmatch(value):
+                raise ValueError("invalid domain")
+        output.write(kind + value + b"\n")
+        count += 1
+        if output.tell() > 8 << 20:
+            raise ValueError("rules too large")
+    if count < 100:
+        raise ValueError("rules incomplete")
+    return output.getvalue()
+
+
+def rule_response(key, plain):
+    slot = key, plain
+    with RULE_LOCKS[slot]:
+        time_now = time.monotonic()
+        saved = RULE_CACHE.get(slot)
+        if saved and time_now - saved[0] < 3600:
+            return saved[1:]
+        if time_now >= RULE_RETRY.get(slot, 0):
+            source = RULES[key]
+            try:
+                data = encode_rules(source, fetch_rules(source, plain), plain)
+            except FETCH_ERRORS:
+                RULE_RETRY[slot] = time.monotonic() + NEGATIVE
+            else:
+                saved = time.monotonic(), data, '"' + hashlib.sha256(data).hexdigest() + '"'
+                RULE_CACHE[slot] = saved
+                return saved[1:]
+        if saved and time_now - saved[0] <= 86400:
+            return saved[1:]
+        raise OSError("no rules available")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def rules(self, key):
+        # All clients import the exact same YAML. Only rule data uses content
+        # negotiation. No credential, proxy selection or policy is rewritten.
+        plain = "shadowrocket" in self.headers.get("User-Agent", "").lower()
+        try:
+            body, etag = rule_response(key, plain)
+        except OSError:
+            self.send_response(503)
+            self.send_header("Retry-After", str(NEGATIVE))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        same = self.headers.get("If-None-Match") == etag
+        self.send_response(304 if same else 200)
+        self.send_header("Vary", "User-Agent")
+        self.send_header("Cache-Control", "private, no-cache" if plain else "private, no-cache, no-transform")
+        self.send_header("ETag", etag)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Type", "text/plain; charset=utf-8" if plain else "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "GET" and not same:
+            self.wfile.write(body)
+
     def do_GET(self):
         key = self.path.removeprefix("/")
-        if key not in CLIENTS and key not in OFFICIAL and key != "speed":
+        rules = key in RULES
+        if not rules and key not in CLIENTS and key not in OFFICIAL and key != "speed":
             return self.send_error(404)
         if "prefetch" in (self.headers.get("Sec-Purpose", "") + self.headers.get("Purpose", "")).lower():
             return self.send_error(403)
+        # Leave room for a full set of rules even if six packages are in
+        # flight. Never hold the package quota or metadata locks during a GET.
+        pool = RULE_SLOTS if rules else CLIENT_SLOTS
+        if not pool.acquire(False):
+            if not rules:
+                count(busy=1)
+            self.send_response(503)
+            self.send_header("Retry-After", "5")
+            self.send_header("X-OneVPN-Reason", "busy")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            if rules:
+                return Handler.rules(self, key)
+            return Handler.download(self, key)
+        finally:
+            pool.release()
+
+    def download(self, key):
         if key in OFFICIAL:
             # Redirect only to a known public release. Never use browser-supplied
             # URLs or the browser_download_url field from the API.
@@ -1030,7 +1181,8 @@ def web_user(uid, runtime=Path("/run/onevpn-web")):
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.BaseServer):
-    slots = threading.BoundedSemaphore(6)
+    # Cap even incomplete requests from the local socket, below TasksMax.
+    slots = threading.BoundedSemaphore(14)
 
     def fileno(self):
         return self.socket.fileno()
