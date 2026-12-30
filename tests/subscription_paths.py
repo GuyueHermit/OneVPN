@@ -21,6 +21,9 @@ def check_links():
     assert not any((svc.LIVE / name).exists() for name in RETIRED)
     devices = cred["devices"]
     assert devices
+    tokens = {item["token"].encode() for item in [cred, *devices.values()]}
+    assert len(tokens) == len(devices) + 1
+    profiles = set()
     agents = ("Mihomo", "Mozilla/5.0 (iPhone) Shadowrocket/2.2", "Mozilla/5.0 (iPhone) Safari/604.1")
     total = 0
     for name, item in [(None, cred), *devices.items()]:
@@ -51,13 +54,17 @@ def check_links():
                         if method == "GET":
                             if browser:
                                 assert ("shadowrocket://config/add/" + url).encode() in body
+                                assert not any(t in body for t in tokens if t != token.encode())
+                                assert not any(filename.encode() in body for filename in RETIRED)
                             elif main is None:
-                                assert body and token.encode() not in body
+                                assert body and not any(t in body for t in tokens)
+                                profiles.add(body)
                                 main = body
                             else:
                                 assert body == main
         finally:
             conn.close()
+    assert len(profiles) == len(tokens)
     print("PASS single subscription, CLI, GET/HEAD, Safari, Shadowrocket and Mihomo", total, "responses")
 
 

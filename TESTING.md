@@ -64,8 +64,8 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 
 **下列特权测试只在专用、可销毁的 QEMU 客机内运行。** 需要 Linux、systemd、主机名 `onevpn-lab`、QEMU DMI、root 和 `/root/lab.crt`。使用仅在客机受信任的临时 CA，`onevpn.test` 等实验域名解析回本机。准备独立控制台、快照、测试路由和 SSH 放行规则。`/root/cache` 预放 [release.py](release.py) 固定的三个工具归档，另需 UFW、nftables、iproute2、util-linux、OpenSSL、PyYAML 和客户端内核。签发测试另用隔离 Pebble，禁止把这些检查接到不受信任的 PR 或真实服务器。
 
+客机装好新版并添加至少一台独立设备后，还能单独运行 `python3 -B tests/subscription_paths.py --disposable-qemu`。脚本核对每个身份的 CLI 只返回一条订阅地址，检查各身份的配置彼此不同、导入页和配置都没有泄露其他设备的令牌。每个身份发出 60 个请求，覆盖 10 个文件名、3 种请求头以及 GET 和 HEAD。
 
-若已安装新版，使用 `onevpn.test` 和至少一台独立设备，可在这台客机上单独运行 `python3 -B tests/subscription_paths.py --disposable-qemu`。脚本核对 CLI 仅返回一条订阅地址，每个身份发出 60 个请求，覆盖 10 个文件名、3 种请求头以及 GET 和 HEAD。
 运行时不要启用 Python 的 `-O` 优化。入口为 `python3 -B tests/verify.py vm --disposable-qemu --case 名称 -- 参数`，无额外参数时可省略末尾 `--`。各脚本的初始状态不同，逐项使用匹配快照。参数和操作顺序见[验收表](docs/v2.7.0/acceptance.md)。
 
 | 客机起点 | `--case` | 主要检查 |

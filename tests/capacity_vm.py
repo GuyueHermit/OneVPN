@@ -7,6 +7,7 @@ import subprocess as sp
 import tempfile
 
 from deployment_vm import app, check, require_lab, snapshot, svc
+from subscription_paths import check_links
 from upgrade_vm import install
 
 
@@ -78,6 +79,7 @@ def main():
             assert "还可添加约 0 台" in install("--plan", *flags)
             install(*flags)
             check()  # Includes every document and token, mobile negotiation and invalid-token denial.
+            check_links()
             cfg2, cred2 = app.read_state()
             assert cred2["token"] == cred["token"]
             assert bool(cfg2.get("naive_port")) == (mode != "lite")

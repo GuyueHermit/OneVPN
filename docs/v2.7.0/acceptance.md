@@ -32,7 +32,7 @@
 | O03 已通过 | 旧缓存可无限累积，只看文件状态还可能漏掉同一时刻的等长损坏。`downloads.py`、`onevpn.py` 引入配额、预留、使用记录、读取保护和分块复核 | `portal --pressure`、`portal`、`test_quota270.py`、`test_downloads.py`。实际触及 1 GiB、六路慢读、第七路 5 秒重试、旧包超额迁移及重启后清理通过。ARM64 损坏复现与复测见下 |
 | O04 本地联调通过 | 检查分散，客户端与服务器证据易混淆。`doctor.py`、`onevpn.py` 新增只读分层报告、JSON 和可选探测 | `doctor`、`doctor runtime`、`doctor network` 和 `test_doctor270.py` 核对四种退出码、超时、双栈 TLS、DNS、定时器、权限、脱敏及未知项。OneClash 1.3.6、1.5.0 两端配置生成器接两种内核共 8 条路径通过。匿名报告在已安装实例验证。未做手机界面与公网入站验证。[联调说明](interop.md) |
 | O05 部分验证 | 旧版只有小规模回归。`experiment.py`、`experiment_lab.py`、`experiment_report.py` 按独立种子、周期、实际路径和尝试记录 | 采用缩减后的真实周期实验，保留默认设置。未把先导、对照和复测算进全部 172,800 个正式用例。见[样本和缺口](selection.md)、[服务长稳](soak.md) |
-| O06 已通过 | 旧工作流未直接运行浏览器及真实内核。`tests/verify.py`、`tools/distribution.py`、[GitHub 工作流](../../.github/workflows/verify.yml) 分层验证 | [服务端代码提交的三组 CI](https://github.com/GuyueHermit/OneVPN/actions/runs/52520469349) 全部成功。[包含完整实验工具的分支 CI](https://github.com/GuyueHermit/OneVPN/actions/runs/52530635624) 也已通过。离线、浏览器、真实内核、客机和上游抽查分别记录。需要 root 的客机检查不在 PR 中运行 |
+| O06 已通过 | 旧工作流未直接运行浏览器及真实内核。`tests/verify.py`、`tools/distribution.py`、[GitHub 工作流](../../.github/workflows/verify.yml) 分层验证 | [单一订阅版的快检、浏览器、真实内核](https://github.com/GuyueHermit/OneVPN/actions/runs/52679504144) 全部成功。离线、浏览器、真实内核、客机和上游抽查分别记录。需要 root 的客机检查不在 PR 中运行 |
 
 ## 实际运行环境
 
@@ -61,7 +61,7 @@
 5. `network policy` 核对仅改策略与固定 HY2 端口不关闭已有连接，`network rollback` 核对 UFW 和 nftables，`network devices` 验证设备隔离。另跑 `naive` 和 `naive rotate` 核对同端口 TCP 与 UDP 传输、分设备身份和旧凭据撤销。只换链接时，旧下载节点仍能使用，已失效的链接则不能再取配置。
 6. 用本地 Pebble 2.10.3 和临时 CA 跑 `patch failure`、`patch kill`、`patch edited`、`patch http`、`patch tls`，用独立起点跑 `patch cycle`。用 `recovery --interrupt`、`recovery --status` 等覆盖旧证书过期、续期和故障后记录。外部证书不依靠模拟签发，直接以新密钥和证书验证 HTTPS 叶证书变化。
 7. `upgrade` 运行精简、推荐、完整和四种自选模式的预览、回车保留、非交互覆盖，共 7 组。`egress` 核对缺失或相反的路由，`udp`、`udp stage-boot` 和重启后的 `udp verify-boot` 核对系统参数保护。没有对宿主机或生产环境调参，也未替换真实服务器内核。
-8. `capacity` 在无托管 UFW、无跳跃的起点测试 32 台设备和主账号，超限测试使用长证书，拒绝后再次核对配置和服务。`removal` 先测不可用的 UFW 和人为改动，再在清理 UFW、跳跃、服务、参数、缓存、单元、文件后分别中断。保留外部对象和私有数据，重新安装后用原身份实连。
+8. `capacity` 在无托管 UFW、无跳跃的起点测试 32 台设备和主账号，精简、推荐、完整模式分别核对 1,980 个订阅及导入页响应。[容量和请求记录](portal.md#实际服务和限制)。超限测试使用长证书，拒绝后再次核对配置和服务。`removal` 先测不可用的 UFW 和人为改动，再在清理 UFW、跳跃、服务、参数、缓存、单元、文件后分别中断。保留外部对象和私有数据，重新安装后用原身份实连。
 9. 主动退版独立测试。示例为 `downgrade v2.6.7 /root/base/OneVPN.sh` 和 `downgrade v2.5.6 /root/v256/OneVPN.sh`。脚本内置旧版摘要。先建立客户端双栈策略、Naive、自定义配额和可校验缓存。旧版保留新字段及文件但不再执行相应策略，v2.5.6 丢失 Naive 身份。旧版在本次 Debian 12 精简镜像上查询不到动态用户，两个旧版的缓存 HEAD 均为 502，Ubuntu 22.04 上均为 200。重新升级后同一缓存均返回 200。**旧版已知失败及身份丢失均未计成无损回退。**
 
 最终的服务端代码见 [315014e](https://github.com/GuyueHermit/OneVPN/commit/315014e1570b5bab3b0aa14dbdc5f07d941d4dfd)。单文件安装器 SHA-256 为 `775b7ed5c1b38934e49dfdd4d4821a1058595e7117fd5443a0f8d83a78678d8a`。上表覆盖整个开发期。收敛为单一订阅后，在 Debian 12、Ubuntu 22.04 和 24.04 复测新装与升级，在 Ubuntu 26.04 和 Debian 13 arm64 已装实例上覆盖升级。五个系统均复测离线检查和实际内核。四台实例共 9 个身份，另核对 540 个 HTTPS 响应。Safari 取得导入页，Shadowrocket 和 Mihomo 得到字节一致的 YAML，9 个旧地址对三种请求头的 GET 和 HEAD 都返回 404。

@@ -66,7 +66,7 @@
 
 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 使用的 [Concord](https://github.com/concord-net/concord/blob/main/docs/compatibility.md) 读取 `quic`，而 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 读取 `protocol`。同一节点同时声明两者，避免因客户端自定义 User-Agent 而用错传输。Concord 可能提示忽略 `protocol`，实际使用的传输由 `quic` 决定。若提示未知节点类型或整份订阅导入失败，请先更新内核。私有 CA 场景需另行确认客户端对证书链的信任，保留证书校验。
 
-**只想停用 Naive？** 可先用 `sudo onevpn install --plan --no-naive` 预览。如只检测过 Naive，先把检测范围改回 `sudo onevpn subscription --health-check default`。停用后核对防火墙并刷新各设备，旧 Beta 地址请换成各自的主链接。退到 v2.5.6 会移除 Naive 凭据，旧版本还会忽略新的客户端策略和缓存配额。请先阅读[恢复和回退](v2.7.0/release.md#恢复和回退)。
+**只想停用 Naive？** 可先用 `sudo onevpn install --plan --no-naive` 预览。如只检测过 Naive，先把检测范围改回 `sudo onevpn subscription --health-check default`。停用后核对防火墙并刷新各设备，使用旧 Beta 地址的设备请重新导入各自的 `clash.yaml`。退到 v2.5.6 会移除 Naive 凭据，旧版本还会忽略新的客户端策略和缓存配额。请先阅读[恢复和回退](v2.7.0/release.md#恢复和回退)。
 
 ## 国内外分流与规则更新
 
@@ -172,7 +172,7 @@ sudo onevpn subscription --plan --hy2-client fixed
 sudo onevpn subscription --hy2-client fixed
 ```
 
-`fixed` 会从主链接和所有独立设备的 Clash、节点列表及大带宽配置中去掉跳跃参数。已有配置可继续使用原转发规则。运行 `sudo onevpn subscription --hy2-client auto` 并刷新订阅即可恢复。使用 `sudo onevpn subscription` 查看当前选择。这个偏好会随升级保留，单独调整服务端范围不会重置它。
+`fixed` 会从主账号和所有独立设备的 `clash.yaml` 中去掉跳跃参数。尚未刷新的设备仍可使用原转发规则。运行 `sudo onevpn subscription --hy2-client auto` 并刷新订阅即可恢复。使用 `sudo onevpn subscription` 查看当前选择。这个偏好会随升级保留，单独调整服务端范围不会重置它。
 
 如果固定端口同样失败，请尝试 REALITY 等 TCP 节点。`onevpn check` 可以核验本机转发规则，`onevpn diagnose --connectivity` 可以核对服务器出口。两者都无法替代从实际客户端到服务器的 UDP 测试。
 
@@ -476,7 +476,7 @@ sudo onevpn performance apply --plan
 
 发现 UDP 调整未完成时，先用 `sudo onevpn performance restore --plan` 预览，再用 `sudo onevpn performance restore` 恢复。直接执行 `apply` 会先恢复可确认的未完成调整，再决定是否需要提高上限。文件被修改或归属不明时，请先按[恢复说明](../PERFORMANCE.md#中断恢复)核对。状态查询和预览不会修复或删除文件。
 
-已使用旧版大窗口订阅的设备仍可刷新。该配置只放宽 Mihomo 客户端的 Hysteria 2 接收窗口上限。在此前候选版的 30 秒独立下载实验中，500 Mbps / 150 ms 和 1 Gbps / 200 ms 的吞吐提高，负载时延、CPU 和内存开销也升高。独立上传没有重现此前短测的大幅降速。详见[实验汇总](performance-v2.1.1.md)。重新导入主链接即可恢复默认窗口。
+v2.7.0 的 `clash.yaml` 沿用客户端默认接收窗口。使用旧版大窗口订阅的设备需要[重新导入通用链接](#客户端和订阅)。此前增大 HY2 接收窗口带来的吞吐、延迟和资源变化见[历史测试](../PERFORMANCE.md#hy2-接收窗口与历史对照)。
 
 安装参数 `--udp-tuning` 可在启动节点前应用上述调整，`--no-udp-tuning` 保留当前值（默认），与 `--no-bbr` 独立。参阅[适用条件、恢复方法与实测数据](../PERFORMANCE.md)。
 
@@ -512,7 +512,7 @@ sudo onevpn doctor --client /path/to/client.json --json
 | `sudo onevpn rotate-all` | 更换订阅链接及所有节点凭据，旧客户端需要重新导入 |
 | `sudo onevpn uninstall` | 停止服务并移除程序，保留密钥、证书及历史配置。清理归属明确且未被修改的 OneVPN 防火墙规则。用户自行创建的规则和云安全组设置保持不变 |
 
-- **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 主订阅的各格式共用一个访问令牌，独立设备使用各自的令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
+- **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 主账号和每台独立设备各有自己的访问令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
 - 启用对应协议后，原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，仅 IPv4 出口模式下请求阻止 IPv6。
 - 所有敏感文件位于 `/var/lib/onevpn`，仅 root 可读。请加密备份整个目录，包含 `current` 符号链接及其目标。不要公开 `state.json`、订阅、终端截图或原始日志。
 - **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。

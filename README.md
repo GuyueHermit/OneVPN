@@ -137,7 +137,7 @@ Karing 主要导入节点，分流由应用管理。Mihomo 内核版本和客户
 
 **Hysteria 2 能连上，但用一会儿就断怎么办？**
 
-如果只有这个节点每隔约 30 秒断一次，先核对 UDP 放行范围。也可以在服务器运行 `sudo onevpn subscription --hy2-client fixed`，刷新 Clash 订阅后用同一个节点试一两分钟。该设置对主订阅和独立设备都生效，不删除原来的端口转发。将 `fixed` 换成 `auto` 并再次刷新即可恢复。详见[端口跳跃](docs/advanced.md#hysteria-2-端口跳跃)。
+如果只有这个节点每隔约 30 秒断一次，先核对 UDP 放行范围。也可以在服务器运行 `sudo onevpn subscription --hy2-client fixed`，刷新订阅后用同一个节点试一两分钟。该设置对主订阅和独立设备都生效，不删除原来的端口转发。将 `fixed` 换成 `auto` 并再次刷新即可恢复。详见[端口跳跃](docs/advanced.md#hysteria-2-端口跳跃)。
 
 **能自己决定哪些节点参加自动测速吗？**
 
@@ -161,7 +161,7 @@ Karing 主要导入节点，分流由应用管理。Mihomo 内核版本和客户
 
 旧用户的 IPv6 设置继续沿用原行为。升级前建议先看[预览、备份和故障恢复步骤](docs/v2.7.0/release.md)，尤其是已经启用 UFW 或使用自备证书的服务器。
 
-从 v2.5.x 升级时，直接回车可保留原协议。选 `2` 会切换到新版推荐模式，并移除不在新列表里的节点。**只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新原订阅。
+从 v2.5.x 升级时，直接回车可保留原协议。选 `2` 会切换到新版推荐模式，并移除不在新列表里的节点。**只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新各设备的通用订阅。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash -s -- --naive
