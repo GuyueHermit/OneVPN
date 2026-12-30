@@ -302,7 +302,7 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 evidence.build(root, root/"new.zip")
             self.assertFalse((root/"new.zip").exists())
-            self.assertEqual(sum(len(files) for _, files in evidence.streams()), 25)
+            self.assertEqual(sum(len(files) for _, files in evidence.streams()), 29)
 
 
 if __name__ == "__main__":

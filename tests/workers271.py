@@ -4,7 +4,8 @@ from pathlib import Path
 
 
 # The running workers are historical inputs. The resume helpers and the
-# Concord diagnostic in smoke.py changed after the runs started. Repacking
+# Concord diagnostic in smoke.py and rule bootstrap in profiles.py changed
+# after the selection and application workers started. Repacking
 # on a later checkout must not relabel those runs as using newer scripts.
 WORKERS = {
     "profiles.py": "f24dc33071d39820b6f047cc89b72c2251992807b8c555d7ef39be48f03fb851",
