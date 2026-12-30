@@ -180,7 +180,7 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Cannot produce a client report with assertions disabled")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("matrix", "e2e"))
+    parser.add_argument("mode", choices=("matrix", "e2e", "udp"))
     parser.add_argument("platform", choices=("win", "android"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--quick", action="store_true")
@@ -191,5 +191,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as resources:
         if args.mode == "matrix":
             matrix(Path(td), args.platform, args.output)
+        elif args.mode == "udp":
+            if not args.route3:
+                parser.error("UDP selection restoration requires --route3")
+            import route3_udp
+            route3_udp.run(Path(td), resources, args.platform, args.output, serve, bridge, read)
         else:
             e2e(Path(td), resources, args.platform, args.output)

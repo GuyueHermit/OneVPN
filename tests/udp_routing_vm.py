@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import socketserver
@@ -82,6 +83,17 @@ class Health(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def exact(stream, size):
+    # settimeout uses a non-blocking socket. Winsock rejects MSG_WAITALL there.
+    result = bytearray()
+    while len(result) < size:
+        chunk = stream.recv(size-len(result))
+        if not chunk:
+            raise EOFError("incomplete SOCKS response")
+        result.extend(chunk)
+    return bytes(result)
+
+
 def send(stack, mixed, host, port, tag, used):
     tcp = stack.enter_context(socket.create_connection((IP, mixed), timeout=4))
     # Closing the SOCKS TCP socket does not necessarily evict the core's UDP
@@ -95,9 +107,9 @@ def send(stack, mixed, host, port, tag, used):
     else:
         raise RuntimeError("UDP port pool exhausted")
     tcp.sendall(b"\x05\x01\x00")
-    assert tcp.recv(2, socket.MSG_WAITALL) == b"\x05\x00"
+    assert exact(tcp, 2) == b"\x05\x00"
     tcp.sendall(b"\x05\x03\x00\x01" + socket.inet_aton(IP) + struct.pack("!H", udp.getsockname()[1]))
-    response = tcp.recv(10, socket.MSG_WAITALL)
+    response = exact(tcp, 10)
     assert response[:4] == b"\x05\x00\x00\x01"
     via = int.from_bytes(response[8:], "big")
     try:
@@ -146,7 +158,14 @@ def wait_until(condition, seconds=4):
     return False
 
 
-def batch(directory, doc, target, stats, seen, dns, used, *, choice=None, regression=None, retained=False):
+def udp_counters():
+    keys, values = [line.split()[1:] for line in Path("/proc/net/snmp").read_text().splitlines()
+                    if line.startswith("Udp:")]
+    return Counter(dict(zip(keys, map(int, values))))
+
+
+def batch(directory, doc, target, stats, seen, dns, used, interval, *, choice=None, regression=None,
+          retained=False):
     if choice and not retained:
         control(doc, select=choice)
     name = control(doc)["now"]
@@ -158,11 +177,14 @@ def batch(directory, doc, target, stats, seen, dns, used, *, choice=None, regres
                  "allow.example.cn": ("DomainSuffix", "direct"), "listed.test": ("RuleSet", "direct")}
     else:
         cases = TARGETS
+    before = udp_counters()
     start = (directory / "engine.log").stat().st_size
     offset, q = len(seen), len(dns)
     tags = {}
     with contextlib.ExitStack() as stack:
         for host, (rule, path) in cases.items():
+            if tags and interval:
+                time.sleep(interval)
             tag = secrets.token_bytes(20)
             port = send(stack, doc["mixed-port"], host, target, tag, used)
             tags[tag] = port, host, rule, via if not regression and path == "proxy" else path
@@ -177,11 +199,12 @@ def batch(directory, doc, target, stats, seen, dns, used, *, choice=None, regres
         log = lines()
         received = seen[offset:]
         if len(log) < len(tags) or len(received) < required:
-            for line in (directory / "engine.log").read_text(errors="replace").splitlines()[-20:]:
-                if "[UDP]" in line or "level=warning" in line:
-                    print(line[:240], file=sys.stderr)
+            print("Incomplete UDP batch", directory.name, name, leaf, "restored", retained,
+                  "traces", len(log), "/", len(tags), "packets", len(received), "/", required,
+                  "kernel UDP delta", dict(udp_counters() - before), file=sys.stderr)
         for tag, (port, host, rule, expected) in tags.items():
-            hits = [s for s in log if f"[UDP] {IP}:{port}" in s]
+            source = re.compile(rf"\[UDP\] {re.escape(IP)}:{port}(?!\d)")
+            hits = [s for s in log if source.search(s)]
             got = [path for payload, path in received if payload == tag]
             detail = (port, host, name, leaf, expected, got, hits or [s for s in log if host in s], len(log))
             assert got == ([] if expected == "block" else [expected]), detail
@@ -259,7 +282,7 @@ def matrix(root, stack, args):
                     doc["rules"] = p.split_rules(policy) + (["MATCH,REJECT"] if who == "tail" else [])
                 (folder / "test.yaml").write_text(p.yaml_text(doc))
                 cmd = [*engine, "-d", str(folder), "-f", "test.yaml"]
-                args1 = (folder, doc, target, stats, seen, queries, set())
+                args1 = (folder, doc, target, stats, seen, queries, set(), 0 if args.burst else .01)
                 with launch(folder, cmd, doc["mixed-port"]):
                     time.sleep(.35)
                     for group in doc["proxy-groups"]:
@@ -285,6 +308,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--disposable-qemu", action="store_true", required=True)
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--burst", action="store_true", help="remove the 10 ms gap between datagrams")
     parser.add_argument("--isolated", action="store_true")
     args = parser.parse_args()
     if (sys.platform != "linux" or os.geteuid() or os.uname().nodename != "onevpn-lab"

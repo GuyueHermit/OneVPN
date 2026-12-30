@@ -41,7 +41,7 @@ def execute(stage, root, env, *cmd):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
     if result.returncode:
         # Never print subprocess output containing transient credentials.
-        frames = re.findall(rb'[/\\](interop_client|failover|smoke|profiles)\.py", line ([0-9]+)', result.stdout)
+        frames = re.findall(rb'[/\\](interop_client|failover|smoke|profiles|route3_udp|udp_routing_vm|address_engine)\.py", line ([0-9]+)', result.stdout)
         where = ", ".join(f"{k.decode()}:{n.decode()}" for k, n in frames[-3:])
         raise RuntimeError(f"{stage} failed (code {result.returncode}) {where}")
     print("PASS", stage, flush=True)
@@ -120,10 +120,11 @@ def main():
                 raise ValueError("Route3 requires OneClash 1.6.0")
             exe = pinned(args.bundled, "34c0f94d17e4fd54a030bc0ec8396e1612b6d2c77be9d42f9af708d6351685bd")
             jobs.insert(1, ("route3", "e2e", ["--route3"]))
+            jobs.insert(2, ("route3-udp", "udp", ["--route3"]))
         for label, action, flags in jobs:
             if args.quick and action == "e2e":
                 flags.append("--quick")
-            child = dict(env, MIHOMO=str(exe)) if label == "route3" else env
+            child = dict(env, MIHOMO=str(exe)) if label.startswith("route3") else env
             execute(args.platform + "." + label, root, child, sys.executable, "-B", HERE.parent / "interop_client.py",
                     action, args.platform, "--output", args.output / (label + ".json"), *flags)
 
