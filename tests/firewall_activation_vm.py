@@ -129,6 +129,43 @@ def suspend():
     print("PASS suspended terminal cannot block the supervised UFW worker", flush=True)
 
 
+def timeout():
+    """Pause exactly the isolated apply unit after UFW becomes active."""
+    baseline = control()
+    start = time.monotonic()
+    with subprocess.Popen(["onevpn", "firewall", "enable"], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as cli:
+        while not fw.pending() or fw.read_trial()["phase"] != "granting":
+            assert time.monotonic() - start < 40 and cli.poll() is None
+            time.sleep(.01)
+        pid = int(run("systemctl", "show", fw.APPLY, "--property=MainPID", "--value"))
+        assert pid > 1
+        fd = os.pidfd_open(pid)
+        stopped = False
+        try:
+            cmd = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\x00")
+            assert cmd[-3:-1] == [b"/opt/onevpn/firewall.py", b"apply"]
+            while not fw.exposure.ufw_enabled():
+                assert cli.poll() is None and time.monotonic() - start < 60
+                time.sleep(.005)
+            signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            stopped = True
+            assert fw.read_trial()["phase"] == "activating"
+            cli.communicate(timeout=155)
+            assert cli.returncode != 0
+        finally:
+            if stopped:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+            os.close(fd)
+    assert run("systemctl", "show", fw.APPLY, "-p", "Result", "--value").strip() == "timeout"
+    expired(45)
+    assert control() == baseline
+    print("PASS supervised activation timeout", round(time.monotonic() - start, 2))
+
+
 def expired(seconds=335):
     end = time.monotonic() + seconds
     while fw.pending() and time.monotonic() < end:
@@ -186,8 +223,10 @@ def remove():
 if __name__ == "__main__":
     safety()
     os.umask(0o077)
+    if not __debug__ or not Path("/root/.onevpn-lab").is_file() or os.getenv("GITHUB_ACTIONS"):
+        sys.exit("Requires an isolated lab with assertions enabled")
     assert len(sys.argv) == 3 and fw.ssh_info()[2]
     actions = {"start": start, "interrupt": interrupt, "suspend": suspend, "open": open_trial,
-               "confirm": confirm,
+               "confirm": confirm, "timeout": timeout,
                "filter": filter_live, "expired": expired, "remove": remove}
     actions[sys.argv[2]]()

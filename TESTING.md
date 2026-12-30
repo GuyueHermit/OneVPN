@@ -98,7 +98,7 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 | 推荐配置、IPv4 出口、HY2 跳跃、无独立设备 | `endurance` | 持续请求以及单独发起的维护事件 |
 | 连续观察，不同故障分别计时 | `soak` | 默认 86400 秒，`--output` 指向新的 JSONL 文件 |
 
-`firewall_activation` 只在可丢弃且使用独立 SSH 连接的虚拟机内运行。每次从新 SSH 会话运行 `python3 -B tests/firewall_activation_vm.py --disposable-qemu 阶段名`，依次执行 `start`、`suspend`、`interrupt`、`open`、`confirm`、`filter`、`remove`。`start` 用伪终端实测回车跳过、同意开启和手动回退，`suspend` 挂起终端进程，检查独立服务仍能完成设置。`interrupt` 在 UFW 开启后立即强制终止进程。测试真实超时或重启另用一轮 `open`，随后执行 `expired`，再从 `open` 继续。最后一阶段会卸载实验环境中的 OneVPN，请再用新连接核对 SSH 仍可登录。
+`firewall_activation` 只在可丢弃且使用独立 SSH 连接的虚拟机内运行。每次从新 SSH 会话运行 `python3 -B tests/firewall_activation_vm.py --disposable-qemu 阶段名`，依次执行 `start`、`suspend`、`interrupt`、`timeout`、`open`、`confirm`、`filter`、`remove`。`start` 用伪终端实测回车跳过、同意开启和手动回退，`suspend` 挂起终端进程，检查独立服务仍能完成设置。`interrupt` 在 UFW 开启后立即强制终止进程，`timeout` 用 pidfd 锁定实验设置服务并挂起，等待 systemd 超时回收。测试真实超时或重启另用一轮 `open`，随后执行 `expired`，再从 `open` 继续。最后一阶段会卸载实验环境中的 OneVPN，请再用新连接核对 SSH 仍可登录。
 
 要在两种内核上逐一核对主账号与独立设备的新连接，可先运行 `python3 -B tests/verify.py vm --disposable-qemu --case identity`，再追加 `-- --concord` 运行一次。两种客户端用各自的命令和本地证书校验参数，不会跳过 TLS 验证。
 
