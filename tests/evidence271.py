@@ -22,7 +22,7 @@ import experiment as ex
 from experiment_report import require
 import focused_report as selection
 from lab_archive import members, pack, sha
-from workers271 import WORKERS
+from workers271 import WORKERS, RECOMMENDED_WORKERS
 
 PAIRS = {
     "preliminary-1": (4500, "4a5eb28", "175f4941275cdc94bcc50596f21b17db03cef443b15f7cedec2da102e7b791c6"),
@@ -35,19 +35,23 @@ PAIRS = {
     "preliminary-8": (46800, "b97d460", "a3b47b8f0ad2757705114ceb4ab04a3373568c97133ab53ae2d53726b4d5761d"),
     "preliminary-9": (14400, "8a9fb78", "958e98bfff4e50d0aae0554e4f4a0221a10f9e7cb7c3b49a2b54efbf4ea0f5d1"),
     "preliminary-10": (14400, "3eefa73", "4b2a360eb70e873a5cc9233a440fe8299b3fe730627511203e508266acbbf374"),
-    "endurance": (14400, "33240af", "747b7ae403d6d8a8163570c06532afc10a4eb5aacd4e053719b9c698a7317b3c"),
+    "preliminary-11": (14400, "33240af", "747b7ae403d6d8a8163570c06532afc10a4eb5aacd4e053719b9c698a7317b3c"),
+    "endurance": (14400, "2835b45", "6b3704eb590ad99956f6f8d6b73d4bb79b1aa6fd975a9bc27ac83c2c142ece0a"),
 }
 MODES = ("missing", "warm", "downloading", "corrupt", "hot")
 CORES = tuple(k.lower() for k in ex.ENGINES)
 HEALTH = {"health": "preliminary-2", "health-rc5": "preliminary-5", "health-rc11": "preliminary-6",
           "health-rc12": "preliminary-7", "health-rc13": "preliminary-8",
-          "health-rc15": "preliminary-9", "health-rc16": "preliminary-10", "health-final": "endurance"}
+          "health-rc15": "preliminary-9", "health-rc16": "preliminary-10",
+          "health-rc17": "preliminary-11", "health-final": "endurance"}
 CHECKS = ("cold", *HEALTH)
 
 
 def streams():
     yield "selection", [f"{a}-{b}" for a, b in itertools.product(selection.KINDS, ex.ENGINES)]
     yield "applications", list(applications.FILES)
+    yield "anytls-selection", [f"{a}-{b}" for a, b in itertools.product(selection.RECOMMENDED, ex.ENGINES)]
+    yield "anytls-applications", list(applications.RECOMMENDED)
     for name in PAIRS:
         yield name, ["control", "maintenance", "events"]
     yield "checks", CHECKS
@@ -143,6 +147,9 @@ def report(raw, results):
     results.mkdir()
     for name, module in (("selection", selection), ("applications", applications)):
         selection.save(results/name, *module.assemble(raw/name, release=True))
+        latest = "anytls-" + name
+        selection.save(results/latest, *module.assemble(raw/latest, release=True, recommended=True))
+    document(results/"anytls-workers.json", RECOMMENDED_WORKERS)
     for name, (seconds, revision, installer) in PAIRS.items():
         report, changes = endurance.assemble(raw/name, seconds)
         report.update(installer_sha256=installer, revision=revision)

@@ -20,6 +20,7 @@ import focused_trials as schedule
 
 PREFERRED = "naive-https"
 KINDS = ("probe", "risk")
+RECOMMENDED = ("recommended-fallback", "recommended-url-test")
 GRADES = ("full", "partial", "insufficient", "unknown")
 
 
@@ -153,7 +154,7 @@ def selected(row, env, kind):
 def summarize(rows):
     first = audit.first_attempts(rows)
     measured = [r for r in first if "cutoff_ms" in r]
-    alternate = rows[0]["fault"] in ex.FAULTS
+    alternate = rows[0]["fault"] in ex.FAULTS + ("tcp", "udp")
     fallback = rows[0]["policy"] == "fallback"
     departures = [d for r in measured for d in r["departures"]]
     output = dict(attempts=len(rows), blocked=sum(r["outcome"] == "blocked" for r in rows),
@@ -214,8 +215,8 @@ def paired(rows):
 def compact(path, kind, engine, partial=False, *, release=False):
     allowed = {(s["probe"], seed, r["id"]): (s, r) for s, seed, r in schedule.cases(kind, engine)}
     seen, done, builds = set(), set(), set()
-    worker = expected("experiment_lab.py", release)
-    readiness = expected("smoke.py", release)
+    worker = expected("experiment_lab.py", release, recommended=kind in RECOMMENDED)
+    readiness = expected("smoke.py", release, recommended=kind in RECOMMENDED)
     for env, row in audit.observations(path, "study"):
         spec = env["study"]
         key = spec["probe"], env["seed"], row["id"]
@@ -232,10 +233,10 @@ def compact(path, kind, engine, partial=False, *, release=False):
     require(partial or done == set(allowed), "incomplete study")
 
 
-def assemble(root, partial=False, *, release=False):
+def assemble(root, partial=False, *, release=False, recommended=False):
     groups = defaultdict(list)
     details, builds = [], set()
-    for kind, engine in itertools.product(KINDS, ex.ENGINES):
+    for kind, engine in itertools.product(RECOMMENDED if recommended else KINDS, ex.ENGINES):
         path = root/f"{kind}-{engine}.jsonl.gz"
         if not path.is_file():
             path = path.with_suffix("")
@@ -266,5 +267,6 @@ if __name__ == "__main__":
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--release", action="store_true", help="check the pinned v2.7.1 workers instead of local files")
+    parser.add_argument("--recommended", action="store_true", help="use the separate, shorter AnyTLS schedule")
     args = parser.parse_args()
-    save(args.output, *assemble(args.input, release=args.release))
+    save(args.output, *assemble(args.input, release=args.release, recommended=args.recommended))

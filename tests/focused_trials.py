@@ -31,6 +31,16 @@ def cases(study, engine):
                 for name in (("http", "https") if (repeat+seed) % 2 else ("https", "http")):
                     yield dict(probe=name, windows=6), seed, ex.case(
                         engine, "fallback", 100, .5, 20, "disconnect", 30, repeat, seed)
+    elif study in ("recommended-fallback", "recommended-url-test"):
+        # Keep post-switch trials separate from the archived Trojan series.
+        # A block of three places the fault once in each third of the cycle.
+        policy = study.removeprefix("recommended-")
+        networks = (*RISKS, (100, .5, 20, "tcp"), (100, .5, 20, "udp"))
+        for repeat in range(3):
+            for k in range(len(networks)):
+                network = networks[(k + repeat) % len(networks)]
+                yield dict(probe="http", windows=2), 275, ex.case(
+                    engine, policy, *network, ex.settings()[policy]["interval"], repeat, 275)
     else:
         for repeat in range(24):
             for k in range(len(RISKS)):
@@ -91,5 +101,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stop", type=Path)
     parser.add_argument("--engine", choices=ex.ENGINES, required=True)
-    parser.add_argument("--study", choices=("probe", "risk"), required=True)
+    parser.add_argument("--study", choices=("probe", "risk", "recommended-fallback", "recommended-url-test"),
+                        required=True)
     sys.exit(run(parser.parse_args()))

@@ -121,6 +121,17 @@ class Recording(unittest.TestCase):
             self.assertIn("formal,partial,0,0,0,0", table)
             self.assertIn("no_priority_return no_sustained_alternate", (root/"results"/"attempts.csv").read_text())
 
+    def test_recommended_schedule(self):
+        for engine in ex.ENGINES:
+            for policy, interval in (("fallback", 30), ("url-test", 60)):
+                cases = list(focused_trials.cases("recommended-" + policy, engine))
+                self.assertEqual({(s["probe"], s["windows"], seed) for s, seed, _ in cases}, {("http", 2, 275)})
+                self.assertEqual(len({item["id"] for _, _, item in cases}), 30)
+                self.assertEqual({(i["policy"], i["interval_s"]) for _, _, i in cases}, {(policy, interval)})
+                self.assertEqual(Counter((i["repeat"], i["fault"]) for _, _, i in cases),
+                                 Counter((n, f) for n in range(3) for f in ("loss", "loss", "disconnect",
+                                         "disconnect", "all", "vps", "probe", "steady", "tcp", "udp")))
+
     def test_schedule(self):
         for engine in ex.ENGINES:
             probe = list(focused_trials.cases("probe", engine))

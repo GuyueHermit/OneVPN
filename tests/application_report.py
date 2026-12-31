@@ -12,6 +12,7 @@ from focused_report import save, summary
 
 CLIENTS = ("file", "poll", "socket", "audio", "commit")
 FILES = {"app-MIHOMO": ("MIHOMO", 3), "app-CONCORD": ("CONCORD", 3), "app-CONCORD-2cpu": ("CONCORD", 2)}
+RECOMMENDED = {"app-" + e: (e, 3) for e in ex.ENGINES}
 MEASURES = set("""phase_since_probe_ms injected_ms restore_ms cutoff_ms duplicate_writes manual_interventions
     probes_503 warm_probes warm_requests warm_ms calibration_n measured_rtt_ms measured_jitter_ms measured_loss_pct""".split())
 
@@ -101,9 +102,9 @@ def inspect(start, row, allowed=audit.ROUTES):
     require(success == (status == "ok"), "inconsistent outcome")
 
 
-def environment(row, engine, cpus, *, release=False):
+def environment(row, engine, cpus, *, release=False, recommended=False):
     fields = {"application_sha256", "repeats", "engine"}
-    require(row["engine"] == engine and row["cpus"] == cpus and row["repeats"] == 30 and row["seed"] == 274
+    require(row["engine"] == engine and row["cpus"] == cpus and row["repeats"] == (3 if recommended else 30) and row["seed"] == 274
             and row["version"] == ex.onevpn.VERSION and "study" not in row, "unexpected application environment")
     info = {k: v for k, v in row.items() if k not in fields}
     # Seed 274 is reserved for applications, outside the historic cohort.
@@ -112,16 +113,16 @@ def environment(row, engine, cpus, *, release=False):
     audit.inspect_env(info, "applications")
     for name, filename in (("application_sha256", "application_vm.py"), ("worker_sha256", "experiment_lab.py"),
                            ("readiness_sha256", "smoke.py")):
-        require(row[name] == expected(filename, release),
+        require(row[name] == expected(filename, release, recommended=recommended),
                 "application worker changed")
     return ex.digest({k: v for k, v in digested.items() if k != "cpus"})
 
 
-def read(path, engine, cpus, partial=False, *, release=False):
+def read(path, engine, cpus, partial=False, *, release=False, recommended=False):
     records = iter(ex.records(path))
     env = next(records, None)
     require(isinstance(env, dict), "missing application environment")
-    build = environment(env, engine, cpus, release=release)
+    build = environment(env, engine, cpus, release=release, recommended=recommended)
     cases = {c["id"]: c for c in schedule.plan(engine, env["repeats"])}
     pending, done, results, attempts = {}, set(), [], set()
     for row in records:
@@ -176,13 +177,14 @@ def summarize(rows):
     return result
 
 
-def assemble(root, partial=False, *, release=False):
+def assemble(root, partial=False, *, release=False, recommended=False):
     groups, details, builds = defaultdict(list), [], set()
-    for stem, (engine, cpus) in FILES.items():
+    lanes = RECOMMENDED if recommended else FILES
+    for stem, (engine, cpus) in lanes.items():
         path = root/(stem+".jsonl.gz")
         if not path.is_file():
             path = path.with_suffix("")
-        build, rows = read(path, engine, cpus, partial, release=release)
+        build, rows = read(path, engine, cpus, partial, release=release, recommended=recommended)
         builds.add(build)
         for row in rows:
             groups[stem, row["fault"], row["policy"]].append(row)
@@ -199,5 +201,6 @@ if __name__ == "__main__":
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--release", action="store_true", help="check the pinned v2.7.1 workers instead of local files")
+    parser.add_argument("--recommended", action="store_true", help="use the separate, shorter AnyTLS schedule")
     args = parser.parse_args()
-    save(args.output, *assemble(args.input, release=args.release))
+    save(args.output, *assemble(args.input, release=args.release, recommended=args.recommended))

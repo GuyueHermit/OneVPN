@@ -101,6 +101,30 @@ class Focused(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "worker changed"):
                             list(focused.compact(path, "probe", "MIHOMO", True, release=release))
 
+    def test_recommended_trials_cannot_be_relabelled(self):
+        app = dict(environment(274), engine="MIHOMO", repeats=3, application_sha256=digest("application_vm.py"))
+        apps.environment(app, "MIHOMO", 3, release=True, recommended=True)
+        with self.assertRaisesRegex(ValueError, "unexpected application environment"):
+            apps.environment(app, "MIHOMO", 3, release=True)
+        with self.assertRaisesRegex(ValueError, "worker changed"):
+            apps.environment(dict(app, readiness_sha256=evidence.WORKERS["tests/smoke.py"]),
+                             "MIHOMO", 3, release=True, recommended=True)
+        kind = "recommended-fallback"
+        spec, seed, case = next(focused_trials.cases(kind, "MIHOMO"))
+        env = environment(seed, study=spec)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"partial.jsonl"
+            start = dict(case, config=env["config"], version=env["version"], event="start", attempt=1)
+            ex.append(path, env)
+            ex.append(path, start)
+            ex.append(path, dict(start, event="result", outcome="timeout", reason="worker_deadline", wall_s=20))
+            self.assertEqual(len(list(focused.compact(path, kind, "MIHOMO", partial=True, release=True))), 1)
+            with self.assertRaisesRegex(ValueError, "incomplete study"):
+                list(focused.compact(path, kind, "MIHOMO", release=True))
+            for other in ("risk", "recommended-url-test"):
+                with self.assertRaisesRegex(ValueError, "unexpected or duplicate attempt"):
+                    list(focused.compact(path, other, "MIHOMO", partial=True, release=True))
+
     def test_predefined_pairs_retries_and_partial_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
@@ -292,6 +316,15 @@ class Evidence(unittest.TestCase):
         self.assertTrue(evidence.WORKERS["tests/application_series.py"].startswith("e98b7e9c"))
         self.assertTrue(evidence.WORKERS["tests/experiment.py"].startswith("df13f875"))
 
+    def test_anytls_archive_separates_both_schedules(self):
+        sets = dict(evidence.streams())
+        self.assertEqual(set(sets["anytls-applications"]), {"app-MIHOMO", "app-CONCORD"})
+        self.assertEqual(set(sets["anytls-selection"]),
+                         {"recommended-" + p + "-" + e for e in ex.ENGINES for p in ex.POLICIES})
+        for name in ("profiles.py", "tests/experiment.py", "tests/experiment_lab.py", "tests/focused_trials.py"):
+            self.assertNotEqual(evidence.WORKERS[name], evidence.RECOMMENDED_WORKERS[name])
+        self.assertEqual(evidence.PAIRS["endurance"][1], "2835b45")
+
     def test_repack_is_deterministic_and_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -310,7 +343,7 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 evidence.build(root, root/"new.zip")
             self.assertFalse((root/"new.zip").exists())
-            self.assertEqual(sum(len(files) for _, files in evidence.streams()), 49)
+            self.assertEqual(sum(len(files) for _, files in evidence.streams()), 59)
 
 
 if __name__ == "__main__":
