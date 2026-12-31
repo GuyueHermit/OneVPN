@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="613" viewBox="0 0 1000 613" role="img" aria-labelledby="title desc">
+<title id="title">哪些操作附近出现了连接中断？</title><desc id="desc">每行是一种业务路径，表格中各格为失败请求次数。最后一列为维护机最长连续中断的估算秒数。</desc>
+<g font-family="Segoe UI, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<rect width="1000" height="613" rx="22" fill="#f6fbf9"/>
+<path d="M33 58 Q150 54 278 58" stroke="#86e6cf" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M939 28Q941 41 951 43Q940 45 939 58Q936 45 925 43Q937 41 939 28Z" stroke="#123e50" stroke-width="2" fill="#76e3ca"/>
+<path d="M964 19Q965 28 973 30Q965 31 964 39Q962 31 955 30Q962 28 964 19Z" stroke="#123e50" stroke-width="2" fill="#ff9ebb"/>
+<text x="30" y="53" fill="#123e50" text-anchor="start" font-size="29" font-weight="700">哪些操作附近出现了连接中断？</text>
+<text x="32" y="91" fill="#476372" text-anchor="start" font-size="18" font-weight="500">两台客机各观测约 4.0 小时  ·  每种路径每 2 秒一次请求  ·  单元格显示失败次数</text>
+<text x="255" y="135" fill="#007969" text-anchor="middle" font-size="18" font-weight="700">对照机</text>
+<text x="486" y="135" fill="#123e50" text-anchor="middle" font-size="18" font-weight="700">维护机</text>
+<text x="840" y="135" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">维护机最长中断</text>
+<rect x="221" y="145" width="68" height="3" fill="#8fd5c8" rx="1"/>
+<rect x="300" y="145" width="380" height="3" fill="#abc5ca" rx="1"/>
+<rect x="704" y="145" width="265" height="3" fill="#edb3c0" rx="1"/>
+<text x="32" y="176" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">路径</text>
+<text x="140" y="176" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">连接</text>
+<text x="255" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">全程</text>
+<text x="330" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">平时</text>
+<text x="394" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">检查</text>
+<text x="458" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">添加</text>
+<text x="522" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">停用</text>
+<text x="586" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">回滚</text>
+<text x="650" y="176" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">换证</text>
+<text x="715" y="176" fill="#476372" text-anchor="start" font-size="16" font-weight="500">0 s</text>
+<text x="886" y="176" fill="#476372" text-anchor="end" font-size="16" font-weight="500">10 s</text>
+<rect x="19" y="189" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="32" y="214" fill="#123e50" text-anchor="start" font-size="17" font-weight="700">HY2 主端口</text>
+<text x="144" y="214" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">复用</text>
+<text x="255" y="214" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="214" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="214" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="432" y="193" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="458" y="214" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="496" y="193" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="522" y="214" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="560" y="193" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="586" y="214" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="624" y="193" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="650" y="214" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="715" y="203" width="171" height="10" fill="#e0efec" rx="5"/>
+<rect x="715" y="203" width="34.27" height="10" fill="#b13459" rx="5"/>
+<text x="965" y="214" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">2.00 s</text>
+<rect x="19" y="230" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="144" y="255" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">新建</text>
+<text x="255" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="458" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="522" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="586" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="650" y="255" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="715" y="244" width="171" height="10" fill="#e0efec" rx="5"/>
+<text x="965" y="255" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">0.00 s</text>
+<rect x="19" y="278" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="32" y="303" fill="#123e50" text-anchor="start" font-size="17" font-weight="700">HY2 跳跃</text>
+<text x="144" y="303" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">复用</text>
+<text x="255" y="303" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="303" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="303" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="432" y="282" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="458" y="303" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="496" y="282" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="522" y="303" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="560" y="282" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="586" y="303" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="624" y="282" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="650" y="303" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="715" y="292" width="171" height="10" fill="#e0efec" rx="5"/>
+<rect x="715" y="292" width="34.25" height="10" fill="#b13459" rx="5"/>
+<text x="965" y="303" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">2.00 s</text>
+<rect x="19" y="319" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="144" y="344" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">新建</text>
+<text x="255" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="458" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="522" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="586" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="650" y="344" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="715" y="333" width="171" height="10" fill="#e0efec" rx="5"/>
+<text x="965" y="344" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">0.00 s</text>
+<rect x="19" y="367" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="32" y="392" fill="#123e50" text-anchor="start" font-size="17" font-weight="700">稳定优先</text>
+<text x="144" y="392" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">复用</text>
+<text x="255" y="392" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="392" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="392" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="432" y="371" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="458" y="392" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="496" y="371" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="522" y="392" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="560" y="371" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="586" y="392" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="624" y="371" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="650" y="392" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="715" y="381" width="171" height="10" fill="#e0efec" rx="5"/>
+<rect x="715" y="381" width="34.27" height="10" fill="#b13459" rx="5"/>
+<text x="965" y="392" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">2.00 s</text>
+<rect x="19" y="408" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="144" y="433" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">新建</text>
+<text x="255" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="458" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="522" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="586" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="650" y="433" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="715" y="422" width="171" height="10" fill="#e0efec" rx="5"/>
+<text x="965" y="433" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">0.00 s</text>
+<rect x="19" y="456" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="32" y="481" fill="#123e50" text-anchor="start" font-size="17" font-weight="700">自动优选</text>
+<text x="144" y="481" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">复用</text>
+<text x="255" y="481" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="481" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="481" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="432" y="460" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="458" y="481" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">3</text>
+<rect x="496" y="460" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="522" y="481" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="560" y="460" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="586" y="481" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">3</text>
+<rect x="624" y="460" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="650" y="481" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">1</text>
+<rect x="715" y="470" width="171" height="10" fill="#e0efec" rx="5"/>
+<rect x="715" y="470" width="138.63" height="10" fill="#b13459" rx="5"/>
+<text x="965" y="481" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">8.11 s</text>
+<rect x="19" y="497" width="962" height="38" fill="#ffffff" rx="8"/>
+<text x="144" y="522" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">新建</text>
+<text x="255" y="522" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="330" y="522" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<text x="394" y="522" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="432" y="501" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="458" y="522" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">2</text>
+<text x="522" y="522" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="560" y="501" width="52" height="30" fill="#ffe5ec" rx="6"/>
+<text x="586" y="522" fill="#b13459" text-anchor="middle" font-size="18" font-weight="700">2</text>
+<text x="650" y="522" fill="#476372" text-anchor="middle" font-size="18" font-weight="500">0</text>
+<rect x="715" y="511" width="171" height="10" fill="#e0efec" rx="5"/>
+<rect x="715" y="511" width="111.32" height="10" fill="#b13459" rx="5"/>
+<text x="965" y="522" fill="#123e50" text-anchor="end" font-size="16" font-weight="500">6.51 s</text>
+<text x="32" y="586" fill="#476372" text-anchor="start" font-size="17" font-weight="500">以采样区间是否与操作及随后 60 秒重叠来分组。接近操作时间的失败未必由该操作引起。</text>
+</g></svg>

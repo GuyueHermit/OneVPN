@@ -1,0 +1,311 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="616" viewBox="0 0 1000 616" role="img" aria-labelledby="title desc">
+<title id="title">断开首选节点后，最后用的是哪一条？</title><desc id="desc">每行三十次。按客户端内核、种子和检测协议分组，区分曾返回首选与末次仍在首选的次数。</desc>
+<g font-family="Segoe UI, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<rect width="1000" height="616" rx="22" fill="#f6fbf9"/>
+<path d="M33 58 Q150 54 278 58" stroke="#86e6cf" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M939 28Q941 41 951 43Q940 45 939 58Q936 45 925 43Q937 41 939 28Z" stroke="#123e50" stroke-width="2" fill="#76e3ca"/>
+<path d="M964 19Q965 28 973 30Q965 31 964 39Q962 31 955 30Q962 28 964 19Z" stroke="#123e50" stroke-width="2" fill="#ff9ebb"/>
+<text x="30" y="53" fill="#123e50" text-anchor="start" font-size="29" font-weight="700">断开首选节点后，最后用的是哪一条？</text>
+<text x="32" y="91" fill="#476372" text-anchor="start" font-size="18" font-weight="500">稳定优先  ·  首选为 Naive HTTPS  ·  每 30 秒探测，故障解除后观察六个周期</text>
+<circle cx="40" cy="131" r="6.6" fill="#007969"/>
+<text x="57" y="137" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">回到后未离开</text>
+<circle cx="236" cy="131" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<text x="253" y="137" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">再离开又回到</text>
+<path d="M434 123l8 8-8 8-8-8Z" fill="#b13459"/>
+<text x="451" y="137" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">回过，末次在备用</text>
+<path d="M624 138l7-14 7 14Z" fill="#925608"/>
+<text x="648" y="137" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">未回首选</text>
+<path d="M792 131h10" stroke="#476372" stroke-width="3"/>
+<text x="814" y="137" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">缺少观测</text>
+<text x="32" y="182" fill="#476372" text-anchor="start" font-size="16" font-weight="500">内核</text>
+<text x="132" y="182" fill="#476372" text-anchor="start" font-size="16" font-weight="500">种子</text>
+<text x="198" y="182" fill="#476372" text-anchor="start" font-size="16" font-weight="500">探测</text>
+<text x="864" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">曾回到</text>
+<text x="946" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">末次首选</text>
+<text x="282" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">1</text>
+<text x="354" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">5</text>
+<text x="444" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">10</text>
+<text x="534" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">15</text>
+<text x="624" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">20</text>
+<text x="714" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">25</text>
+<text x="804" y="182" fill="#476372" text-anchor="middle" font-size="16" font-weight="500">30</text>
+<rect x="19" y="194" width="962" height="39" fill="#ffffff" rx="8"/>
+<text x="32" y="219" fill="#123e50" text-anchor="start" font-size="18" font-weight="700">Mihomo</text>
+<text x="132" y="219" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">271</text>
+<text x="198" y="219" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTP</text>
+<circle cx="282" cy="213" r="6.6" fill="#007969"/>
+<circle cx="300" cy="213" r="6.6" fill="#007969"/>
+<circle cx="318" cy="213" r="6.6" fill="#007969"/>
+<circle cx="336" cy="213" r="6.6" fill="#007969"/>
+<circle cx="354" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="372" cy="213" r="6.6" fill="#007969"/>
+<circle cx="390" cy="213" r="6.6" fill="#007969"/>
+<path d="M408 205l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="426" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="444" cy="213" r="6.6" fill="#007969"/>
+<path d="M462 205l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="480" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="498" cy="213" r="6.6" fill="#007969"/>
+<circle cx="516" cy="213" r="6.6" fill="#007969"/>
+<circle cx="534" cy="213" r="6.6" fill="#007969"/>
+<circle cx="552" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="570" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="588" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="606" cy="213" r="6.6" fill="#007969"/>
+<path d="M624 205l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="642" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="660" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<path d="M678 205l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="696" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="714" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="732" cy="213" r="6.6" fill="#007969"/>
+<circle cx="750" cy="213" r="6.6" fill="#007969"/>
+<path d="M768 205l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="786" cy="213" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="804" cy="213" r="6.6" fill="#007969"/>
+<text x="864" y="219" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="219" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">25</text>
+<rect x="19" y="237" width="962" height="39" fill="#ffffff" rx="8"/>
+<text x="198" y="262" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTPS</text>
+<path d="M282 248l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="300" cy="256" r="6.6" fill="#007969"/>
+<circle cx="318" cy="256" r="6.6" fill="#007969"/>
+<circle cx="336" cy="256" r="6.6" fill="#007969"/>
+<circle cx="354" cy="256" r="6.6" fill="#007969"/>
+<circle cx="372" cy="256" r="6.6" fill="#007969"/>
+<circle cx="390" cy="256" r="6.6" fill="#007969"/>
+<circle cx="408" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="426" cy="256" r="6.6" fill="#007969"/>
+<circle cx="444" cy="256" r="6.6" fill="#007969"/>
+<circle cx="462" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="480" cy="256" r="6.6" fill="#007969"/>
+<path d="M498 248l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="516" cy="256" r="6.6" fill="#007969"/>
+<circle cx="534" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="552" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="570" cy="256" r="6.6" fill="#007969"/>
+<circle cx="588" cy="256" r="6.6" fill="#007969"/>
+<circle cx="606" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<path d="M624 248l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="642" cy="256" r="6.6" fill="#007969"/>
+<circle cx="660" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<path d="M678 248l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="696" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="714" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="732" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="750" cy="256" r="6.6" fill="#007969"/>
+<path d="M768 248l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="786" cy="256" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="804" cy="256" r="6.6" fill="#007969"/>
+<text x="864" y="262" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="262" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">25</text>
+<rect x="19" y="280" width="962" height="39" fill="#e9f6f2" rx="8"/>
+<text x="132" y="305" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">272</text>
+<text x="198" y="305" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTP</text>
+<circle cx="282" cy="299" r="6.6" fill="#007969"/>
+<circle cx="300" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="318" cy="299" r="6.6" fill="#007969"/>
+<circle cx="336" cy="299" r="6.6" fill="#007969"/>
+<circle cx="354" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="372" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="390" cy="299" r="6.6" fill="#007969"/>
+<circle cx="408" cy="299" r="6.6" fill="#007969"/>
+<circle cx="426" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="444" cy="299" r="6.6" fill="#007969"/>
+<circle cx="462" cy="299" r="6.6" fill="#007969"/>
+<circle cx="480" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="498" cy="299" r="6.6" fill="#007969"/>
+<circle cx="516" cy="299" r="6.6" fill="#007969"/>
+<circle cx="534" cy="299" r="6.6" fill="#007969"/>
+<path d="M552 291l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="570" cy="299" r="6.6" fill="#007969"/>
+<circle cx="588" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="606" cy="299" r="6.6" fill="#007969"/>
+<circle cx="624" cy="299" r="6.6" fill="#007969"/>
+<circle cx="642" cy="299" r="6.6" fill="#007969"/>
+<circle cx="660" cy="299" r="6.6" fill="#007969"/>
+<circle cx="678" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="696" cy="299" r="6.6" fill="#007969"/>
+<circle cx="714" cy="299" r="6.6" fill="#007969"/>
+<circle cx="732" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="750" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="768" cy="299" r="6.6" fill="#007969"/>
+<circle cx="786" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="804" cy="299" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<text x="864" y="305" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="305" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">29</text>
+<rect x="19" y="323" width="962" height="39" fill="#e9f6f2" rx="8"/>
+<text x="198" y="348" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTPS</text>
+<circle cx="282" cy="342" r="6.6" fill="#007969"/>
+<path d="M300 334l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="318" cy="342" r="6.6" fill="#007969"/>
+<circle cx="336" cy="342" r="6.6" fill="#007969"/>
+<circle cx="354" cy="342" r="6.6" fill="#007969"/>
+<circle cx="372" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="390" cy="342" r="6.6" fill="#007969"/>
+<circle cx="408" cy="342" r="6.6" fill="#007969"/>
+<circle cx="426" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<path d="M444 334l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="462" cy="342" r="6.6" fill="#007969"/>
+<circle cx="480" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<path d="M498 334l8 8-8 8-8-8Z" fill="#b13459"/>
+<circle cx="516" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="534" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="552" cy="342" r="6.6" fill="#007969"/>
+<circle cx="570" cy="342" r="6.6" fill="#007969"/>
+<circle cx="588" cy="342" r="6.6" fill="#007969"/>
+<circle cx="606" cy="342" r="6.6" fill="#007969"/>
+<circle cx="624" cy="342" r="6.6" fill="#007969"/>
+<circle cx="642" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="660" cy="342" r="6.6" fill="#007969"/>
+<circle cx="678" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="696" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="714" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="732" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="750" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="768" cy="342" r="6.6" fill="#007969"/>
+<circle cx="786" cy="342" r="5.6" fill="#f3f1fd" stroke-width="3.4" stroke="#58589f"/>
+<circle cx="804" cy="342" r="6.6" fill="#007969"/>
+<text x="864" y="348" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="348" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">27</text>
+<rect x="19" y="379" width="962" height="39" fill="#ffffff" rx="8"/>
+<text x="32" y="404" fill="#123e50" text-anchor="start" font-size="18" font-weight="700">Concord</text>
+<text x="132" y="404" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">271</text>
+<text x="198" y="404" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTP</text>
+<circle cx="282" cy="398" r="6.6" fill="#007969"/>
+<circle cx="300" cy="398" r="6.6" fill="#007969"/>
+<circle cx="318" cy="398" r="6.6" fill="#007969"/>
+<circle cx="336" cy="398" r="6.6" fill="#007969"/>
+<circle cx="354" cy="398" r="6.6" fill="#007969"/>
+<circle cx="372" cy="398" r="6.6" fill="#007969"/>
+<circle cx="390" cy="398" r="6.6" fill="#007969"/>
+<circle cx="408" cy="398" r="6.6" fill="#007969"/>
+<circle cx="426" cy="398" r="6.6" fill="#007969"/>
+<circle cx="444" cy="398" r="6.6" fill="#007969"/>
+<circle cx="462" cy="398" r="6.6" fill="#007969"/>
+<circle cx="480" cy="398" r="6.6" fill="#007969"/>
+<circle cx="498" cy="398" r="6.6" fill="#007969"/>
+<circle cx="516" cy="398" r="6.6" fill="#007969"/>
+<circle cx="534" cy="398" r="6.6" fill="#007969"/>
+<circle cx="552" cy="398" r="6.6" fill="#007969"/>
+<circle cx="570" cy="398" r="6.6" fill="#007969"/>
+<circle cx="588" cy="398" r="6.6" fill="#007969"/>
+<circle cx="606" cy="398" r="6.6" fill="#007969"/>
+<circle cx="624" cy="398" r="6.6" fill="#007969"/>
+<circle cx="642" cy="398" r="6.6" fill="#007969"/>
+<circle cx="660" cy="398" r="6.6" fill="#007969"/>
+<circle cx="678" cy="398" r="6.6" fill="#007969"/>
+<circle cx="696" cy="398" r="6.6" fill="#007969"/>
+<circle cx="714" cy="398" r="6.6" fill="#007969"/>
+<circle cx="732" cy="398" r="6.6" fill="#007969"/>
+<circle cx="750" cy="398" r="6.6" fill="#007969"/>
+<circle cx="768" cy="398" r="6.6" fill="#007969"/>
+<circle cx="786" cy="398" r="6.6" fill="#007969"/>
+<circle cx="804" cy="398" r="6.6" fill="#007969"/>
+<text x="864" y="404" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="404" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<rect x="19" y="422" width="962" height="39" fill="#ffffff" rx="8"/>
+<text x="198" y="447" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTPS</text>
+<circle cx="282" cy="441" r="6.6" fill="#007969"/>
+<circle cx="300" cy="441" r="6.6" fill="#007969"/>
+<circle cx="318" cy="441" r="6.6" fill="#007969"/>
+<circle cx="336" cy="441" r="6.6" fill="#007969"/>
+<circle cx="354" cy="441" r="6.6" fill="#007969"/>
+<circle cx="372" cy="441" r="6.6" fill="#007969"/>
+<circle cx="390" cy="441" r="6.6" fill="#007969"/>
+<circle cx="408" cy="441" r="6.6" fill="#007969"/>
+<circle cx="426" cy="441" r="6.6" fill="#007969"/>
+<circle cx="444" cy="441" r="6.6" fill="#007969"/>
+<circle cx="462" cy="441" r="6.6" fill="#007969"/>
+<circle cx="480" cy="441" r="6.6" fill="#007969"/>
+<circle cx="498" cy="441" r="6.6" fill="#007969"/>
+<circle cx="516" cy="441" r="6.6" fill="#007969"/>
+<circle cx="534" cy="441" r="6.6" fill="#007969"/>
+<circle cx="552" cy="441" r="6.6" fill="#007969"/>
+<circle cx="570" cy="441" r="6.6" fill="#007969"/>
+<circle cx="588" cy="441" r="6.6" fill="#007969"/>
+<circle cx="606" cy="441" r="6.6" fill="#007969"/>
+<circle cx="624" cy="441" r="6.6" fill="#007969"/>
+<circle cx="642" cy="441" r="6.6" fill="#007969"/>
+<circle cx="660" cy="441" r="6.6" fill="#007969"/>
+<circle cx="678" cy="441" r="6.6" fill="#007969"/>
+<circle cx="696" cy="441" r="6.6" fill="#007969"/>
+<circle cx="714" cy="441" r="6.6" fill="#007969"/>
+<circle cx="732" cy="441" r="6.6" fill="#007969"/>
+<circle cx="750" cy="441" r="6.6" fill="#007969"/>
+<circle cx="768" cy="441" r="6.6" fill="#007969"/>
+<circle cx="786" cy="441" r="6.6" fill="#007969"/>
+<circle cx="804" cy="441" r="6.6" fill="#007969"/>
+<text x="864" y="447" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="447" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<rect x="19" y="465" width="962" height="39" fill="#e9f6f2" rx="8"/>
+<text x="132" y="490" fill="#123e50" text-anchor="start" font-size="17" font-weight="500">272</text>
+<text x="198" y="490" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTP</text>
+<circle cx="282" cy="484" r="6.6" fill="#007969"/>
+<circle cx="300" cy="484" r="6.6" fill="#007969"/>
+<circle cx="318" cy="484" r="6.6" fill="#007969"/>
+<circle cx="336" cy="484" r="6.6" fill="#007969"/>
+<circle cx="354" cy="484" r="6.6" fill="#007969"/>
+<circle cx="372" cy="484" r="6.6" fill="#007969"/>
+<circle cx="390" cy="484" r="6.6" fill="#007969"/>
+<circle cx="408" cy="484" r="6.6" fill="#007969"/>
+<circle cx="426" cy="484" r="6.6" fill="#007969"/>
+<circle cx="444" cy="484" r="6.6" fill="#007969"/>
+<circle cx="462" cy="484" r="6.6" fill="#007969"/>
+<circle cx="480" cy="484" r="6.6" fill="#007969"/>
+<circle cx="498" cy="484" r="6.6" fill="#007969"/>
+<circle cx="516" cy="484" r="6.6" fill="#007969"/>
+<circle cx="534" cy="484" r="6.6" fill="#007969"/>
+<circle cx="552" cy="484" r="6.6" fill="#007969"/>
+<circle cx="570" cy="484" r="6.6" fill="#007969"/>
+<circle cx="588" cy="484" r="6.6" fill="#007969"/>
+<circle cx="606" cy="484" r="6.6" fill="#007969"/>
+<circle cx="624" cy="484" r="6.6" fill="#007969"/>
+<circle cx="642" cy="484" r="6.6" fill="#007969"/>
+<circle cx="660" cy="484" r="6.6" fill="#007969"/>
+<circle cx="678" cy="484" r="6.6" fill="#007969"/>
+<circle cx="696" cy="484" r="6.6" fill="#007969"/>
+<circle cx="714" cy="484" r="6.6" fill="#007969"/>
+<circle cx="732" cy="484" r="6.6" fill="#007969"/>
+<circle cx="750" cy="484" r="6.6" fill="#007969"/>
+<circle cx="768" cy="484" r="6.6" fill="#007969"/>
+<circle cx="786" cy="484" r="6.6" fill="#007969"/>
+<circle cx="804" cy="484" r="6.6" fill="#007969"/>
+<text x="864" y="490" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="490" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<rect x="19" y="508" width="962" height="39" fill="#e9f6f2" rx="8"/>
+<text x="198" y="533" fill="#123e50" text-anchor="start" font-size="16" font-weight="500">HTTPS</text>
+<circle cx="282" cy="527" r="6.6" fill="#007969"/>
+<circle cx="300" cy="527" r="6.6" fill="#007969"/>
+<circle cx="318" cy="527" r="6.6" fill="#007969"/>
+<circle cx="336" cy="527" r="6.6" fill="#007969"/>
+<circle cx="354" cy="527" r="6.6" fill="#007969"/>
+<circle cx="372" cy="527" r="6.6" fill="#007969"/>
+<circle cx="390" cy="527" r="6.6" fill="#007969"/>
+<circle cx="408" cy="527" r="6.6" fill="#007969"/>
+<circle cx="426" cy="527" r="6.6" fill="#007969"/>
+<circle cx="444" cy="527" r="6.6" fill="#007969"/>
+<circle cx="462" cy="527" r="6.6" fill="#007969"/>
+<circle cx="480" cy="527" r="6.6" fill="#007969"/>
+<circle cx="498" cy="527" r="6.6" fill="#007969"/>
+<circle cx="516" cy="527" r="6.6" fill="#007969"/>
+<circle cx="534" cy="527" r="6.6" fill="#007969"/>
+<circle cx="552" cy="527" r="6.6" fill="#007969"/>
+<circle cx="570" cy="527" r="6.6" fill="#007969"/>
+<circle cx="588" cy="527" r="6.6" fill="#007969"/>
+<circle cx="606" cy="527" r="6.6" fill="#007969"/>
+<circle cx="624" cy="527" r="6.6" fill="#007969"/>
+<circle cx="642" cy="527" r="6.6" fill="#007969"/>
+<circle cx="660" cy="527" r="6.6" fill="#007969"/>
+<circle cx="678" cy="527" r="6.6" fill="#007969"/>
+<circle cx="696" cy="527" r="6.6" fill="#007969"/>
+<circle cx="714" cy="527" r="6.6" fill="#007969"/>
+<circle cx="732" cy="527" r="6.6" fill="#007969"/>
+<circle cx="750" cy="527" r="6.6" fill="#007969"/>
+<circle cx="768" cy="527" r="6.6" fill="#007969"/>
+<circle cx="786" cy="527" r="6.6" fill="#007969"/>
+<circle cx="804" cy="527" r="6.6" fill="#007969"/>
+<text x="864" y="533" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="946" y="533" fill="#123e50" text-anchor="middle" font-size="19" font-weight="700">30</text>
+<text x="32" y="584" fill="#476372" text-anchor="start" font-size="17" font-weight="500">每个符号代表一次实验。以解除故障后的成功请求判定路径。末次使用首选，不保证全程连通。</text>
+</g></svg>
