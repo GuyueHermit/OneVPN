@@ -42,6 +42,9 @@ def memory(samples):
         stop.set()
         thread.join(4)
         samples["after"] = rss()
+        # A short-lived allocation can land between polls. Include every
+        # explicit reading, including the one taken after the sampler stops.
+        samples["peak"] = max(samples.get(k, 0) for k in ("peak", "initial", "cancel", "saved", "after"))
 
 
 def scenario(browser, http, size):

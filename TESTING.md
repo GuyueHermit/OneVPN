@@ -152,7 +152,7 @@ cmp "$out/charts/selection.svg" docs/v2.7.1/selection.svg
 cmp "$out/charts/endurance.svg" docs/v2.7.1/endurance.svg
 ```
 
-[图表生成器](tests/report_figures.py)使用附件内的汇总与逐次结果。输出目录须尚不存在。优先比较解压后的报告和数据。相同 Python 和压缩库版本可再逐字节对照 ZIP。长测最短时间和安装器摘要按组固定在 [evidence271.py](tests/evidence271.py)。附件中 `workers.json` 的 10 份文件摘要均可用 `git show b6b6d9d:文件路径 | sha256sum` 在 Linux 上核对。`application_series.py` 与 `experiment.py` 后续改过断点续跑，`smoke.py` 补充了对 Concord 静态提示的检查。打包时按[实验启动时的摘要](tests/workers271.py)核对。单独运行 `focused_report.py` 或 `application_report.py` 分析发布附件时加 `--release`，分析刚用本地脚本运行的新实验时省略此选项。两种模式都拒绝来源不一致的记录。本次补测分别用 [focused_trials.py](tests/focused_trials.py)、[application_series.py](tests/application_series.py) 和 [endurance_vm.py](tests/endurance_vm.py)。原始选线大矩阵及 v2.7.0 的数据另见[前版记录](docs/v2.7.0/selection.md)。
+[图表生成器](tests/report_figures.py)使用附件内的汇总与逐次结果。输出目录须尚不存在。优先比较解压后的报告和数据。相同 Python 和压缩库版本可再逐字节对照 ZIP。长测最短时间和安装器摘要按组固定在 [evidence271.py](tests/evidence271.py)。十组对照中，`preliminary-8` 是更换字体前的 13 小时观察，`preliminary-9` 和 `endurance` 分别对应大字号换行修正前后的 4 小时复测。七批设备容量数据也各自记录了对应的安装器摘要。附件中 `workers.json` 的 10 份文件摘要均可用 `git show b6b6d9d:文件路径 | sha256sum` 在 Linux 上核对。`application_series.py` 与 `experiment.py` 后续改过断点续跑，`smoke.py` 补充了对 Concord 静态提示的检查。打包时按[实验启动时的摘要](tests/workers271.py)核对。单独运行 `focused_report.py` 或 `application_report.py` 分析发布附件时加 `--release`，分析刚用本地脚本运行的新实验时省略此选项。两种模式都拒绝来源不一致的记录。本次补测分别用 [focused_trials.py](tests/focused_trials.py)、[application_series.py](tests/application_series.py) 和 [endurance_vm.py](tests/endurance_vm.py)。原始选线大矩阵及 v2.7.0 的数据另见[前版记录](docs/v2.7.0/selection.md)。
 
 ### 恢复中断的更新
 

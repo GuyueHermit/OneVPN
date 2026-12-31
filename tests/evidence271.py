@@ -32,12 +32,15 @@ PAIRS = {
     "preliminary-5": (68400, "ce57fd7", "7e5937025b6650b40a1dbe9b52bcef8cdeb6be99965c5c627dc8c53b6145f840"),
     "preliminary-6": (51300, "35eb406", "b78befa587b2273ff76b6dcb993195ea5b8e20691f14fd5848f1f43a8ba34d2f"),
     "preliminary-7": (48600, "b1d60c8", "49096f6144d780db8e478fd521d0ac77cc98bbe54cedfde0a797b6a7e3df4728"),
-    "endurance": (46800, "b97d460", "a3b47b8f0ad2757705114ceb4ab04a3373568c97133ab53ae2d53726b4d5761d"),
+    "preliminary-8": (46800, "b97d460", "a3b47b8f0ad2757705114ceb4ab04a3373568c97133ab53ae2d53726b4d5761d"),
+    "preliminary-9": (14400, "8a9fb78", "958e98bfff4e50d0aae0554e4f4a0221a10f9e7cb7c3b49a2b54efbf4ea0f5d1"),
+    "endurance": (14400, "3eefa73", "4b2a360eb70e873a5cc9233a440fe8299b3fe730627511203e508266acbbf374"),
 }
 MODES = ("missing", "warm", "downloading", "corrupt", "hot")
 CORES = tuple(k.lower() for k in ex.ENGINES)
 HEALTH = {"health": "preliminary-2", "health-rc5": "preliminary-5", "health-rc11": "preliminary-6",
-          "health-rc12": "preliminary-7", "health-final": "endurance"}
+          "health-rc12": "preliminary-7", "health-rc13": "preliminary-8",
+          "health-rc15": "preliminary-9", "health-final": "endurance"}
 CHECKS = ("cold", *HEALTH)
 
 
