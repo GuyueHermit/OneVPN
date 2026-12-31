@@ -421,7 +421,7 @@ class Lab:
         initial = [r for _, _, r in self.samples if r]
         victim = initial[-1]
         mode = self.item["fault"]
-        tcp = {"naive-https", "trojan", "reality"}
+        tcp = {"naive-https", *(name for name in p.RECOMMENDED if "tcp" in p.NODES[name][1])}
         targets = (set() if mode in ("steady", "probe") else set(self.servers) if mode in ("all", "vps")
                    else tcp if mode == "tcp" else set(self.servers)-tcp if mode == "udp" else {victim})
         STAGE = "fault"

@@ -89,10 +89,14 @@ LIMITS = {"failure_increase_pp": 1, "false_switch_increase_per_trial": 0.05,
 TOTAL = len(RTT) * len(LOSS) * len(JITTER) * len(FAULTS) * len(INTERVALS) * N * 4
 
 
-def settings():
-    keys = [*p.RECOMMENDED, *p.NAIVE_NAMES]
+def settings(*, previous=False):
+    # Pre-AnyTLS measurements used the old default. Recreate its exact order
+    # without changing the live default or accepting mixed route identities.
+    nodes = ("reality", "trojan", "hy2") if previous else p.RECOMMENDED
+    keys = [*nodes, *p.NAIVE_NAMES]
     names = [p.NAIVE_NAMES[k] if k in p.NAIVE_NAMES else p.NODES[k][2] for k in keys]
-    doc = p.profile([{"name": n} for n in names])
+    checks = ",".join((*nodes, "naive")) if previous else "default"
+    doc = p.profile([{"name": n} for n in names], health_check=checks)
     return {g["type"]: g for g in doc["proxy-groups"][1:]}
 
 

@@ -233,7 +233,7 @@ def drift(kind):
     cfg, cred = app.read_state()
     old = identity.profiles()
     assert set(old) == {"main", "phone", "laptop"}
-    key = str(cfg["ports"]["trojan"]) + "/tcp"
+    key = str(cfg["ports"]["anytls" if "anytls" in cfg["nodes"] else "trojan"]) + "/tcp"
     tag = fw.load(svc.LIVE)["ufw"][key]
     assert fw.owned(rules(), key, tag)
     if kind == "edited":
@@ -294,7 +294,7 @@ def drift(kind):
 def missing():
     check()
     cfg, _ = app.read_state()
-    key = str(cfg["ports"]["trojan"]) + "/tcp"
+    key = str(cfg["ports"]["anytls" if "anytls" in cfg["nodes"] else "trojan"]) + "/tcp"
     tag = fw.load(svc.LIVE)["ufw"][key]
     assert fw.owned(rules(), key, tag)
     command("ufw", "--force", "delete", "allow", key, "comment", tag)

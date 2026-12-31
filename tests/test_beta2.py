@@ -48,7 +48,7 @@ class Naive(unittest.TestCase):
     def test_interactive_fresh_install_and_upgrade(self):
         args = app.parser().parse_args(["install"])
         default = self.setup()
-        self.assertEqual(p.protocols(default), ["reality", "trojan", "hy2", "naive"])
+        self.assertEqual(p.protocols(default), ["reality", "anytls", "hy2", "naive"])
         self.assertEqual(default, self.setup("--mode", "recommended"))
         # Only the actual ACME install saves the optional email address.
         self.assertEqual(default, dict(self.setup("--plan"), email=""))
@@ -118,7 +118,7 @@ class Naive(unittest.TestCase):
         for fixed in ("naive=0", "naive=65536", "naive=80", "naive=443", "naive=x", "naive=15000"):
             with self.subTest(fixed=fixed), self.assertRaises((ValueError, RuntimeError)):
                 self.setup("--port", fixed)
-        for key in ("hy2", "trojan", "web"):
+        for key in ("hy2", "anytls", "web"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.setup("--port", "naive=18001", "--port", f"{key}=18001")
         with self.assertRaisesRegex(RuntimeError, "NaiveProxy"):
@@ -158,7 +158,7 @@ class Naive(unittest.TestCase):
                 self.assertNotIn(cred["pw"]["naive"], old["clash.yaml"])
 
     def test_candidates_follow_each_export_and_policy(self):
-        default = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "Trojan TLS", "Hysteria 2"]
+        default = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "AnyTLS", "Hysteria 2"]
         for policy, names in (("default", default), ("all", default), ("naive", ["Naive HTTPS", "Naive QUIC"]),
                               ("naive,reality", default[:3]), ("reality,hy2", [default[2], default[4]]), ("off", [])):
             with self.subTest(policy=policy):
@@ -181,12 +181,12 @@ class Naive(unittest.TestCase):
         docs = p.render(cfg, self.identity(cfg), "crt", "key")
         main = yaml.safe_load(docs["clash.yaml"])
         manual, stable, speed = main["proxy-groups"]
-        names = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "Trojan TLS", "Hysteria 2"]
+        names = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "AnyTLS", "Hysteria 2"]
         self.assertEqual(stable["proxies"], names)
         self.assertCountEqual(speed["proxies"], names)
         self.assertEqual((stable["interval"], speed["interval"]), (30, 60))
         self.assertEqual(manual["proxies"][0], stable["name"])
-        for name in ("TUIC v5", "AnyTLS"):
+        for name in ("TUIC v5", "Trojan TLS"):
             self.assertIn(name, manual["proxies"])
         for group in (stable, speed):
             self.assertTrue(group["lazy"])
@@ -195,6 +195,21 @@ class Naive(unittest.TestCase):
             self.assertNotIn("DIRECT", group["proxies"])
         app.show_checks(cfg)
         self.assertIn(" → ".join(names), self.log.getvalue())
+
+    def test_trojan_remains_explicit_and_is_not_a_new_default(self):
+        old = self.setup("--only", "reality,trojan,hy2,naive", "--egress", "ipv4", "--client-ipv6", "dual")
+        self.assertEqual(self.setup(old=old), old)
+        current = self.setup("--mode", "recommended", old=old)
+        self.assertEqual(p.protocols(current), ["reality", "anytls", "hy2", "naive"])
+        self.assertEqual((current["client_ipv6"], current["egress"]), ("dual", "ipv4"))
+        self.assertEqual(old["naive_port"], current["naive_port"])
+        for key in ("web", "reality", "hy2"):
+            self.assertEqual(old["ports"][key], current["ports"][key])
+        self.assertEqual(p.checked_nodes(["trojan", "anytls"]), ["anytls"])
+        self.assertEqual(p.checked_nodes(["trojan", "anytls"], "trojan"), ["trojan"])
+        self.assertIn("trojan", p.protocols(self.setup("--mode", "full")))
+        self.assertEqual(p.protocols(self.setup("--mode", "lite")), ["reality", "hy2"])
+        self.assertEqual(p.protocols(self.setup("--only", "trojan")), ["trojan"])
 
     def test_every_opted_in_transport_has_one_priority(self):
         keys = {*p.NODES, *p.NAIVE_NAMES}

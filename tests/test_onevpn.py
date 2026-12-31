@@ -437,8 +437,12 @@ class Tests(unittest.TestCase):
             self.assertEqual(cfg, old)
             self.assertIn("回车保留当前协议", ask.call_args.args[0])
             self.assertNotIn("Snell v6", out.getvalue().split("3  自定义")[0])
-            self.assertIn("Trojan TLS", out.getvalue().split("2  推荐")[1])
-            self.assertNotIn("Trojan TLS", out.getvalue().split("2  推荐")[0])
+            lite, choices = out.getvalue().split("2  推荐")
+            recommended = choices.splitlines()[0]
+            self.assertIn("AnyTLS", recommended)
+            self.assertNotIn("Trojan TLS", recommended)
+            self.assertNotIn("AnyTLS", lite)
+            self.assertNotIn("Trojan TLS", lite)
             self.assertIn("保留当前协议", out.getvalue())
 
     def test_legacy_custom_upgrade_replaces_only_trojan(self):
@@ -656,11 +660,13 @@ class Tests(unittest.TestCase):
         if "权限受限" in log.getvalue():
             self.assertIn("随机端口", log.getvalue())
             self.assertNotIn("Snell v6", log.getvalue())
-            self.assertIn("Trojan TLS", log.getvalue())
+            self.assertIn("AnyTLS", log.getvalue())
+            self.assertNotIn("Trojan TLS", log.getvalue())
         else:
             self.assertIn("HTTP-01", log.getvalue())
             self.assertNotIn("13443/tcp", log.getvalue())
-            self.assertIn("9443/tcp", log.getvalue())
+            self.assertIn("10443/tcp", log.getvalue())
+            self.assertNotIn("9443/tcp", log.getvalue())
         self.assertIn("推荐模式（4 个协议，5 个节点）", log.getvalue())
         self.assertIn("NaiveProxy", log.getvalue())
         self.assertNotIn("1194/udp", log.getvalue())
@@ -923,7 +929,7 @@ class Tests(unittest.TestCase):
             settings = onevpn.check_params(args, None)
         self.assertEqual(ask.call_count, 3)
         self.assertEqual(settings["host"], "1.1.1.1")
-        self.assertEqual(settings["nodes"], ["reality", "trojan", "hy2"])
+        self.assertEqual(settings["nodes"], ["reality", "anytls", "hy2"])
         self.assertNotIn("保留当前协议", out.getvalue())
         self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
         self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))

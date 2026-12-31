@@ -203,7 +203,7 @@ def main(old, bundle):
     then, changed = app.read_state()
     assert changed == (cred if old == "v2.6.7" else without_naive(cred))
     assert then["host"] == baseline["host"] and then["ports"]["web"] == baseline["ports"]["web"]
-    for key in ("trojan", "reality", "hy2"):
+    for key in app.p.RECOMMENDED:
         assert then["ports"][key] == baseline["ports"][key]
     assert then.get("hy2_hop") == baseline.get("hy2_hop")
     assert bool(then.get("naive")) == (old == "v2.6.7")

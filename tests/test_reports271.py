@@ -78,6 +78,14 @@ class Focused(unittest.TestCase):
                 app = dict(environment(274), engine="MIHOMO", repeats=30,
                            application_sha256=digest("application_vm.py"), readiness_sha256=stamp)
                 env = dict(environment(seed, study=spec), readiness_sha256=stamp)
+                if stamp == pinned:
+                    for row in (app, env):
+                        row["groups"] = ex.settings(previous=True)
+                        row["profile_digest"] = ex.digest(row["groups"])
+                        row["worker_sha256"] = evidence.WORKERS["tests/experiment_lab.py"]
+                        omitted = ("event", "config", "readiness_sha256", "engine", "repeats", "application_sha256")
+                        row["config"] = ex.digest({k: v for k, v in row.items() if k not in omitted})
+                    app["application_sha256"] = evidence.WORKERS["tests/application_vm.py"]
                 path = Path(temp) / f"trial-{idx}.jsonl"
                 start = dict(case, config=env["config"], version=env["version"], event="start", attempt=1)
                 ex.append(path, env)

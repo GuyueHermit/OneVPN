@@ -21,7 +21,7 @@ BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
             "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
             "transports", "revocation", "health", "firewall", "udp_routing", "integrity", "kernel", "measurement",
-            "endurance", "priority", "application", "retry", "openvpn", "rule_host", "firewall_activation", "ipv6")
+            "endurance", "priority", "application", "retry", "openvpn", "rule_host", "firewall_activation", "ipv6", "bootstrap")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 
@@ -75,6 +75,11 @@ def cases(args):
             needs += (("ip", "wg", "wg-quick", "openvpn") if set(operation).intersection(("native", "native-ufw"))
                       else ("SB", "CADDY", "MIHOMO", "CONCORD", "RULES", "openssl", "ip", "unshare"))
         prefix = ()
+        if args.case == "bootstrap":
+            prefix = ("unshare", "--net", "--mount", "--propagation", "private", "--",
+                      "/bin/sh", "-ec", 'ip link set lo up; exec "$@"', "onevpn-test")
+            needs += ("SB", "CONCORD" if "--concord" in operation else "MIHOMO",
+                      "openssl", "ip", "ss", "unshare", "nsenter", "mount", "findmnt")
         if args.case == "application":
             prefix = ("unshare", "--net", "--")
             needs += ("SB", "MIHOMO", "CONCORD", "CADDY", "openssl", "ip", "tc", "unshare", "wsproto", "h11")

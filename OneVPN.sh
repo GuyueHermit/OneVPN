@@ -1554,7 +1554,7 @@ NODES = {
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("reality", "hy2")
-RECOMMENDED = ("reality", "trojan", "hy2")
+RECOMMENDED = ("reality", "anytls", "hy2")
 # Keep the stable protocol table and state readable by v2.5.6 on downgrade.
 # One listener exposes two transports in the same subscription.
 PROTOCOLS = {**{k: v[2] for k, v in NODES.items()}, "naive": "NaiveProxy"}

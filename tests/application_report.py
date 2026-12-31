@@ -32,10 +32,10 @@ def verify_window(sample):
             and (third is None or sample["ok"] >= 3 and positive(third) and third >= first), "bad probe timing")
 
 
-def verify_path(kind, data):
+def verify_path(kind, data, allowed=audit.ROUTES):
     extra = {"file": {"resume", "bytes", "digest"}, "commit": {"ack"}}.get(kind, set())
     require(set(data) == {"route", "original", "reconnects", "errors", "first_ms", "third_ms", "completed"} | extra
-            and data["route"] in audit.ROUTES and type(data["original"]) in (bool, type(None))
+            and data["route"] in allowed and type(data["original"]) in (bool, type(None))
             and count(data["reconnects"]) and count(data["errors"]) and type(data["completed"]) is bool,
             "unexpected application data")
     first, third = data["first_ms"], data["third_ms"]
@@ -51,7 +51,7 @@ def verify_path(kind, data):
         require(type(data["ack"]) in (bool, type(None)), "unexpected receipt")
 
 
-def inspect(start, row):
+def inspect(start, row, allowed=audit.ROUTES):
     if row.get("reason") == "runner_interrupted":
         require(row == dict(start, event="result", status="blocked", reason="runner_interrupted", wall_s=None),
                 "invalid application interruption")
@@ -85,12 +85,12 @@ def inspect(start, row):
                                         "warm_requests")), "invalid counts")
     require(isinstance(row["paths"], dict) and set(row["paths"]) == set(CLIENTS)
             and isinstance(row["victims"], list)
-            and set(row["victims"]) <= audit.ROUTES, "invalid scenario")
+            and set(row["victims"]) <= allowed, "invalid scenario")
     for k, v in row["paths"].items():
-        verify_path(k, v)
+        verify_path(k, v, allowed)
     for key in ("during", "after"):
         verify_window(row[key])
-    expected = {"probe": 0, "disconnect": 1, "all": len(audit.ROUTES)}
+    expected = {"probe": 0, "disconnect": 1, "all": len(allowed)}
     require(len(set(row["victims"])) == len(row["victims"]) == expected[row["fault"]]
             and (row["fault"] == "probe") == (row["probes_503"] > 0)
             and (row["fault"] != "all" or not row["during"]["ok"]), "unverified injection")
@@ -132,7 +132,7 @@ def read(path, engine, cpus, partial=False, *, release=False):
             pending = row
         else:
             require(bool(pending), "no application start")
-            inspect(pending, row)
+            inspect(pending, row, audit.PREVIOUS if audit.previous(env) else audit.ROUTES)
             primary = row["status"] != "blocked" and row["id"] not in done
             if primary:
                 done.add(row["id"])
