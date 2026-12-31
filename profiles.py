@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from typing import NamedTuple, Optional, Tuple
 
 import downloads
 import portal
@@ -52,9 +53,9 @@ PROXY_DNS = ["1.1.1.1", "8.8.8.8"]
 PROXY_DNS6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
 EGRESS = {"dual": "IPv4 + IPv6", "ipv4": "仅 IPv4（禁用 IPv6 出口）",
           "ipv6": "仅 IPv6（禁用 IPv4 出口）"}
-CLIENT_IPV6 = {"auto": "自动，交给客户端按本地网络决定 IPv6 和 Fake-IP 地址池",
+CLIENT_IPV6 = {"auto": "自动，允许 IPv6，地址池由客户端决定",
                "ipv4": "仅 IPv4，关闭订阅的全局 IPv6 和 DNS AAAA",
-               "dual": "双栈，启用 IPv6、DNS AAAA 和 IPv6 Fake-IP 地址池",
+               "dual": "请求双栈和 IPv6 Fake-IP 地址池",
                "legacy": "沿用旧版，跟随 VPS 出口"}
 FAKE6 = "fdfe:dcba:9876::1/64"
 
@@ -456,9 +457,33 @@ def remote_rules(policy, token):
                      "path": f"./ruleset/{name}.mrs", "interval": 86400, "proxy": "DIRECT" if base else "OneVPN"}
 
 
-def split_dns(family="dual", client="legacy"):
-    if client not in CLIENT_IPV6:
+class ClientIPv6(NamedTuple):
+    """Values requested in the shared subscription, before any client overrides."""
+    mode: str
+    ipv6: bool
+    aaaa: bool
+    pool: Optional[str]
+    bootstrap: Tuple[str, ...]
+
+
+def client_ipv6_effect(family="dual", client="legacy"):
+    if not isinstance(family, str) or family not in EGRESS:
+        raise ValueError("未知的出口地址族")
+    if not isinstance(client, str) or client not in CLIENT_IPV6:
         raise ValueError("未知的客户端 IPv6 策略。")
+    enabled = family != "ipv4" if client == "legacy" else client != "ipv4"
+    # An IPv4-only bootstrap cannot start an IPv6-only client. Node DNS and
+    # proxied nameservers keep their own routes in _split_dns.
+    bootstrap = (("https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query")
+                 if client == "legacy" else ("system",))
+    return ClientIPv6(client, enabled, enabled, FAKE6 if client == "dual" else None, bootstrap)
+
+
+def split_dns(family="dual", client="legacy"):
+    return _split_dns(family, client_ipv6_effect(family, client))
+
+
+def _split_dns(family, effect):
     local = ["+." + domain for domain in LAN_SUFFIXES]
     overseas = [doh(ip) + "#OneVPN" for ip in resolvers(family)]
     policy = {pattern: ["system"] for pattern in local}
@@ -467,16 +492,11 @@ def split_dns(family="dual", client="legacy"):
         policy["rule-set:" + name] = CN_DOH if name == STEAM_DL else overseas
     policy.update({"+.cn": CN_DOH, "rule-set:" + CN_SITE: CN_DOH})
     # Resolve node hostnames independently so the first proxied DNS request can connect.
-    enabled = family != "ipv4" if client == "legacy" else client != "ipv4"
-    dns = {"enable": True, "ipv6": enabled, "enhanced-mode": "fake-ip", "fake-ip-filter": local,
-           "default-nameserver": ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"],
+    dns = {"enable": True, "ipv6": effect.aaaa, "enhanced-mode": "fake-ip", "fake-ip-filter": local,
+           "default-nameserver": list(effect.bootstrap),
            "proxy-server-nameserver": CN_DOH, "nameserver-policy": policy, "nameserver": overseas}
-    if client != "legacy":
-        # A v4-only bootstrap list cannot start an IPv6-only client. This resolver
-        # only bootstraps DoH hosts. Foreign destinations still use #OneVPN.
-        dns["default-nameserver"] = ["system"]
-    if client == "dual":
-        dns["fake-ip-range6"] = FAKE6
+    if effect.pool:
+        dns["fake-ip-range6"] = effect.pool
     return dns
 
 
@@ -591,9 +611,10 @@ def profile(nodes, family="dual", health_check="default", *, policy=None, token=
              "proxies": [available[k] for k in ordered]},
             {**common, "name": fast, "type": "url-test", "interval": 60, "tolerance": 15,
              "proxies": [available[k] for k in checked]}])
-    dns = split_dns(family=family, client=(policy or {}).get("client_ipv6", "legacy"))
+    effect = client_ipv6_effect(family, (policy or {}).get("client_ipv6", "legacy"))
+    dns = _split_dns(family, effect)
     cfg = {"mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "warning",
-           "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": dns["ipv6"]}
+           "proxies": nodes, "proxy-groups": groups, "dns": dns, "ipv6": effect.ipv6}
     providers = {name: {"type": "inline", "behavior": "domain", "payload": list(domains)}
                  for name, domains in STEAM_DOMAINS.items()}
     providers[DOMESTIC] = {"type": "inline", "behavior": "domain",

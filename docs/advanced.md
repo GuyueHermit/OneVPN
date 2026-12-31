@@ -350,7 +350,7 @@ sudo onevpn device url phone
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh -o OneVPN.sh
-echo '4b2a360eb70e873a5cc9233a440fe8299b3fe730627511203e508266acbbf374  OneVPN.sh' | sha256sum -c -
+echo '747b7ae403d6d8a8163570c06532afc10a4eb5aacd4e053719b9c698a7317b3c  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

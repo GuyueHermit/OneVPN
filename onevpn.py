@@ -540,18 +540,56 @@ def show_hy2_client(cfg):
         print("Clash HY2  跟随服务端（auto），当前仅使用主端口")
 
 
+def client_policy(cfg):
+    return p.client_ipv6_effect(cfg.get("egress", "dual"), cfg.get("client_ipv6", "legacy"))
+
+
+def same_subscription(previous, cfg):
+    # An explicit legacy value and the original missing field render identically.
+    return {"client_ipv6": "legacy", **previous} == {"client_ipv6": "legacy", **cfg}
+
+
+def client_fields(effect):
+    return {"ipv6": str(effect.ipv6).lower(), "dns.ipv6": str(effect.aaaa).lower(),
+            "dns.fake-ip-range6": effect.pool or "未指定",
+            "dns.default-nameserver": "[" + ", ".join(effect.bootstrap) + "]"}
+
+
 def show_client_policy(cfg):
-    choice = cfg.get("client_ipv6", "legacy")
-    print(f"客户端 IPv6  {choice}  {p.CLIENT_IPV6[choice]}。")
-    if choice == "legacy":
+    effect = client_policy(cfg)
+    print(f"客户端 IPv6  {effect.mode}  {p.CLIENT_IPV6[effect.mode]}。")
+    fields = client_fields(effect)
+    print("订阅开关  ipv6=" + fields["ipv6"] + "  dns.ipv6=" + fields["dns.ipv6"] + "（AAAA）")
+    print("IPv6 虚拟池  dns.fake-ip-range6=" + fields["dns.fake-ip-range6"])
+    print("DNS 引导  dns.default-nameserver=" + fields["dns.default-nameserver"])
+    if effect.mode == "legacy":
+        if not effect.ipv6:
+            print("跟随 IPv4 出口的旧策略关闭了两处 IPv6。")
         print("可用 sudo onevpn subscription --client-ipv6 auto --plan 预览独立设置。")
-    if choice == "auto":
-        print("若本地 IPv6 可用，代理传域名能访问，但应用单查 AAAA 失败，可预览 "
-              "sudo onevpn subscription --client-ipv6 dual --plan。")
-    if choice == "ipv4":
-        print("纯 IPv6 网络下，OneClash 可能为保持连接覆盖此设置。")
+    elif effect.mode == "auto":
+        print("本地 IPv6 可用但单查 AAAA 无结果时，可预览 sudo onevpn subscription --client-ipv6 dual --plan。")
+    elif effect.mode == "ipv4":
+        print("这是显式的客户端限制。纯 IPv6 网络下，OneClash 可能为保持连接覆盖此设置。")
+    print("客户端可能覆盖订阅。实际 DNS 应答和 TUN 地址需在设备上核对。")
     if set(cfg["nodes"]) & {"wg", "ovpn"}:
         print("原生 WireGuard 和 OpenVPN 配置仍按 VPS 出口使用全隧道。")
+
+
+def client_changes(previous, cfg):
+    old, new = client_policy(previous), client_policy(cfg)
+    before, after = client_fields(old), client_fields(new)
+    changes = [f"  {key}  {value} → {after[key]}" for key, value in before.items() if value != after[key]]
+    lines = [f"客户端 IPv6 策略  {old.mode} → {new.mode}"]
+    if old.mode == "legacy" and not old.ipv6 and old != new:
+        lines.append("  原策略跟随 IPv4 出口，两处 IPv6 均关闭。")
+    lines.extend(changes or ["  IPv6 开关、虚拟池和 DNS 引导均不变。"])
+    if old.bootstrap != new.bootstrap:
+        lines.append("DNS 引导切换为" + ("系统解析器" if new.bootstrap == ("system",) else "指定的 DoH 地址")
+                     + "。节点域名仍独立解析，请在客户端检查系统 DNS 和 TUN 路由。")
+    if old.mode != new.mode:
+        undo = f"sudo onevpn subscription --client-ipv6 {old.mode}"
+        lines.extend(["仅回退客户端 IPv6 策略，先预览再执行并刷新订阅。", "  " + undo + " --plan", "  " + undo])
+    return lines
 
 
 def show_checks(cfg):
@@ -667,26 +705,28 @@ def subscription(args, previous, cred):
         raise RuntimeError("检测到旧版监听设置，请先使用新安装包执行完整升级。")
     if args.plan:
         show_capacity(cfg, cred)
-        print(migration_notice(previous, cfg))
-    if cfg == previous:
-        if not args.plan:
-            pem = live_pem()
-            unchanged(cfg, cred, p.render(cfg, cred, pem["certificate"], pem["key"]))
-        print("订阅策略未变，无需重启。")
-        return
+        print(migration_notice(previous, cfg, subscription_only=True))
     pem = live_pem()
     files = p.render(cfg, cred, pem["certificate"], pem["key"])
+    if cfg == previous and not args.plan:
+        unchanged(cfg, cred, files)
+        print("订阅策略未变，无需重启。")
+        return
     if (LIVE / "server.json").read_bytes() != files["server.json"].encode("utf-8"):
         raise RuntimeError("代理配置与当前版本不符，请先执行完整升级。")
     if not svc.running_matches(CORE, LIVE, BIN):
         raise RuntimeError("无法确认运行中的核心程序、服务定义或配置与本版一致，请先执行完整升级。")
     if args.plan:
+        if cfg == previous:
+            print("订阅策略未变，无需重启。")
+            return
         print("需要加载新配置时只重启订阅服务，保留代理核心、密钥、端口和系统参数。")
         return
     if not svc.active(CORE) or not svc.active(TIMER):
         raise RuntimeError("代理核心或证书定时器未运行，请先执行 sudo onevpn check。")
     activate(cfg, cred, files, web_only=True)
-    print("已更新订阅策略，代理核心未重启。请在使用主链接和独立链接的设备上刷新订阅。")
+    refresh = "无需刷新订阅。" if same_subscription(previous, cfg) else "请在使用主链接和独立链接的设备上刷新订阅。"
+    print("已更新订阅策略，代理核心未重启。" + refresh)
 
 
 def show_capacity(cfg, cred, *, listing=False, supplied=False):
@@ -1180,16 +1220,21 @@ def show_hop_changes(previous, cfg):
             print("请在客户端刷新订阅、确认其他服务也不需要后再撤销旧范围。")
 
 
-def migration_notice(previous, cfg):
+def migration_notice(previous, cfg, *, subscription_only=False):
     """Subscription endpoints and embedded node endpoints have different lifetimes."""
     if not previous:
         return "首次安装后请导入主订阅或独立设备订阅。"
-    messages = []
+    messages = client_changes(previous, cfg)
+    if subscription_only:
+        messages.append("代理出口、节点凭据、订阅链接及原生 WireGuard 和 OpenVPN 配置保持不变。")
+        if same_subscription(previous, cfg):
+            return "\n".join(messages + ["无需刷新订阅。"])
+        messages.append("应用后请在使用主账号或独立设备链接的所有设备上刷新订阅。")
     moved = previous["host"] != cfg["host"] or previous["ports"]["web"] != cfg["ports"]["web"]
     how = "主账号用 sudo onevpn url，独立设备用 sudo onevpn device url 设备名。"
-    if moved:
+    if not subscription_only and moved:
         messages.append("订阅地址已变更，请获取新链接并重新导入 clash.yaml。" + how)
-    else:
+    elif not subscription_only:
         # A renderer upgrade can change routing even with unchanged settings.
         messages.append("本版仅提供 clash.yaml。链接以此文件名结尾的设备请刷新订阅，无需重新导入。")
         messages.append("使用其他旧订阅地址的设备需要重新导入。" + how)
@@ -1224,6 +1269,13 @@ def changes(args, previous, cfg, protected=()):
     if previous:
         print("当前", mode_summary(before), "、".join(p.protocols(previous)))
         print(migration_notice(previous, cfg))
+    if args.plan:
+        if not previous:
+            print("首次安装将启动代理核心和订阅服务。")
+        else:
+            print("完整升级会核对程序、服务和运行配置，不能复用时会重启代理核心，连接可能中断。")
+            print("只调整客户端 IPv6 可用 sudo onevpn subscription --client-ipv6 "
+                  + client_policy(cfg).mode + " --plan 预览，无需重启代理核心。")
     if not cfg.get("cert"):
         mode = "TLS-ALPN-01，需放行 TCP 443" if cfg.get("challenge") == "tls" else "HTTP-01，需放行 TCP 80"
         changed = previous and (previous.get("cert") or previous.get("challenge") != cfg.get("challenge"))
@@ -1440,6 +1492,7 @@ def execute_command(args, resources):
                 performance.notice()
             if limited:
                 print(mode_summary(p.protocols(cfg)))
+                print("代理出口  " + p.EGRESS[cfg["egress"]])
                 show_checks(cfg)
                 print("随机端口须在目标服务器以 root 预览。订阅优先 TCP 443，保留证书验证端口。")
                 print("启用协议  " + "、".join(p.PROTOCOLS[n] for n in p.protocols(cfg)))
@@ -1503,6 +1556,7 @@ def execute_command(args, resources):
             return
         activate(cfg, cred, files)
         print("代理出口  " + p.EGRESS[args.family] + "。请刷新订阅或重新导入原生配置。")
+        show_client_policy(cfg)
     elif op == "url":
         urls(cfg, cred)
     elif op == "ports":
