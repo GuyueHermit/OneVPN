@@ -115,6 +115,18 @@ def check_text(page, active):
                     }
                     return e.scrollHeight<=e.clientHeight+2 && e.scrollWidth<=e.clientWidth+2;
                 }"""), (scale, name)
+    # With enlarged text, the platform picker must wrap before it can
+    # compress an application name into a vertical stack of letters.
+    for width in (280, 360, 420):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert active.locator(".app-row h3").evaluate("""e => {
+            const row = e.closest('.app-row');
+            const a = e.getBoundingClientRect();
+            const b = row.querySelector('.controls-slot').getBoundingClientRect();
+            return e.scrollWidth <= e.clientWidth + 2 && e.clientWidth >= row.clientWidth / 2 &&
+                (!b.width || a.right <= b.left + 1 || a.bottom <= b.top + 1);
+        }"""), width
 
 
 def test(browser, device, width, *, script=True, fault=None, typography=False):
@@ -387,8 +399,8 @@ if __name__ == "__main__":
                 assert keys == set(downloads.CLIENTS)
                 test(browser, "mac", 800, script=False)
                 test(browser, "ios", 320, script=False)
-                test(browser, "win", 1000, typography=True)
-                test(browser, "ios", 320, typography=True)
+                for device, (_, width) in SYSTEMS.items():
+                    test(browser, device, width, typography=True)
                 for error in ("missing", "integrity", "interrupt"):
                     test(browser, "win", 375, fault=error)
                 print("PASS", engine, len(keys), "packages, all platforms, copy, import and speed")

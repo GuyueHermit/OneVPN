@@ -1395,7 +1395,7 @@ p.basic{margin-bottom:14px}
  .hero{padding-bottom:43%}
  .art{width:78%;height:46%;right:0;mask-image:none}
  .device{margin-top:.65rem}.app-row{align-items:center}
- .app-row h3{flex:1}.controls-slot{margin-left:0}
+ .app-row h3{flex:1 1 70%}.controls-slot{margin-left:0}
  .profile{gap:7px}.guide{flex-basis:100%}
  .get,.open,.copy-slot{text-align:center}
  #alternates:not(:empty){grid-template-columns:1fr}
