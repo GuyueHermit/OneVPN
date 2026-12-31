@@ -38,8 +38,10 @@ def check_text(page, active):
 
     assert page.evaluate("""async () => {
         await document.fonts.ready;
-        return ['OneVPN Round', 'OneVPN Marker'].every(name =>
-            [...document.fonts].some(f=>f.family.includes(name) && f.status==='loaded'));
+        const name = 'OneVPN Maiyuan';
+        const labels = '.brand,h1,h2,h3,.get,.open,.guide,.help,.switch,#notice,#transfer,footer';
+        return [...document.fonts].some(f=>f.family.includes(name) && f.status==='loaded') &&
+            [...document.querySelectorAll(labels)].every(e=>getComputedStyle(e).fontFamily.includes(name));
     }""")
     more = active.locator(".alternative")
     if more.count():
@@ -86,7 +88,8 @@ def check_text(page, active):
     if more.count():
         more.locator("summary").click()
     page.set_viewport_size({"width": 320, "height": 900})
-    for scale in (16, 32):
+    base = page.evaluate('parseFloat(getComputedStyle(document.documentElement).fontSize)')
+    for scale in sorted({16, 32, base, 2 * base}):
         page.evaluate("px=>document.documentElement.style.fontSize=px+'px'", scale)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), scale
         assert page.locator(".device-name").evaluate("""e=>

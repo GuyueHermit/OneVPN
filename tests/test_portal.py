@@ -81,20 +81,20 @@ class Browser(unittest.TestCase):
             data = portal.ASSETS[icon.split("/")[-1]]
             self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
 
-    def test_page_uses_shared_local_font_subsets(self):
+    def test_page_uses_one_shared_local_maiyuan_subset(self):
         html = self.route()["handle"][0]["body"]
         css = portal.ASSETS[portal.STYLE.split("/")[-1]].decode("utf-8")
-        self.assertEqual(css.count("data:font/woff2;base64,"), 2)
+        self.assertEqual(css.count("data:font/woff2;base64,"), 1)
         self.assertLess(len(css.encode("utf-8")), 110 * 1024)
-        for payload, digest in (
-            (portal.MARKER_WOFF2, "dde699517b9d2a4e33725022840f793f7ae9d1e4a8bd2359177e1ccdfb0e5c9c"),
-            (portal.ROUND_WOFF2, "e230ccf060310e97e28105d7e3632f6bc53dd2f43dfb7df889bc18febf8dc999"),
-        ):
-            binary = base64.b64decode(payload, validate=True)
-            self.assertEqual(binary[:4], b"wOF2")
-            self.assertEqual(hashlib.sha256(binary).hexdigest(), digest)
-            self.assertEqual(css.count(payload), 1)
-            self.assertNotIn(payload, html)
+        self.assertIn('"OneVPN Maiyuan",var(--plain)', css)
+        self.assertEqual(css.count("font-family:var(--plain)"), 1)
+        self.assertIn("#manual{font-family:var(--plain)", css)
+        binary = base64.b64decode(portal.MAIYUAN_WOFF2, validate=True)
+        self.assertEqual(binary[:4], b"wOF2")
+        self.assertEqual(hashlib.sha256(binary).hexdigest(),
+                         "93098f1a690b87fe9c91f25d55e2f6962a94215cad2129524a95712114407051")
+        self.assertEqual(css.count(portal.MAIYUAN_WOFF2), 1)
+        self.assertNotIn(portal.MAIYUAN_WOFF2, html)
         self.assertNotRegex(css, r"(?i)@import|https?://")
 
     def test_oneclash_installer_and_launcher(self):

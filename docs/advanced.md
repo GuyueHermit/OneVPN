@@ -246,7 +246,7 @@ YAML 配置中的两个自动组都启用按需检测（`lazy: true`），使用
 
 页面根据系统推荐客户端，也可以通过「切换」或「设备与客户端」改选。先安装，再返回浏览器点「一键导入」并允许打开应用。若多个应用接管了同一协议，请在系统弹窗中确认应用。也可点「导入订阅」中的「复制订阅链接」，粘贴到客户端。剪贴板权限被拒绝时可以手动复制。无 JavaScript 时仍提供安装包和导入链接，切换架构可以展开「其他安装包」。OneClash 的分段、普通和 GitHub 备用入口集中在「其他下载方式」。
 
-页面可在右上角切换深浅色，选择仅在本页有效。标题使用 [悠哉字体](https://github.com/lxgw/yozai-font/releases/tag/v0.868)，拉丁字母和数字使用 [Fredoka](https://github.com/google/fonts/tree/main/ofl/fredoka)。两款字形子集采用 SIL OFL 1.1，保留作者及完整许可于字体名称表。可用[字形构建脚本](../tools/portal_fonts.py)从指定版本复现。图片和字体都从自己的服务器载入，打开页面不会向第三方请求资源。
+页面可在右上角切换深浅色，选择仅在本页有效。中文、英文和数字使用[荆南麦圆体 1.20](https://github.com/maoken-fonts/KNMaiyuan/tree/580b2bb873828122f7816f1c5c4caf2667cba62f)，手动复制时的长网址使用系统字体，方便核对。字形子集依照 SIL OFL 1.1 分发，字体名称表中保留作者与完整许可。可用[字形构建脚本](../tools/portal_fonts.py)复现。图片和字体均由自己的服务器提供。
 
 | 系统 | 客户端与安装包 |
 | --- | --- |
@@ -350,7 +350,7 @@ sudo onevpn device url phone
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh -o OneVPN.sh
-echo 'a3b47b8f0ad2757705114ceb4ab04a3373568c97133ab53ae2d53726b4d5761d  OneVPN.sh' | sha256sum -c -
+echo '958e98bfff4e50d0aae0554e4f4a0221a10f9e7cb7c3b49a2b54efbf4ea0f5d1  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。

@@ -6,7 +6,7 @@
 
 ## OneClash 1.7.1 的同站规则下载
 
-在独立的 Android-x86 环境中安装 [1.7.1 正式 APK](https://github.com/GuyueHermit/OneClash/releases/tag/v1.7.1)，使用发行版 OneVPN.sh。两条 `clash.yaml` 链接分别属于设备与主账号。每次只配置 Hysteria 2 和 HTTPS CONNECT，开启规则模式。用另一个应用发出请求，与独立接收端的来源记录配对。
+在独立的 Android-x86 环境中安装 [1.7.1 正式 APK](https://github.com/GuyueHermit/OneClash/releases/tag/v1.7.1)，使用更换门户字体之前的 OneVPN.sh（b97d460）。两条 `clash.yaml` 链接分别属于设备与主账号。每次只配置 Hysteria 2 和 HTTPS CONNECT，开启规则模式。用另一个应用发出请求，与独立接收端的来源记录配对。
 
 | [逐次记录](android-1.7.1.csv) | 操作 | 应用里看到的规则集 | 实验上游新增请求 |
 | --- | --- | ---: | ---: |

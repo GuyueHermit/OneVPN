@@ -45,9 +45,16 @@ class Assets(Local):
             self.assertIn("immutable", headers["response"]["set"]["Cache-Control"][0])
             data = portal.ASSETS[name]
             self.assertEqual(hashlib.sha256(data).hexdigest(), name.split(".")[0])
-            for secret in (*tokens, self.cfg["host"], "PRIVATE KEY", "/s/"):
-                if name.endswith((".css", ".js")):
+            if name.endswith((".css", ".js")):
+                for secret in (*tokens, self.cfg["host"], "PRIVATE KEY"):
                     self.assertNotIn(secret.encode(), data)
+                # Base64 can contain a literal /s/. Only omit the exact WOFF2
+                # pinned by test_portal from this path-prefix check.
+                if name.endswith(".css"):
+                    font = b"data:font/woff2;base64," + portal.MAIYUAN_WOFF2.encode("ascii")
+                    self.assertEqual(data.count(font), 1)
+                    data = data.replace(font, b"")
+                self.assertNotIn(b"/s/", data)
         self.assertFalse(names)
 
     def apply(self):
