@@ -420,3 +420,291 @@ Windows,3eefa73,browser,portal_transfer.webkit,passed,0,72.14,,
 Windows,3eefa73,browser,portal_cache.chromium,passed,0,3.38,,
 Windows,3eefa73,browser,portal_cache.firefox,passed,0,5.25,,
 Windows,3eefa73,browser,portal_cache.webkit,passed,0,4.05,,
+Debian 12,33240af,fast,install.sh,passed,0,0.0,,
+Debian 12,33240af,fast,bootstrap.sh,passed,0,0.0,,
+Debian 12,33240af,fast,OneVPN.sh,passed,0,0.0,,
+Debian 12,33240af,fast,bundle,passed,0,1.07,,
+Debian 12,33240af,fast,offline,passed,0,34.51,481,0
+Debian 12,33240af,engine,smoke.MIHOMO,passed,0,10.51,,
+Debian 12,33240af,engine,selection.MIHOMO,passed,0,17.35,,
+Debian 12,33240af,engine,failover.MIHOMO,passed,0,28.61,,
+Debian 12,33240af,engine,routing.MIHOMO,passed,0,6.78,,
+Debian 12,33240af,engine,rule_mirror.MIHOMO,passed,0,0.85,,
+Debian 12,33240af,engine,cold_rules.MIHOMO,passed,0,2.01,,
+Debian 12,33240af,engine,smoke.CONCORD,passed,0,10.78,,
+Debian 12,33240af,engine,selection.CONCORD,passed,0,7.62,,
+Debian 12,33240af,engine,failover.CONCORD,passed,0,50.57,,
+Debian 12,33240af,engine,routing.CONCORD,passed,0,6.73,,
+Debian 12,33240af,engine,rule_mirror.CONCORD,passed,0,0.89,,
+Debian 12,33240af,engine,cold_rules.CONCORD,passed,0,2.04,,
+Debian 12,33240af,engine,dns_failover,passed,0,4.53,,
+Debian 12,33240af,priority,D01,passed,0,,1,0
+Debian 12,33240af,priority,I01,passed,0,,1,0
+Debian 12,33240af,priority,I02,passed,0,,1,0
+Debian 12,33240af,priority,I03,passed,0,,1,0
+Debian 12,33240af,priority,I04,passed,0,,1,0
+Debian 12,33240af,priority,I05,passed,0,,1,0
+Debian 12,33240af,priority,N01,passed,0,,1,0
+Debian 12,33240af,priority,N02,passed,0,,1,0
+Debian 12,33240af,priority,R01,passed,0,,1,0
+Debian 12,33240af,priority,R02,passed,0,,1,0
+Debian 12,33240af,priority,R03,passed,0,,1,0
+Debian 12,33240af,native,wg.conf,passed,0,,1,0
+Debian 12,33240af,native,client.ovpn,passed,0,,1,0
+Ubuntu 22.04,33240af,fast,install.sh,passed,0,0.0,,
+Ubuntu 22.04,33240af,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 22.04,33240af,fast,OneVPN.sh,passed,0,0.0,,
+Ubuntu 22.04,33240af,fast,bundle,passed,0,1.03,,
+Ubuntu 22.04,33240af,fast,offline,passed,0,35.74,481,0
+Ubuntu 22.04,33240af,engine,smoke.MIHOMO,passed,0,10.57,,
+Ubuntu 22.04,33240af,engine,selection.MIHOMO,passed,0,16.32,,
+Ubuntu 22.04,33240af,engine,failover.MIHOMO,passed,0,25.49,,
+Ubuntu 22.04,33240af,engine,routing.MIHOMO,passed,0,6.75,,
+Ubuntu 22.04,33240af,engine,rule_mirror.MIHOMO,passed,0,0.87,,
+Ubuntu 22.04,33240af,engine,cold_rules.MIHOMO,passed,0,1.93,,
+Ubuntu 22.04,33240af,engine,smoke.CONCORD,passed,0,10.78,,
+Ubuntu 22.04,33240af,engine,selection.CONCORD,passed,0,7.61,,
+Ubuntu 22.04,33240af,engine,failover.CONCORD,passed,0,49.56,,
+Ubuntu 22.04,33240af,engine,routing.CONCORD,passed,0,6.74,,
+Ubuntu 22.04,33240af,engine,rule_mirror.CONCORD,passed,0,0.84,,
+Ubuntu 22.04,33240af,engine,cold_rules.CONCORD,passed,0,1.87,,
+Ubuntu 22.04,33240af,engine,dns_failover,passed,0,3.96,,
+Ubuntu 22.04,33240af,priority,D01,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,I01,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,I02,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,I03,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,I04,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,I05,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,N01,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,N02,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,R01,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,R02,passed,0,,1,0
+Ubuntu 22.04,33240af,priority,R03,passed,0,,1,0
+Ubuntu 22.04,33240af,native,wg.conf,passed,0,,1,0
+Ubuntu 22.04,33240af,native,client.ovpn,passed,0,,1,0
+Ubuntu 24.04,33240af,fast,install.sh,passed,0,0.0,,
+Ubuntu 24.04,33240af,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 24.04,33240af,fast,OneVPN.sh,passed,0,0.0,,
+Ubuntu 24.04,33240af,fast,bundle,passed,0,1.19,,
+Ubuntu 24.04,33240af,fast,offline,passed,0,33.67,481,0
+Ubuntu 24.04,33240af,engine,smoke.MIHOMO,passed,0,10.17,,
+Ubuntu 24.04,33240af,engine,selection.MIHOMO,passed,0,16.47,,
+Ubuntu 24.04,33240af,engine,failover.MIHOMO,passed,0,22.61,,
+Ubuntu 24.04,33240af,engine,routing.MIHOMO,passed,0,6.82,,
+Ubuntu 24.04,33240af,engine,rule_mirror.MIHOMO,passed,0,0.85,,
+Ubuntu 24.04,33240af,engine,cold_rules.MIHOMO,passed,0,2.0,,
+Ubuntu 24.04,33240af,engine,smoke.CONCORD,passed,0,10.53,,
+Ubuntu 24.04,33240af,engine,selection.CONCORD,passed,0,7.12,,
+Ubuntu 24.04,33240af,engine,failover.CONCORD,passed,0,49.62,,
+Ubuntu 24.04,33240af,engine,routing.CONCORD,passed,0,7.01,,
+Ubuntu 24.04,33240af,engine,rule_mirror.CONCORD,passed,0,0.86,,
+Ubuntu 24.04,33240af,engine,cold_rules.CONCORD,passed,0,1.85,,
+Ubuntu 24.04,33240af,engine,dns_failover,passed,0,4.98,,
+Ubuntu 24.04,33240af,priority,D01,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,I01,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,I02,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,I03,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,I04,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,I05,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,N01,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,N02,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,R01,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,R02,passed,0,,1,0
+Ubuntu 24.04,33240af,priority,R03,passed,0,,1,0
+Ubuntu 24.04,33240af,native,wg.conf,passed,0,,1,0
+Ubuntu 24.04,33240af,native,client.ovpn,passed,0,,1,0
+Windows,33240af,fast,install.sh,passed,0,0.05,,
+Windows,33240af,fast,bootstrap.sh,passed,0,0.03,,
+Windows,33240af,fast,OneVPN.sh,passed,0,0.05,,
+Windows,33240af,fast,bundle,passed,0,4.97,,
+Windows,33240af,fast,offline,passed,0,34.83,481,7
+Windows,33240af,browser,portal_browser.chromium,passed,0,20.06,,
+Windows,33240af,browser,portal_browser.firefox,passed,0,25.8,,
+Windows,33240af,browser,portal_browser.webkit,passed,0,28.58,,
+Windows,33240af,browser,portal_transfer.chromium,passed,0,71.02,,
+Windows,33240af,browser,portal_transfer.firefox,passed,0,69.44,,
+Windows,33240af,browser,portal_transfer.webkit,passed,0,72.31,,
+Windows,33240af,browser,portal_cache.chromium,passed,0,4.0,,
+Windows,33240af,browser,portal_cache.firefox,passed,0,5.11,,
+Windows,33240af,browser,portal_cache.webkit,passed,0,4.47,,
+Debian 12,33240af,ipv6,preview-apply-repeat-dual,passed,0,,5,0
+Debian 12,33240af,ipv6,preview-apply-repeat-ipv6,passed,0,,5,0
+Debian 12,33240af,ipv6,preview-apply-repeat-ipv4,passed,0,,5,0
+Debian 12,33240af,ipv6,capacity-refusal-and-rollback,passed,0,,2,0
+Debian 12,33240af,ipv6,original-restored,passed,0,,1,0
+Ubuntu 22.04,33240af,ipv6,preview-apply-repeat-dual,passed,0,,5,0
+Ubuntu 22.04,33240af,ipv6,preview-apply-repeat-ipv6,passed,0,,5,0
+Ubuntu 22.04,33240af,ipv6,preview-apply-repeat-ipv4,passed,0,,5,0
+Ubuntu 22.04,33240af,ipv6,capacity-refusal-and-rollback,passed,0,,2,0
+Ubuntu 22.04,33240af,ipv6,original-restored,passed,0,,1,0
+Ubuntu 24.04,33240af,ipv6,preview-apply-repeat-dual,passed,0,,5,0
+Ubuntu 24.04,33240af,ipv6,preview-apply-repeat-ipv6,passed,0,,5,0
+Ubuntu 24.04,33240af,ipv6,preview-apply-repeat-ipv4,passed,0,,5,0
+Ubuntu 24.04,33240af,ipv6,capacity-refusal-and-rollback,passed,0,,2,0
+Ubuntu 24.04,33240af,ipv6,original-restored,passed,0,,1,0
+Windows,2835b45,fast,install.sh,passed,0,0.03,,
+Windows,2835b45,fast,bootstrap.sh,passed,0,0.03,,
+Windows,2835b45,fast,OneVPN.sh,passed,0,0.05,,
+Windows,2835b45,fast,bundle,passed,0,7.78,,
+Windows,2835b45,fast,offline,passed,0,47.08,482,7
+Windows,2835b45,browser,portal_browser.chromium,passed,0,22.8,,
+Windows,2835b45,browser,portal_browser.firefox,passed,0,35.11,,
+Windows,2835b45,browser,portal_browser.webkit,passed,0,42.58,,
+Windows,2835b45,browser,portal_transfer.chromium,passed,0,72.5,,
+Windows,2835b45,browser,portal_transfer.firefox,passed,0,70.44,,
+Windows,2835b45,browser,portal_transfer.webkit,passed,0,72.0,,
+Windows,2835b45,browser,portal_cache.chromium,passed,0,3.92,,
+Windows,2835b45,browser,portal_cache.firefox,passed,0,6.23,,
+Windows,2835b45,browser,portal_cache.webkit,passed,0,4.58,,
+Debian 12,2835b45,fast,install.sh,passed,0,0.0,,
+Debian 12,2835b45,fast,bootstrap.sh,passed,0,0.01,,
+Debian 12,2835b45,fast,OneVPN.sh,passed,0,0.02,,
+Debian 12,2835b45,fast,bundle,passed,0,1.74,,
+Debian 12,2835b45,fast,offline,passed,0,49.25,482,0
+Debian 12,2835b45,engine,smoke.MIHOMO,passed,0,11.64,,
+Debian 12,2835b45,engine,selection.MIHOMO,passed,0,16.39,,
+Debian 12,2835b45,engine,failover.MIHOMO,passed,0,25.91,,
+Debian 12,2835b45,engine,routing.MIHOMO,passed,0,6.75,,
+Debian 12,2835b45,engine,rule_mirror.MIHOMO,passed,0,0.86,,
+Debian 12,2835b45,engine,cold_rules.MIHOMO,passed,0,1.88,,
+Debian 12,2835b45,engine,smoke.CONCORD,passed,0,10.84,,
+Debian 12,2835b45,engine,selection.CONCORD,passed,0,7.6,,
+Debian 12,2835b45,engine,failover.CONCORD,passed,0,49.59,,
+Debian 12,2835b45,engine,routing.CONCORD,passed,0,6.24,,
+Debian 12,2835b45,engine,rule_mirror.CONCORD,passed,0,0.9,,
+Debian 12,2835b45,engine,cold_rules.CONCORD,passed,0,1.89,,
+Debian 12,2835b45,engine,dns_failover,passed,0,4.47,,
+Debian 12,2835b45,priority,D01,passed,0,,1,0
+Debian 12,2835b45,priority,I01,passed,0,,1,0
+Debian 12,2835b45,priority,I02,passed,0,,1,0
+Debian 12,2835b45,priority,I03,passed,0,,1,0
+Debian 12,2835b45,priority,I04,passed,0,,1,0
+Debian 12,2835b45,priority,I05,passed,0,,1,0
+Debian 12,2835b45,priority,N01,passed,0,,1,0
+Debian 12,2835b45,priority,N02,passed,0,,1,0
+Debian 12,2835b45,priority,R01,passed,0,,1,0
+Debian 12,2835b45,priority,R02,passed,0,,1,0
+Debian 12,2835b45,priority,R03,passed,0,,1,0
+Debian 12,2835b45,native,wg.conf,passed,0,,1,0
+Debian 12,2835b45,native,client.ovpn,passed,0,,1,0
+Debian 12,2835b45,ipv6,preview-apply-repeat-dual,passed,0,,5,0
+Debian 12,2835b45,ipv6,preview-apply-repeat-ipv6,passed,0,,5,0
+Debian 12,2835b45,ipv6,preview-apply-repeat-ipv4,passed,0,,5,0
+Debian 12,2835b45,ipv6,capacity-refusal-and-rollback,passed,0,,2,0
+Debian 12,2835b45,ipv6,original-restored,passed,0,,1,0
+Debian 12,2835b45,reboot,policy-hop-first,passed,0,,19,0
+Debian 12,2835b45,reboot,policy-recover-first,passed,0,,19,0
+Debian 12,2835b45,reboot,ipv6-hop-first,passed,0,,19,0
+Debian 12,2835b45,reboot,ipv6-recover-first,passed,0,,19,0
+Debian 12,2835b45,reboot,link-hop-first,passed,0,,19,0
+Debian 12,2835b45,reboot,link-recover-first,passed,0,,19,0
+Debian 12,2835b45,reboot,challenge-hop-first,passed,0,,19,0
+Debian 12,2835b45,reboot,challenge-recover-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,fast,install.sh,passed,0,0.01,,
+Ubuntu 22.04,2835b45,fast,bootstrap.sh,passed,0,0.01,,
+Ubuntu 22.04,2835b45,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 22.04,2835b45,fast,bundle,passed,0,1.67,,
+Ubuntu 22.04,2835b45,fast,offline,passed,0,52.9,482,0
+Ubuntu 22.04,2835b45,engine,smoke.MIHOMO,passed,0,11.11,,
+Ubuntu 22.04,2835b45,engine,selection.MIHOMO,passed,0,16.48,,
+Ubuntu 22.04,2835b45,engine,failover.MIHOMO,passed,0,25.88,,
+Ubuntu 22.04,2835b45,engine,routing.MIHOMO,passed,0,6.81,,
+Ubuntu 22.04,2835b45,engine,rule_mirror.MIHOMO,passed,0,0.85,,
+Ubuntu 22.04,2835b45,engine,cold_rules.MIHOMO,passed,0,1.94,,
+Ubuntu 22.04,2835b45,engine,smoke.CONCORD,passed,0,10.85,,
+Ubuntu 22.04,2835b45,engine,selection.CONCORD,passed,0,7.63,,
+Ubuntu 22.04,2835b45,engine,failover.CONCORD,passed,0,49.57,,
+Ubuntu 22.04,2835b45,engine,routing.CONCORD,passed,0,6.8,,
+Ubuntu 22.04,2835b45,engine,rule_mirror.CONCORD,passed,0,0.85,,
+Ubuntu 22.04,2835b45,engine,cold_rules.CONCORD,passed,0,1.89,,
+Ubuntu 22.04,2835b45,engine,dns_failover,passed,0,3.96,,
+Ubuntu 22.04,2835b45,priority,D01,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,I01,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,I02,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,I03,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,I04,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,I05,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,N01,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,N02,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,R01,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,R02,passed,0,,1,0
+Ubuntu 22.04,2835b45,priority,R03,passed,0,,1,0
+Ubuntu 22.04,2835b45,native,wg.conf,passed,0,,1,0
+Ubuntu 22.04,2835b45,native,client.ovpn,passed,0,,1,0
+Ubuntu 22.04,2835b45,ipv6,preview-apply-repeat-dual,passed,0,,5,0
+Ubuntu 22.04,2835b45,ipv6,preview-apply-repeat-ipv6,passed,0,,5,0
+Ubuntu 22.04,2835b45,ipv6,preview-apply-repeat-ipv4,passed,0,,5,0
+Ubuntu 22.04,2835b45,ipv6,capacity-refusal-and-rollback,passed,0,,2,0
+Ubuntu 22.04,2835b45,ipv6,original-restored,passed,0,,1,0
+Ubuntu 22.04,2835b45,reboot,policy-hop-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,policy-recover-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,ipv6-hop-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,ipv6-recover-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,link-hop-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,link-recover-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,challenge-hop-first,passed,0,,19,0
+Ubuntu 22.04,2835b45,reboot,challenge-recover-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,fast,install.sh,passed,0,0.0,,
+Ubuntu 24.04,2835b45,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 24.04,2835b45,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 24.04,2835b45,fast,bundle,passed,0,1.75,,
+Ubuntu 24.04,2835b45,fast,offline,passed,0,48.72,482,0
+Ubuntu 24.04,2835b45,engine,smoke.MIHOMO,passed,0,11.46,,
+Ubuntu 24.04,2835b45,engine,selection.MIHOMO,passed,0,16.38,,
+Ubuntu 24.04,2835b45,engine,failover.MIHOMO,passed,0,25.86,,
+Ubuntu 24.04,2835b45,engine,routing.MIHOMO,passed,0,6.84,,
+Ubuntu 24.04,2835b45,engine,rule_mirror.MIHOMO,passed,0,0.87,,
+Ubuntu 24.04,2835b45,engine,cold_rules.MIHOMO,passed,0,1.98,,
+Ubuntu 24.04,2835b45,engine,smoke.CONCORD,passed,0,10.54,,
+Ubuntu 24.04,2835b45,engine,selection.CONCORD,passed,0,8.17,,
+Ubuntu 24.04,2835b45,engine,failover.CONCORD,passed,0,49.56,,
+Ubuntu 24.04,2835b45,engine,routing.CONCORD,passed,0,8.81,,
+Ubuntu 24.04,2835b45,engine,rule_mirror.CONCORD,passed,0,0.87,,
+Ubuntu 24.04,2835b45,engine,cold_rules.CONCORD,passed,0,1.89,,
+Ubuntu 24.04,2835b45,engine,dns_failover,passed,0,4.53,,
+Ubuntu 24.04,2835b45,priority,D01,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,I01,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,I02,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,I03,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,I04,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,I05,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,N01,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,N02,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,R01,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,R02,passed,0,,1,0
+Ubuntu 24.04,2835b45,priority,R03,passed,0,,1,0
+Ubuntu 24.04,2835b45,native,wg.conf,passed,0,,1,0
+Ubuntu 24.04,2835b45,native,client.ovpn,passed,0,,1,0
+Ubuntu 24.04,2835b45,ipv6,preview-apply-repeat-dual,passed,0,,5,0
+Ubuntu 24.04,2835b45,ipv6,preview-apply-repeat-ipv6,passed,0,,5,0
+Ubuntu 24.04,2835b45,ipv6,preview-apply-repeat-ipv4,passed,0,,5,0
+Ubuntu 24.04,2835b45,ipv6,capacity-refusal-and-rollback,passed,0,,2,0
+Ubuntu 24.04,2835b45,ipv6,original-restored,passed,0,,1,0
+Ubuntu 24.04,2835b45,reboot,policy-hop-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,policy-recover-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,ipv6-hop-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,ipv6-recover-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,link-hop-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,link-recover-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,challenge-hop-first,passed,0,,19,0
+Ubuntu 24.04,2835b45,reboot,challenge-recover-first,passed,0,,19,0
+Windows,29229b3,fast,install.sh,passed,0,0.03,,
+Windows,29229b3,fast,bootstrap.sh,passed,0,0.03,,
+Windows,29229b3,fast,OneVPN.sh,passed,0,0.03,,
+Windows,29229b3,fast,bundle,passed,0,4.94,,
+Windows,29229b3,fast,offline,passed,0,33.7,485,7
+Debian 12,29229b3,fast,install.sh,passed,0,0.0,,
+Debian 12,29229b3,fast,bootstrap.sh,passed,0,0.0,,
+Debian 12,29229b3,fast,OneVPN.sh,passed,0,0.01,,
+Debian 12,29229b3,fast,bundle,passed,0,1.16,,
+Debian 12,29229b3,fast,offline,passed,0,34.5,485,0
+Ubuntu 22.04,29229b3,fast,install.sh,passed,0,0.0,,
+Ubuntu 22.04,29229b3,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 22.04,29229b3,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 22.04,29229b3,fast,bundle,passed,0,1.1,,
+Ubuntu 22.04,29229b3,fast,offline,passed,0,36.17,485,0
+Ubuntu 24.04,29229b3,fast,install.sh,passed,0,0.0,,
+Ubuntu 24.04,29229b3,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 24.04,29229b3,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 24.04,29229b3,fast,bundle,passed,0,1.28,,
+Ubuntu 24.04,29229b3,fast,offline,passed,0,33.9,485,0

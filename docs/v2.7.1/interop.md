@@ -1,6 +1,6 @@
 # OneVPN v2.7.1 客户端与升级实测
 
-[安装和导入](../../README.md) · [升级与回退](release.md) · [验收记录](acceptance.md) · [Android 系统实测](android.md) · [选线与应用恢复](selection.md)
+[安装和导入](../../README.md) · [升级与回退](release.md) · [验收记录](acceptance.md) · [Android 系统实测](android.md) · [新推荐组合实测](anytls.md) · [旧组合选线与应用恢复](selection.md)
 
 **已用 `clash.yaml` 的设备请刷新一次。** 只更新服务器不会改写设备里已保存的规则。代理游戏或通话时，请使用支持 UDP 的节点。若只剩 HTTPS CONNECT，客户端可以代理 TCP，需要代理的 UDP 会被拒绝。主动选择 `DIRECT` 仍然有效。
 
@@ -23,6 +23,21 @@ Concord 在解析带 HTTPS CONNECT 的订阅时可能报告一条 `rule_unreacha
 
 ## OneClash
 
+### 含 AnyTLS 的新推荐组合
+
+在 [2835b45](https://github.com/GuyueHermit/OneVPN/commit/2835b45f1122025fc3bd385998e683eb58049777) 上复测 [1.8.2](https://github.com/GuyueHermit/OneClash/tree/ebc9be880d99c25c87a9cf23e0d48b67b9e90265)、[1.8.1](https://github.com/GuyueHermit/OneClash/tree/61c8a5464a4461a7bdb32c5c87df3de9300ab30c) 和 [1.7.1](https://github.com/GuyueHermit/OneClash/tree/d0642c3a9dee7cf4ba64713e65ef68a6e6cc6b54)。每个版本分别用 Windows 的 C# 和 Android 的 Java 代码导入、更新订阅。三版均使用同一摘要的 Windows x64 Route4 执行两套代码生成的配置。六组各自结果如下。
+
+| 核对内容 | 每组通过数 | 判定依据 |
+| --- | ---: | --- |
+| 主账号和独立设备 | 108 | 三种出口、三种客户端策略、三种本地网络、TUN 与本地代理。核对 DNS、线路顺序与两组候选 |
+| 同一链接刷新 | 12 | 替换节点与规则，两种身份分别验证 |
+| Mihomo、Concord、Route4 | 3 | 订阅、连接、选择及请求四项都通过 |
+| Route4 的 UDP 收包和拒绝日志 | 576 | 代理 36、预期直连 264、拒绝 276 |
+
+[切换测试](../../tests/failover.py)逐条停用前三条线路，用接收端确认流量转到 AnyTLS，再停用 AnyTLS，确认转到 Hysteria 2。恢复 REALITY、Naive QUIC 和 Naive HTTPS 时也分别核对实际出站。所有节点停用后，两个自动组都无法到达直连端，单独的直连对照仍可访问。故障切换共 18 组，另做的 UDP 测试共 3,456 包。默认周期的[选线实验](anytls.md)、[Android 系统 VPN](android.md)和[实际 DNS 应答](ipv6.md)单独记录。
+
+### 含 Trojan 的早期组合
+
 用 Git 归档分别导出 OneClash [1.7.1](https://github.com/GuyueHermit/OneClash/tree/d0642c3a9dee7cf4ba64713e65ef68a6e6cc6b54)、[1.7.0](https://github.com/GuyueHermit/OneClash/tree/d2d2630bacd89cd5efc12b38227b1c0992a163fe)、[1.6.0](https://github.com/GuyueHermit/OneClash/tree/b7cce22194b1294b4927ea4c87b1eb906375f170)、[1.5.0](https://github.com/GuyueHermit/OneClash/tree/786cfc86b8f5c2787080f50f6c57f5e3a9b1e965) 和 [1.3.6](https://github.com/GuyueHermit/OneClash/tree/ec873f7d20bbde8be757826a515ec4aecd7a498f)。Windows 调用 C# 实现，Android 用 JDK 21 执行 Java 配置代码。每次在临时目录构建，使用受信任的本地 HTTPS 源。Windows 还用 `ImportLink.Parse` 解析实际的一键导入链接。
 
 | 1.7.1、1.7.0 与 1.6.0 各自的结果 | Windows 配置 | Android 配置 |
@@ -33,7 +48,7 @@ Concord 在解析带 HTTPS CONNECT 的订阅时可能报告一条 `rule_unreacha
 | Mihomo、Concord 和 Windows 版自带内核经代理访问并验证故障切换 | 3 组 | 3 组 |
 
 - 默认的五条路径、顺序、两个自动组和 DNS 设置均逐项核对。刷新后以 HY2 和 HTTPS 替代原来五条，核对设备各自的身份、去掉的规则和新增的拒绝规则。旧版 1.3.6 与 1.5.0 在两平台也跑了配置、更新和 Mihomo、Concord 的回环请求。
-- 逐个停掉 Naive HTTPS、Naive QUIC、REALITY、Trojan TLS，再逐个恢复。用不同的响应端识别真正的出站。全部代理不可用时，两个自动组均不能直接到达目标，直连对照可达。这里验证的是行为。默认探测周期下的用时另见[独立实验](selection.md)。
+- 在使用旧推荐组合的批次中逐个停掉 Naive HTTPS、Naive QUIC、REALITY、Trojan TLS，再逐个恢复。用不同的响应端识别真正的出站。全部代理不可用时，两个自动组均不能直接到达目标，直连对照可达。这里验证的是行为。默认探测周期下的用时另见[独立实验](selection.md)。
 - [UDP 检查](../../tests/oneclash_udp.py)用双方渲染后的配置，先核对目录版本和组成员，确认后再放行业务。覆盖默认自动选择、主动直连、固定 HTTPS、重启时在确认前恢复原固定选择。每平台 24 份配置中 12 份为双节点，12 份更新成只有 HTTPS。每平台收到代理 36 包、预期直连 264 包，日志证实拒绝 276 包。重启时由测试程序恢复选择，未检验图形客户端的持久化存储。
 - 实际执行的是从 Windows x64 安装包提取的 Route4（1.7.1、1.7.0）和 Route3（1.6.0）。表中每个版本都用对应的 Windows 可执行文件验证两平台配置。Windows 测试没有改系统代理或真实网卡。合成 DNS、健康检查、内联规则和接收端留在回环地址。
 - 另在 [Android-x86 的系统 VPN 服务](android.md)中，用正式 APK 复测授权、导入、刷新、重连、节点选择持久化、虚拟 Wi-Fi 断网和设备撤销。用同一个 HTTPS 地址先后发放 v2.7.0 和 v2.7.1 两版规则。原先选 HTTPS CONNECT 时意外直连的 UDP，在应用新规则后未再到达。需要在 OneClash 在线更新后点「立即应用」或主动重连。未测 ARM、节电休眠和真实蜂窝切换。
@@ -101,7 +116,7 @@ Concord 在解析带 HTTPS CONNECT 的订阅时可能报告一条 `rule_unreacha
 
 ## 回退与再升级
 
-8a9fb78 和 3eefa73 两版都用独立的 Debian 12 客机复测了升级失败与主动回退。[迁移脚本](../../tests/migration_vm.py)从 v2.7.0 开始，保留一台独立设备、WireGuard、HY2 八端口跳跃和 HTTPS。先只读预览，再在发布受管文件后注入失败。服务、文件、资源、主机规则和订阅链接均恢复，原 WireGuard 与 HY2 节点仍可新建连接。正常升级后，主账号与设备都收到带拒绝保护的规则，身份、原生 `wg.conf` 和入口保持原值。两种方法、三种请求头和十个文件名合计 120 个响应符合预期。相同安装器再执行一次没有改变服务实例。
+8a9fb78、3eefa73 和 33240af 都用独立的 Debian 12 客机复测了升级失败与主动回退。33240af 另从 v2.5.6 和 v2.6.7 分别注入升级失败，恢复后再正常升级、重复安装，核对主账号与设备入口、网页及系统设置。每个旧版各核验了 120 个 HTTP 响应。[迁移脚本](../../tests/migration_vm.py)从 v2.7.0 开始，保留一台独立设备、WireGuard、HY2 八端口跳跃和 HTTPS。先只读预览，再在发布受管文件后注入失败。服务、文件、资源、主机规则和订阅链接均恢复，原 WireGuard 与 HY2 节点仍可新建连接。正常升级后，主账号与设备都收到带拒绝保护的规则，身份、原生 `wg.conf` 和入口保持原值。两种方法、三种请求头和十个文件名合计 120 个响应符合预期。相同安装器再执行一次没有改变服务实例。
 
 还做了 **v2.7.1 → v2.7.0 → v2.7.1** 的主动往返。主账号 6 条路径、两台保留设备各 5 条。三个阶段逐次验证了以下结果。
 
@@ -109,11 +124,13 @@ Concord 在解析带 HTTPS CONNECT 的订阅时可能报告一条 `rule_unreacha
 - 主机名、端口、UFW、HY2 跳跃、所有凭据、客户端双栈偏好和 128 MiB 缓存配额均保留。`wg.conf` 和 `client.ovpn` 的摘要与权限不变，缓存安装包的 HEAD 返回 200。
 - v2.7.0 不再导出 UDP 拒绝规则，装回 v2.7.1 后规则恢复。旧配置文件与新配置文件可用的结论只针对本次测试组合。
 
+2835b45 使用新的推荐组合另作复测。主账号和两台设备在 v2.7.1 有 15 条可用路径，已移除设备的 5 条路径都拒绝。退至 v2.6.7 后仍为 15 条可用、5 条拒绝。退至 v2.5.6 后 REALITY、AnyTLS 和 HY2 合计 9 条可用，另有 3 条旧设备路径拒绝。装回 v2.7.1 并重新启用 Naive 时，旧 Naive 身份无法再用。另一路 v2.7.1 → v2.7.0 → v2.7.1 在每阶段都通过 180 次订阅与页面响应检查，16 条原路径可用，5 条停用路径拒绝。
+
 [主动回退实验](../../tests/downgrade_vm.py)用受控副本，分别从 v2.7.0 和 v2.7.1 候选版退回 v2.6.7、v2.5.6，再装回原版本。每条路线先实连一台即将被移除的设备，再停用。每一阶段都用仍可工作的节点作正对照，给原配置和被移除设备分别新建连接。所有旧设备链接继续返回 404。
 
 | 检查 | v2.6.7 | v2.5.6 |
 | --- | --- | --- |
-| 推荐节点 | 五条都保留 | 保留 REALITY、Trojan TLS 和 HY2 |
+| 当时的推荐节点（含 Trojan） | 五条都保留 | 保留 REALITY、Trojan TLS 和 HY2 |
 | 已停用设备 | 五条旧路径都拒绝 | 三条仍有监听的旧路径都拒绝 |
 | 原身份与端口 | 凭据保留 | Naive 凭据丢失。重新启用后用新身份，实测新身份能连，生效前保存的 Naive 凭据无法再用 |
 | 客户端 `dual` 偏好 | 保留字段，按 IPv4 出口导出 `false` | 同样导出 `false` |
@@ -135,7 +152,7 @@ python3 -B tests/downgrade_vm.py --disposable-qemu v2.7.0 /root/v2.7.0.sh
 python3 -B tests/downgrade_vm.py --disposable-qemu v2.6.7 /root/v2.6.7.sh
 ```
 
-[OneClash 桥接脚本](../../tests/interop/run.py)默认固定 1.7.1。准备 .NET 10 SDK、JDK 21、锁定的 NuGet 包和所列 SHA-256 对应的资源。用前版[依赖说明](../v2.7.0/interop.md#重现-windows-和-android-配置联调)设置内核、资源和 Java 路径。1.7.1 与 1.7.0 的 Android 配置代码需要生成资源类。另需 PowerShell 7 和原始 Build Tools 36 Windows 压缩包（`aa1095cb14d83e483818a748a2c06faaeb8e601561b06a356a119a1b2ca280d3`）。测试只在临时目录生成资源和类文件，不读取签名材料。下面的 PowerShell 变量指向本地依赖，输出目录必须尚不存在。
+[OneClash 桥接脚本](../../tests/interop/run.py)默认固定 1.7.1。[IPv6 验证记录](ipv6.md)另列 1.8 系列的实测和指定版本方法。准备 .NET 10 SDK、JDK 21、锁定的 NuGet 包和所列 SHA-256 对应的资源。用前版[依赖说明](../v2.7.0/interop.md#重现-windows-和-android-配置联调)设置内核、资源和 Java 路径。1.7.1 与 1.7.0 的 Android 配置代码需要生成资源类。另需 PowerShell 7 和原始 Build Tools 36 Windows 压缩包（`aa1095cb14d83e483818a748a2c06faaeb8e601561b06a356a119a1b2ca280d3`）。测试只在临时目录生成资源和类文件，不读取签名材料。下面的 PowerShell 变量指向本地依赖，输出目录必须尚不存在。
 
 ```powershell
 python -B tests/interop/run.py win --source $oc --resources $resources --nuget $feed --bundled $route4 --output "$out/win"
@@ -144,4 +161,4 @@ python -B tests/interop/run.py android --source $oc --jdk $jdkBin --json $jsonJa
 
 复查 1.7.0 时指定 `--oneclash-version 1.7.0`，仍用 Route4。复查 1.6.0 时指定 `--oneclash-version 1.6.0`，换用对应的 Windows 资源与 Route3 内核，去掉 `--build-tools`。更早的 1.5.0 与 1.3.6 还要去掉 `--bundled`。`policies.json` 和 `policies.local.json` 用于两种模式的地址族复测。五个版本的两份策略文件在同一平台内逐字节相同。
 
-1.7.1 与 1.7.0 的 `route4-udp.json` 记录动作计数。`mihomo.json`、`concord.json` 和 `route4.json` 为可交给 `onevpn doctor --client 文件名 --json` 的实验报告。1.6.0 对应的文件名使用 `route3`。`scope=lab` 不会证明公网入站。报告中只写数字格式的内核版本，无法取得可靠版本时省略。区分内核变体还要核对文件名与可执行文件摘要。
+1.8.2、1.8.1、1.7.1 与 1.7.0 的 `route4-udp.json` 记录动作计数。`mihomo.json`、`concord.json` 和 `route4.json` 为可交给 `onevpn doctor --client 文件名 --json` 的实验报告。1.6.0 对应的文件名使用 `route3`。`scope=lab` 不会证明公网入站。报告中只写数字格式的内核版本，无法取得可靠版本时省略。区分内核变体还要核对文件名与可执行文件摘要。

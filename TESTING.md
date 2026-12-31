@@ -2,7 +2,7 @@
 
 ## v2.7.1 验证入口
 
-[逐项结果和限制](docs/v2.7.1/acceptance.md) · [升级与回退](docs/v2.7.1/release.md) · [OneClash 联调](docs/v2.7.1/interop.md) · [Android 系统 VPN](docs/v2.7.1/android.md) · [门户对照](docs/v2.7.1/portal.md) · [选线和应用实测](docs/v2.7.1/selection.md) · [长稳记录](docs/v2.7.1/endurance.md)
+[逐项结果和限制](docs/v2.7.1/acceptance.md) · [升级与回退](docs/v2.7.1/release.md) · [OneClash 联调](docs/v2.7.1/interop.md) · [Android 系统 VPN](docs/v2.7.1/android.md) · [IPv6 迁移和 DNS 测试](docs/v2.7.1/ipv6.md) · [门户对照](docs/v2.7.1/portal.md) · [选线和应用实测](docs/v2.7.1/selection.md) · [长稳记录](docs/v2.7.1/endurance.md)
 
 GitHub Actions 覆盖快检、浏览器和回环内核。**发布前另查 11 个高优先级回归、真实服务和防火墙、跨版本迁移、换证与停用、异常重启以及长测数据。** 需要特权、重启、专用客户端或固定网络的测试独立报告。只通过 CI 不能证明这些项目已验证。
 
@@ -152,7 +152,11 @@ cmp "$out/charts/selection.svg" docs/v2.7.1/selection.svg
 cmp "$out/charts/endurance.svg" docs/v2.7.1/endurance.svg
 ```
 
-[图表生成器](tests/report_figures.py)使用附件内的汇总与逐次结果。输出目录须尚不存在。优先比较解压后的报告和数据。相同 Python 和压缩库版本可再逐字节对照 ZIP。长测最短时间和安装器摘要按组固定在 [evidence271.py](tests/evidence271.py)。十组对照中，`preliminary-8` 是更换字体前的 13 小时观察，`preliminary-9` 和 `endurance` 分别对应大字号换行修正前后的 4 小时复测。七批设备容量数据也各自记录了对应的安装器摘要。附件中 `workers.json` 的 10 份文件摘要均可用 `git show b6b6d9d:文件路径 | sha256sum` 在 Linux 上核对。`application_series.py` 与 `experiment.py` 后续改过断点续跑，`smoke.py` 补充了对 Concord 静态提示的检查。打包时按[实验启动时的摘要](tests/workers271.py)核对。单独运行 `focused_report.py` 或 `application_report.py` 分析发布附件时加 `--release`，分析刚用本地脚本运行的新实验时省略此选项。两种模式都拒绝来源不一致的记录。本次补测分别用 [focused_trials.py](tests/focused_trials.py)、[application_series.py](tests/application_series.py) 和 [endurance_vm.py](tests/endurance_vm.py)。原始选线大矩阵及 v2.7.0 的数据另见[前版记录](docs/v2.7.0/selection.md)。
+[图表生成器](tests/report_figures.py)使用附件内的汇总与逐次结果。输出目录须尚不存在。优先比较解压后的报告和数据。相同 Python 和压缩库版本可再逐字节对照 ZIP。长测最短时间和安装器摘要按组固定在 [evidence271.py](tests/evidence271.py)。十二组对照中，`preliminary-8` 是更换字体前的 13 小时观察，`preliminary-9` 和 `preliminary-10` 分别对应大字号换行修正前后的 4 小时复测。`preliminary-11` 对应引入 IPv6 迁移预览的版本，`endurance` 使用将 AnyTLS 纳入推荐组合的发行安装器。九批设备容量数据也各自记录了对应的安装器摘要。附件中的 `workers.json` 对应包含 Trojan 的早期选线与应用恢复实验，10 份文件摘要均可用 `git show b6b6d9d:文件路径 | sha256sum` 在 Linux 上核对。`application_series.py` 与 `experiment.py` 后续改过断点续跑，`smoke.py` 补充了对 Concord 静态提示的检查。打包时按[实验启动时的摘要](tests/workers271.py)核对。单独运行 `focused_report.py` 或 `application_report.py` 分析发布附件时加 `--release`，分析刚用本地脚本运行的新实验时省略此选项。两种模式都拒绝来源不一致的记录。
+
+[新推荐组合的实验](docs/v2.7.1/anytls.md)单独保存在 `raw/anytls-selection` 和 `raw/anytls-applications` 中，摘要见 `results/anytls-workers.json`。九个脚本的摘要可在 [8a97e2e](https://github.com/GuyueHermit/OneVPN/commit/8a97e2e6d96ec17e28056203ccd9585d748c278f) 核对。复核这两组时同时传入 `--recommended --release`。用本地脚本重测时只传 `--recommended`。每个内核按 `--study recommended-fallback` 和 `--study recommended-url-test` 各做 30 次，另用 `application_series.py --repeats 3` 各做 18 次。每组使用单独的 QEMU 客机、`--disposable-qemu`、`--engine MIHOMO` 或 `--engine CONCORD` 以及独立的 `--output` 文件。保留未能启动的尝试。
+
+本次补测分别用 [focused_trials.py](tests/focused_trials.py)、[application_series.py](tests/application_series.py) 和 [endurance_vm.py](tests/endurance_vm.py)。原始选线大矩阵及 v2.7.0 的数据另见[前版记录](docs/v2.7.0/selection.md)。
 
 ### 恢复中断的更新
 
