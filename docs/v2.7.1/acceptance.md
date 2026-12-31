@@ -9,14 +9,14 @@
 - 旧版对照为 [v2.7.0](https://github.com/GuyueHermit/OneVPN/tree/c695f8929032b257948e05d830614606e364ba9d)。[2835b45](https://github.com/GuyueHermit/OneVPN/commit/2835b45f1122025fc3bd385998e683eb58049777) 固定了发行安装器，`OneVPN.sh` 的 SHA-256 为 `6b3704eb590ad99956f6f8d6b73d4bb79b1aa6fd975a9bc27ac83c2c142ece0a`。
 - [b97d460](https://github.com/GuyueHermit/OneVPN/commit/b97d4605164021ffce26ff5a665c7e0542fa0a86) 已支持同站规则下载和首次启用 UFW。[8a9fb78](https://github.com/GuyueHermit/OneVPN/commit/8a9fb78ce9e0f6fb3daa7594142991651aff5da0) 改用荆南麦圆体，[3eefa73](https://github.com/GuyueHermit/OneVPN/commit/3eefa73bc8d5f8f26cfd5f213881d6b8d210ea04) 让大字号下的安装包选项自行换行。[33240af](https://github.com/GuyueHermit/OneVPN/commit/33240aff490e1d3f00c1f39a759a04c56cd82c2e) 统一了客户端 IPv6 的生成和预览。2835b45 将推荐组合中的 Trojan 换成 AnyTLS。较早批次保留原始版本号。
 - Linux 测试在独立的 QEMU 客机内使用该提交的 Git 归档，内核回环测试另用仅启用 lo 的网络空间。Windows 使用 Git Bash。浏览器使用 Playwright 启动的实际进程。
-- [29229b3](https://github.com/GuyueHermit/OneVPN/commit/29229b3a5771821df9fa4aa3dd569e2a38ae644e) 的归档补测了三项实验数据校验，安装器与 2835b45 逐字节相同。下表离线结果取自这次复测，浏览器和内核取自 2835b45。中间版本的归档还带着旧版的文档校验值，Linux 的两项一致性检查因此失败。更新指南后四套环境使用同一份归档复测。
+- [29229b3](https://github.com/GuyueHermit/OneVPN/commit/29229b3a5771821df9fa4aa3dd569e2a38ae644e) 的归档补测了三项实验数据校验，安装器与 2835b45 逐字节相同。[06cddb0](https://github.com/GuyueHermit/OneVPN/commit/06cddb08712e51b8f49e71ce410a0ca9513e3bc7) 又补测三项脚本参数转发。下表离线结果取自后一次复测，浏览器和内核取自 2835b45。中间版本的归档还带着旧版的文档校验值，Linux 的两项一致性检查因此失败。更新指南后四套环境使用同一份归档复测。
 - 入口是 [verify.py](../../tests/verify.py)。`fast` 还包括三个脚本的语法及离线重建，共五个阶段。表内离线一行单列单元用例，计数不与阶段重复相加。
 
 | 平台与范围 | 通过 | 失败 | 阻塞 | 跳过 | 未运行 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Debian 12、Ubuntu 22.04 和 24.04，各自离线 | 485 | 0 | 0 | 0 | 0 |
+| Debian 12、Ubuntu 22.04 和 24.04，各自离线 | 488 | 0 | 0 | 0 | 0 |
 | 上述三种系统，各自实际内核与 DNS | 13 | 0 | 0 | 0 | 0 |
-| Windows，离线 | 478 | 0 | 0 | 7 | 0 |
+| Windows，离线 | 481 | 0 | 0 | 7 | 0 |
 | Windows，Chromium、Firefox 和 WebKit 合计 | 9 | 0 | 0 | 0 | 0 |
 
 [IPv6 迁移与客户端联调](ipv6.md)还列出独立运行的 45 次策略切换。每次切换都预览、应用并重复执行，再核对主订阅、设备、已撤销链接和原生文件。每套系统另测试容量不足时拒绝写入，以及故意使切换后的健康检查失败时恢复旧配置。
@@ -37,6 +37,10 @@
 这里的 7 条路径为 REALITY、AnyTLS 或 Trojan、HY2 固定端口及跳跃区间两端、Naive HTTPS 和 Naive QUIC。Windows 端的 Mihomo 逐条连接，核对 TLS 证书及门户资源。测试网络只有隔离客机与本机的端口转发，不能代替公网验证。无上游时规则请求失败，独立实验源启用后，客机外部按两种客户端标识分别取得四份文本与四份 MRS。接入实验源的临时服务覆盖项会阻止安装预览，移除它再执行协议迁移。试验全程保留原订阅地址、其他端口、IPv4 出口和客户端 `auto`。
 
 2835b45 在三种系统上各跑了八次维护中断后的重启。覆盖分流、客户端 IPv6、轮换链接和证书验证四种事务，分别让跳跃服务或恢复服务先启动。每次核对主账号与设备各五条线路、HY2 主端口和八个跳跃端口，24 次共 456 条全部通过。其中每次均包含主账号和设备两条独立 AnyTLS 路径。
+
+06cddb0 在上述三套系统另用测试入口重新核对了主账号与两台设备。每个身份有五条线路，Mihomo 和 Concord 合计成功 90 / 90。另按 Safari、Shadowrocket 和 Mihomo 的请求头检查同一链接及旧地址，三套系统各 180 个 HTTPS 响应符合预期。这里用的是模拟请求头，未运行 iOS 应用。
+
+第一次在重启后的客机上运行时，未恢复临时收包地址，接收端无法绑定。恢复地址后，另有一台使用自定义组合的 Debian 客机缺少默认路由。安装预览拒绝变更，Mihomo 的三条 WireGuard 连接失败。恢复隔离测试路由后，原配置连续两轮通过，随后才切换为推荐模式。已在[测试准备](../../TESTING.md#候选发布前)中补充这些条件。
 
 ## 十一项高优先级回归
 

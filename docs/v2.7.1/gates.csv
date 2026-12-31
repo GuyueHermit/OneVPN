@@ -708,3 +708,23 @@ Ubuntu 24.04,29229b3,fast,bootstrap.sh,passed,0,0.0,,
 Ubuntu 24.04,29229b3,fast,OneVPN.sh,passed,0,0.01,,
 Ubuntu 24.04,29229b3,fast,bundle,passed,0,1.28,,
 Ubuntu 24.04,29229b3,fast,offline,passed,0,33.9,485,0
+Windows,06cddb0,fast,install.sh,passed,0,0.05,,
+Windows,06cddb0,fast,bootstrap.sh,passed,0,0.05,,
+Windows,06cddb0,fast,OneVPN.sh,passed,0,0.06,,
+Windows,06cddb0,fast,bundle,passed,0,6.16,,
+Windows,06cddb0,fast,offline,passed,0,33.45,488,7
+Debian 12,06cddb0,fast,install.sh,passed,0,0.0,,
+Debian 12,06cddb0,fast,bootstrap.sh,passed,0,0.0,,
+Debian 12,06cddb0,fast,OneVPN.sh,passed,0,0.01,,
+Debian 12,06cddb0,fast,bundle,passed,0,1.45,,
+Debian 12,06cddb0,fast,offline,passed,0,34.69,488,0
+Ubuntu 22.04,06cddb0,fast,install.sh,passed,0,0.0,,
+Ubuntu 22.04,06cddb0,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 22.04,06cddb0,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 22.04,06cddb0,fast,bundle,passed,0,1.41,,
+Ubuntu 22.04,06cddb0,fast,offline,passed,0,36.26,488,0
+Ubuntu 24.04,06cddb0,fast,install.sh,passed,0,0.0,,
+Ubuntu 24.04,06cddb0,fast,bootstrap.sh,passed,0,0.0,,
+Ubuntu 24.04,06cddb0,fast,OneVPN.sh,passed,0,0.01,,
+Ubuntu 24.04,06cddb0,fast,bundle,passed,0,1.65,,
+Ubuntu 24.04,06cddb0,fast,offline,passed,0,33.76,488,0

@@ -103,6 +103,8 @@ Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`selection`、`fa
 
 `firewall_activation` 只在可丢弃且使用独立 SSH 连接的虚拟机内运行。每次从新 SSH 会话运行 `python3 -B tests/firewall_activation_vm.py --disposable-qemu 阶段名`，依次执行 `start`、`suspend`、`interrupt`、`timeout`、`open`、`confirm`、`filter`、`remove`。`start` 用伪终端实测回车跳过、同意开启和手动回退，`suspend` 挂起终端进程，检查独立服务仍能完成设置。`interrupt` 在 UFW 开启后立即强制终止进程，`timeout` 用 pidfd 锁定实验设置服务并挂起，等待 systemd 超时回收。测试真实超时或重启另用一轮 `open`，随后执行 `expired`，再从 `open` 继续。最后一阶段会卸载实验环境中的 OneVPN，请再用新连接核对 SSH 仍可登录。
 
+在实验客机上复测 `identity` 前，先核对推荐模式、测试证书和本机接收端 `192.0.2.18/32`。IPv6 收包测试还需要 `2001:db8:ab::1/128`。仅在这台隔离客机内准备虚拟地址和测试路由。重启后要重新核对，缺少地址会导致接收端无法绑定。测试 WireGuard 还要确认客机有默认路由，独立实验网无需连接公网。
+
 要在两种内核上逐一核对主账号与独立设备的新连接，可先运行 `python3 -B tests/verify.py vm --disposable-qemu --case identity`，再追加 `-- --concord` 运行一次。两种客户端用各自的命令和本地证书校验参数，不会跳过 TLS 验证。
 
 例如，`python3 -B tests/verify.py vm --disposable-qemu --case deployment` 不带子参数时运行整套回滚、重复安装、轮换及命令检查。只验证某项故障时，在命令末尾添加 `-- subscription` 或 `-- kill`。重复安装随整套测试运行。
