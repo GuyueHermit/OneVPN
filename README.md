@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 **首次开启防火墙时，请保留原来的窗口。** 看到「UFW 已临时开启」后，用同一账号另开一个 SSH 连接，在 5 分钟内执行 `sudo onevpn firewall confirm`。如果连不上，等它自动撤销，或在原窗口运行 `sudo onevpn firewall rollback`。云安全组仍需单独放行。[检查与回退方法](docs/advanced.md#ufw-放行与撤销)
 
-精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 Trojan TLS 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 AnyTLS、TUIC v5、Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
+精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 AnyTLS 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 Trojan TLS、TUIC v5、Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
 
 看到「**已启用 5 个节点，本机检查通过**」后，复制从 `https://` 开始到 `/clash.yaml` 结束的完整一行，包括可能出现的端口号。每台设备只需管理一条链接。推荐模式直接包含 Naive HTTPS 和 Naive QUIC 两个节点。
 
@@ -101,7 +101,7 @@ Karing 主要导入节点，分流由应用管理。Mihomo 内核版本和客户
 - 在**安卓**客户端选中刚导入的配置，点击连接。首次连接时按系统提示允许建立 VPN 连接。OneClash 在连接期间会自动在后台工作。
 - 在 **iPhone 或 iPad** 上打开 **Shadowrocket**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。首次使用时按系统提示允许添加 VPN 配置。
 
-默认的「稳定优先」按 **Naive HTTPS → Naive QUIC → REALITY → Trojan TLS → Hysteria 2** 尝试可用节点。如果订阅没有启用某个协议，或该协议未参加健康检查，就会自动跳过。「自动优选」仍按延迟选线。想固定节点，直接在 OneVPN 组手选即可，OneClash 的测速按钮不会替你改选。切换会影响新连接，正在进行的下载可能需要重试。
+默认的「稳定优先」按 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → Hysteria 2** 尝试可用节点。如果订阅没有启用某个协议，或该协议未参加健康检查，就会自动跳过。「自动优选」仍按延迟选线。想固定节点，直接在 OneVPN 组手选即可，OneClash 的测速按钮不会替你改选。切换会影响新连接，正在进行的下载可能需要重试。
 
 现在打开一个平时需要代理的网站试试。使用默认规则时，客户端会拦截部分广告。中国大陆网站和局域网通常直连，其他网站通过你的服务器访问。
 
@@ -133,7 +133,9 @@ Karing 主要导入节点，分流由应用管理。Mihomo 内核版本和客户
 
 **服务器只走 IPv4，本地还能用 IPv6 吗？**
 
-可以。新装默认让客户端按本地网络决定。旧用户先用 `sudo onevpn subscription --client-ipv6 auto --plan` 预览，确认后去掉 `--plan` 执行并刷新订阅。此操作不改变 VPS 出口，也不重启代理核心。详见[地址族策略](docs/advanced.md#客户端-ipv6)。
+可以。新装默认双栈出口，客户端策略为 `auto`。如果只想让服务器通过 IPv4 访问网站，安装时加 `--egress ipv4 --client-ipv6 auto`。需要代理的纯 IPv6 目标仍不可达。
+
+升级保留原设置。先用 `sudo onevpn egress` 和 `sudo onevpn subscription` 记下两项原值。旧版 `legacy` 跟随 IPv4 出口时会关闭订阅的两处 IPv6。想放开时用 `sudo onevpn subscription --client-ipv6 auto --plan` 查看差异。DNS 引导也会切换到系统解析器。核对后去掉 `--plan` 执行，再刷新每台设备的订阅。此操作保留出口和代理进程。详见[地址族策略与回退](docs/advanced.md#客户端-ipv6)和[预览样例](docs/v2.7.1/ipv6.md)。
 
 **网页下载占用多少服务器空间？**
 
@@ -169,7 +171,9 @@ OneClash 安卓版在连接中更新时会先暂存新配置。看到「有新�
 
 旧用户的 IPv6 设置继续沿用原行为。升级前建议先看[预览、备份和故障恢复步骤](docs/v2.7.1/release.md)，尤其是已经启用 UFW 或使用自备证书的服务器。
 
-从 v2.5.x 升级时，直接回车可保留原协议。选 `2` 会切换到新版推荐模式，并移除不在新列表里的节点。**只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新各设备的通用订阅。
+v2.7.1 的推荐组合用 AnyTLS 替换了 Trojan。**升级时直接回车会保留当前协议**。选择 `2` 会切换到新组合，并停用列表外的节点。新节点使用实际分配的 TCP 端口，记得放行云安全组并刷新所有设备的订阅。多设备可[先添加 AnyTLS，测试通过后再停用 Trojan](docs/advanced.md#从-trojan-切换到-anytls)。
+
+**只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新各设备的通用订阅。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash -s -- --naive

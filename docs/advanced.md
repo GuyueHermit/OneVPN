@@ -37,15 +37,39 @@
 | 输入 | 模式 | 启用的节点 |
 | --- | --- | --- |
 | `1` | 精简（2 个） | VLESS REALITY Vision、Hysteria 2 |
-| `2` | 推荐（新装默认，4 个协议） | VLESS REALITY Vision、Trojan TLS、Hysteria 2、NaiveProxy（HTTPS 和 QUIC） |
+| `2` | 推荐（新装默认，4 个协议） | VLESS REALITY Vision、AnyTLS、Hysteria 2、NaiveProxy（HTTPS 和 QUIC） |
 | `3` | 自定义 | 按提示输入编号，用空格或逗号隔开。例如 `1,2` 只启用 Hysteria 2 和 VLESS REALITY Vision |
 | `4` | 保留当前协议（升级默认） | 沿用上次选择的节点，包括旧版精简模式的协议组合 |
 
-精简模式提供一个 TCP 节点和一个 UDP 节点。AnyTLS、TUIC v5、Snell v6 和 Shadowsocks 2022 都可以在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 13 个协议、14 个节点，使用 `--mode full` 或 `--only all`。加上 `--no-naive` 则只启用原来的 12 个协议。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
+精简模式提供一个 TCP 节点和一个 UDP 节点。Trojan TLS、TUIC v5、Snell v6 和 Shadowsocks 2022 都可以在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 13 个协议、14 个节点，使用 `--mode full` 或 `--only all`。加上 `--no-naive` 则只启用原来的 12 个协议。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
 
 **直接切换到精简模式**，执行 `sudo onevpn install --mode lite`，然后刷新设备上的订阅。
 
 切换模式会重建节点、原生配置和订阅，重启服务并检查停用的端口。安装器会列出不再使用的端口，方便核对云安全组和主机防火墙。请确认没有其他服务需要相应规则后再移除，注意 TCP 和 UDP 分别核对。已有身份保存在仅 root 可读的状态文件中，重新启用时可以复用。首次安装只生成所选协议的密钥。需要撤销旧凭据时使用 `sudo onevpn rotate-all`，并重新导入新链接。
+
+## 从 Trojan 切换到 AnyTLS
+
+新装 v2.7.1 默认启用 AnyTLS。普通升级保留原节点，手选 Trojan 的设备仍能用原订阅。要切到新推荐组合，先用 `sudo onevpn install --mode recommended --plan` 核对将停用的协议。确认无误后去掉 `--plan` 执行。
+
+多台设备共用服务器时，可以分两步迁移。以下示例适用于已升级到 v2.7.1、仍用 v2.7.0 推荐组合的主机。自定义协议请先核对清单，`--only` 会停用未列出的节点。以下命令为已启用 UFW 的主机更新放行规则，未用 UFW 时去掉 `--ufw` 并在现用防火墙中核对端口。
+
+1. 先保留 Trojan，添加 AnyTLS。核对预览，再执行安装。
+
+   ```bash
+   sudo onevpn install --only reality,trojan,anytls,hy2,naive --ufw --plan
+   sudo onevpn install --only reality,trojan,anytls,hy2,naive --ufw
+   ```
+
+2. 按**实际安装结果**放行 AnyTLS 的 TCP 端口。需要预先固定端口时，在两条命令中指定相同的 `--port anytls=端口号`。每台设备刷新原来的 `clash.yaml`，应用新配置，选择 AnyTLS 并确认连通。
+3. 切到新推荐组合，核对旧端口已停用。OneVPN 只回收它能确认归属的规则，云安全组和自行添加的规则需单独核对。
+
+   ```bash
+   sudo onevpn install --mode recommended --ufw --plan
+   sudo onevpn install --mode recommended --ufw
+   sudo onevpn check
+   ```
+
+最后再刷新一次订阅，移除已停用的节点。如果无法连上 AnyTLS，先保留两种协议，检查云安全组和客户端版本。只需恢复旧推荐组合时，用 `--only reality,trojan,hy2,naive` 代替 `--mode recommended`，同样先预览，按实际结果核对端口，随后刷新订阅。
 
 ## NaiveProxy
 
@@ -204,7 +228,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ## 自动优选与续期
 
-- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → Trojan TLS → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。首选恢复后，新连接可以切回。
+- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。首选恢复后，新连接可以切回。
 - **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 根据延迟选线，容差 15 毫秒。测速结果不代表下载带宽。
 - **故障切换。** 自动组不含 DIRECT。所选节点故障后，新连接可以改走其他可用节点，现有连接可能需要重连。同一台服务器的所有协议共用上游网络，整机宕机或本地断网时仍可能中断。
 - **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
@@ -223,7 +247,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 主订阅和独立设备订阅各自筛选候选节点。HTTPS CONNECT 只有在它是该配置的唯一节点时才可参加自动测速。如果没有符合条件的节点，就只生成手选组。例如只安装了 Snell v6 和 Shadowsocks 2022 时，默认只可手选。停用最后一个符合自定义策略的节点后，原偏好仍保留。安装预览列出受影响的主账号和独立设备，恢复对应协议后可再次使用。要重新跟随推荐范围，可选 `--health-check default`。
 
-升级会沿用之前明确指定的测速设置，旧版没有这项设置时使用 `default`。升级会保留原有协议。v2.5.6 的推荐组合升级后，在 `default` 下有 3 个候选，启用 Naive 后有 5 个。原来的 AnyTLS 和 TUIC v5 仍可手选。如需让它们也参与检测，可指定 `--health-check reality,naive,trojan,anytls,hy2,tuic`。
+升级会沿用已指定的测速设置。未设置时使用 `default`，自动组按当前推荐范围筛选。保留 v2.7.0 的原推荐组合时，Trojan 仍可手选，默认自动组有 4 条线路。要保留原来的 5 条自动线路，指定 `--health-check reality,trojan,hy2,naive`。切换协议后，可用 `--health-check default` 让 AnyTLS 参加检测。
 
 已安装的服务器可先预览，再应用。下面的例子保留现有节点，只让 HY2 和 TUIC 参与自动测速，前提是两个节点均已启用。
 
@@ -338,7 +362,7 @@ sudo onevpn device list
 sudo onevpn device url phone
 ```
 
-- 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、Trojan、HY2 和 NaiveProxy。可选的 AnyTLS、TUIC、VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。添加设备时需至少保留一个支持独立身份的常规协议。
+- 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、AnyTLS、HY2 和 NaiveProxy。可选的 Trojan、TUIC、VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。添加设备时需至少保留一个支持独立身份的常规协议。
 - 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受[单服务凭据容量](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)限制。`sudo onevpn device list` 显示设备数、订阅与服务配置大小、可用余量。两项服务分别按最终写入的 UTF-8 字节数校验，计入凭据名称并各预留 8 KiB。超出预算时保留当前运行配置。
 - `device list` 还会估算剩余台数。切换模式前可运行 `sudo onevpn install --plan --mode full` 预览。估算使用当前证书或示例长度，针对新增协议使用固定长度的模拟字段，不生成密钥。实际结果会随证书、端口、设备名和例外列表变化。多设备可复用相同分流和 DNS 配置，链接与节点认证信息仍按设备隔离。
 - `sudo onevpn device rotate phone` 更新指定设备的链接和密钥，`sudo onevpn device remove phone` 撤销该设备。之前用过主链接的设备仍可能持有主凭据。
@@ -350,7 +374,7 @@ sudo onevpn device url phone
 
 ```bash
 curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh -o OneVPN.sh
-echo '747b7ae403d6d8a8163570c06532afc10a4eb5aacd4e053719b9c698a7317b3c  OneVPN.sh' | sha256sum -c -
+echo '6b3704eb590ad99956f6f8d6b73d4bb79b1aa6fd975a9bc27ac83c2c142ece0a  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -437,30 +461,37 @@ sudo onevpn egress dual    # 恢复双栈
 
 ## 客户端 IPv6
 
-如果本地有可用 IPv6 路由，代理按域名可以打开页面，应用只查 AAAA 却查不到地址，请先核对客户端是否启用了 IPv6 Fake-IP 地址池。直接加载通用配置时，Mihomo 和 Concord 在 `auto` 下可能返回空的 AAAA 结果。可先预览 `--client-ipv6 dual`，确认后去掉 `--plan` 并刷新订阅。纯 IPv4 环境仍可能拿到合成地址，合成地址不能证明本地 IPv6 可用。
+**先分清服务器能访问的目标，和客户端接管的流量。** 新装默认 `--egress dual --client-ipv6 auto`。如果服务器只用 IPv4 访问网站，客户端要按本机网络决定是否启用 IPv6，新装时可以加 `--egress ipv4 --client-ipv6 auto`。节点入口用 IPv4 即可。此组合不要求服务器具有 IPv6 出口，也不会给它分配 IPv6 地址。需要代理的纯 IPv6 目标仍不可达，自动组不会为此切到 `DIRECT`。匹配直连规则的目标仍走本地网络。
 
-VPS 只有 IPv4、本地能用 IPv6 时，可以同时使用 `--egress ipv4` 和 `--client-ipv6 dual`。符合直连规则的 AAAA-only 域名会从客户端本地访问。需要代理的纯 IPv6 目标在这个出口仍然不可用，自动组不会因此选择 DIRECT。
+**已安装时先记录原值。** `sudo onevpn egress` 查看代理出口，`sudo onevpn subscription` 查看客户端策略和订阅实际写入的内容。升级保留原值。历史安装缺少字段与后来主动恢复 `legacy` 的结果相同。不能凭这个结果判断上次选择的原因。
+
+| 客户端策略 | IPv4 出口时的两个开关 | 双栈或 IPv6 出口时 | IPv6 Fake-IP 地址池 | DoH 引导 |
+| --- | --- | --- | --- | --- |
+| `legacy` 或缺少字段 | 关 | 开 | 不指定 | 两个固定 IPv4 DoH 地址 |
+| `ipv4` | 关 | 关 | 不指定 | 系统 |
+| `auto` 新装默认 | 开 | 开 | 客户端决定 | 系统 |
+| `dual` | 开 | 开 | `fdfe:dcba:9876::1/64` | 系统 |
+
+两个开关分别是顶层 `ipv6` 和 DNS 的 `dns.ipv6`（AAAA）。`ipv4` 是独立的客户端限制，有意设置时可保持原样。旧安装跟随 IPv4 出口且希望客户端使用本地 IPv6 时，先预览。
 
 ```bash
-sudo onevpn subscription                         # 查看当前策略
-sudo onevpn subscription --client-ipv6 dual --plan # 预览显式 IPv6 地址池
 sudo onevpn subscription --client-ipv6 auto --plan
-sudo onevpn subscription --client-ipv6 auto      # 应用后刷新各客户端订阅
-sudo onevpn subscription --client-ipv6 legacy    # 恢复旧版行为
 ```
 
-| 选择 | 订阅的全局和 DNS IPv6 | IPv6 Fake-IP 地址池 |
-| --- | --- | --- |
-| `auto` 新装默认 | 允许，由客户端按本地网络调整 | 订阅不设地址池，客户端可补充 |
-| `ipv4` | 关闭全局 IPv6 及 DNS AAAA | 不指定 |
-| `dual` | 启用全局 IPv6 及 DNS AAAA | `fdfe:dcba:9876::1/64` |
-| `legacy` 旧安装默认 | 跟随服务端出口，仅在 IPv4 出口时关闭 | 不指定 |
+核对两处开关、`dns.fake-ip-range6` 和 `dns.default-nameserver` 的差异。出现配置漂移、容量问题或未完成事务时，先按提示修复。确认后再执行。
 
-新的三种策略用系统解析器引导 DoH 域名解析，节点域名仍用独立的直连解析器，境外域名的上游 DNS 仍经 OneVPN，并按 VPS 出口选地址族。局域网、国内直连及广告例外按原规则处理。修改客户端策略不改服务器网卡、SSH、路由或节点身份。没有能连到节点的地址族时，须先解决入口可达性。
+```bash
+sudo onevpn subscription --client-ipv6 auto
+sudo onevpn subscription
+```
 
-主账号和独立设备的 `clash.yaml` 都包含这些设置。Shadowrocket 使用同一份配置，实际生效的功能取决于应用。原生 WireGuard、OpenVPN 文件中的隧道与 DNS 继续按 VPS 出口配置。
+这个操作只更新订阅策略，按需重载订阅服务，保留代理进程、监听、节点凭据和链接。**主账号和独立设备都要更新原远程订阅并应用。** 在 OneClash 检查活动配置、同一节点、严格路由、虚拟网卡地址和 DNS 应答。另存的本地副本不会自动更新。小火箭仍使用同一份 `clash.yaml`。原生 WireGuard 和 OpenVPN 的隧道与 DNS 跟随服务器出口，仅改客户端策略时无需重新导入。
 
-应用可以覆盖订阅。在 OneClash 1.3.6、1.5.0 和 1.6.0 的 Windows 与 Android 配置联调中，纯 IPv4 网络关闭 IPv6，纯 IPv6 网络启用 IPv6，双栈网络遵循订阅的开关。启用 IPv6 后，TUN 模式会设置 IPv6 地址池，本地代理模式只保留订阅明确指定的池。通用内核不一定自动识别本地网络，需要确定行为时可显式选 `ipv4` 或 `dual`。详见[实测范围](v2.7.1/interop.md)。
+**从 `legacy` 切出还会改变 DNS 引导。** 原来的两个 DoH 地址是 `https://223.5.5.5/dns-query` 和 `https://223.6.6.6/dns-query`，另外三种策略都写入 `[system]`。节点域名仍有独立的直连解析器。需代理域名的上游仍经 OneVPN，按代理出口选择地址族。国内、局域网和广告例外沿用原有分流。系统 DNS 与 TUN 可能互相影响，需在本机检查查询去向和是否回环。仅切换策略不能证明没有泄漏，也不能保证缩短 Windows 等待时间。
+
+如果本地 IPv6 可用、传域名能访问，但单查 AAAA 为空，可以先用本地副本对比显式池。需要服务端下发时，运行 `sudo onevpn subscription --client-ipv6 dual --plan`，核对后去掉 `--plan` 执行。平台或内核可覆盖开关或池。合成地址本身不能证明存在可用的 IPv6 连接。OneClash 的 Android 系统隧道在本地只有 IPv4 时也可能显示 IPv6 地址。分别查看手机底层网络的默认路由、隧道地址和实际 DNS 应答。
+
+**回退按原值操作。** 原为 `legacy` 时先运行 `sudo onevpn subscription --client-ipv6 legacy --plan`，核对后去掉 `--plan` 执行并刷新所有相关订阅。其他策略换成记录的原值。如果还单独改过代理出口，参考上节恢复，安排短暂断线窗口，按需重新导入原生文件。`subscription --plan` 只预览订阅变更。网卡、SSH、系统参数和云安全组都不随它改变。[预览样例和验证记录](v2.7.1/ipv6.md) · [客户端实测](v2.7.1/interop.md)
 
 ## TCP 拥塞控制
 
