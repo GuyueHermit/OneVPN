@@ -21,7 +21,7 @@ BROWSERS = ("chromium", "firefox", "webkit")
 VM_CASES = ("deployment", "network", "recovery", "patch", "naive", "upgrade", "capacity",
             "portal", "egress", "udp", "changes", "removal", "doctor", "migration", "downgrade", "identity", "ports", "soak",
             "transports", "revocation", "health", "firewall", "udp_routing", "integrity", "kernel", "measurement",
-            "endurance", "priority", "application", "retry", "openvpn", "rule_host", "firewall_activation")
+            "endurance", "priority", "application", "retry", "openvpn", "rule_host", "firewall_activation", "ipv6")
 STATUSES = ("passed", "failed", "blocked", "skipped", "not_run")
 
 

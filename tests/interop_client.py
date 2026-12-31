@@ -70,6 +70,31 @@ def serve(root, settings, cred, cert, key):
         proc.wait(timeout=6)
 
 
+def check_tun_family(inputs, output):
+    """Capture only non-identifying fields from OneClash's 1.8.2 renderer."""
+    evidence = {}
+    for path, (egress, policy) in inputs.items():
+        for kind in ("limited-auto", "limited-dual", "forced-v4"):
+            doc = read(path, "win", kind, "tun")
+            dns = doc["dns"]
+            enabled = kind == "limited-dual"
+            assert doc["ipv6"] is dns["ipv6"] is enabled
+            assert dns.get("fake-ip-range6") == (p.FAKE6 if enabled else None)
+            assert dns["default-nameserver"] == ["system"]
+            tun = doc["tun"]
+            assert tun["enable"] and tun["strict-route"]
+            addresses = tun.get("inet6-address", [])
+            assert addresses == (["fdfe:dcba:9876::1/126"] if enabled else [])
+            assert doc["rules"][-1] == "MATCH,OneVPN"
+            result = dict(ipv6=enabled, dns_ipv6=dns["ipv6"], pool=dns.get("fake-ip-range6"),
+                          tun=addresses, strict=tun["strict-route"])
+            key = f"{egress}/{policy}/{kind}"
+            assert evidence.setdefault(key, result) == result
+    assert len(inputs) == 18 and len(evidence) == 27
+    output.with_suffix(".family.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    print("PASS Windows 54 profile overrides and 36 expected rejections")
+
+
 def matrix(root, platform, output):
     smoke.test_certificates(root, smoke.IP)
     cert, key = [(root / path).read_text() for path in ("cert.pem", "key.pem")]
@@ -101,7 +126,13 @@ def matrix(root, platform, output):
         assert parse_qs(urlsplit(link).query) == {"name": ["OneVPN"], "url": [url]}
         Path(str(path) + ".link").write_bytes(link.encode())
         Path(str(path) + ".url").write_bytes(url.encode())
+    family = platform == "win" and os.environ.get("ONECLASH_VERSION") == "1.8.2"
+    if family:
+        for path in inputs:
+            Path(str(path) + ".check-family").touch()
     bridge(root, platform)
+    if family:
+        check_tun_family(inputs, output)
     count, results = 0, {"tun": {}, "local": {}}
     for path, (egress, client) in inputs.items():
         source = yaml.safe_load(path.read_text(encoding="utf-8"))

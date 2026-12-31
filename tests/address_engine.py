@@ -218,6 +218,11 @@ def trial(root, stack, concord, egress, local, client, policies=None, *, tun=Fal
         if usable:
             if tun:
                 assert any(n == "labtun0" for _, n in socket.if_nameindex())
+                addresses = json.loads(subprocess.check_output(["ip", "-j", "addr", "show", "dev", "labtun0"]))
+                observed = sorted(f"{a['local']}/{a['prefixlen']}" for a in addresses[0]["addr_info"]
+                                  if a["scope"] == "global")
+                print("TUN", egress, local, requested, *observed, flush=True)
+                assert observed
             expected = b"local6" if local != "ipv4" and client == "dual" else None
             assert by_address == expected, (requested, local, answer, by_address)
         if local != "ipv6":
@@ -239,6 +244,9 @@ def trial(root, stack, concord, egress, local, client, policies=None, *, tun=Fal
         if reachable:
             assert any(q[0] == "node.example" for q in local_queries)
             assert any(".remote.example" in name for name, _ in proxy_queries)
+        print("DNS", egress, local, requested, "local", len(local_queries), "VPS", len(proxy_queries),
+              "remote names on local resolver", sum(".remote.example" in name for name, _ in local_queries),
+              flush=True)
     print("PASS", egress, local, requested, "effective", client, flush=True)
 
 

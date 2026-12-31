@@ -29,6 +29,33 @@ internal static class OneVpnBridge
                         if (!File.Exists(file)) break;
                         profile = profile with { Body = File.ReadAllText(file) };
                     }
+#if ONEVPN_TUN_FAMILY
+                    if (File.Exists(file + ".check-family"))
+                    {
+                        var prefs = new Preferences { Transport = Transport.Tun };
+                        // A v6 source exists but connectivity hints only report v4.
+                        var limited = new AddressPolicy(true, false) { Source6 = true };
+                        var dual = new AddressPolicy(true, true);
+                        var force6 = profile with { Family = TunFamily.Dual };
+                        var force4 = profile with { Family = TunFamily.V4 };
+                        void Render(string kind, Profile item, AddressPolicy path)
+                        {
+                            var result = Configuration.Build(item, prefs, network: path);
+                            File.WriteAllText($"{file}.win.{kind}.tun", result.Yaml);
+                        }
+                        Render("limited-auto", profile, limited);
+                        Render("limited-dual", force6, limited);
+                        Render("forced-v4", force4, dual);
+                        void MustReject(Profile item, AddressPolicy path, string reason)
+                        {
+                            try { Configuration.Build(item, prefs, network: path); }
+                            catch (UserError error) when (error.Message == reason) { return; }
+                            throw new InvalidDataException("Accepted unsupported address family");
+                        }
+                        MustReject(force6, new AddressPolicy(true, false), AddressPlan.Needs6);
+                        MustReject(force4, new AddressPolicy(false, true), AddressPlan.Needs4);
+                    }
+#endif
                     foreach (var name in new[] { "ipv4", "ipv6", "dual" })
                     foreach (var tun in new[] { true, false })
                     {

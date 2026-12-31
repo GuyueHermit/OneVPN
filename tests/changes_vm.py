@@ -23,7 +23,8 @@ LAB = Path("/root/changes-test.json")
 ORDER = svc.UNITS / (d.GUARD.name + ".d") / "lab-order.conf"
 GATE = svc.UNITS / "onevpn-lab-gate.service"
 HOP = "onevpn-hop.service"
-CHANGES = {"policy": ["subscription", "--ads", "off"], "link": ["rotate-link"], "challenge": None}
+CHANGES = {"policy": ["subscription", "--ads", "off"], "ipv6": ["subscription", "--client-ipv6", "dual"],
+           "link": ["rotate-link"], "challenge": None}
 
 
 def interrupted(kind):

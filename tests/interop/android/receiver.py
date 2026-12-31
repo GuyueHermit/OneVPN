@@ -1,5 +1,6 @@
 """Echo the Android test app's labels in a dedicated, isolated lab."""
 import argparse
+import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import struct
 import threading
 
 HOST = "198.51.100.55"
+HOST6 = "2001:db8:72::55"
 SERVER = "192.0.2.18"
 GATEWAY = "172.23.71.1"
 ANDROID = "172.23.71.15"
@@ -19,9 +21,9 @@ LOG_LOCK = threading.Lock()
 def reply(addr, data, proto):
     if not re.fullmatch(rb"[0-9a-f]{20}", data):
         return
-    if addr == ANDROID:
+    if addr == ANDROID or ipaddress.ip_address(addr) in ipaddress.ip_network("2001:db8:71::/64"):
         route = "direct"
-    elif addr in (HOST, SERVER, GATEWAY):
+    elif addr in (HOST, HOST6, SERVER, GATEWAY):
         route = "proxy"
     else:
         route = "other"
@@ -70,14 +72,30 @@ class DNS(socketserver.BaseRequestHandler):
         sock.sendto(response, self.client_address)
 
 
+class HTTP6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+class UDP6(socketserver.UDPServer):
+    address_family = socket.AF_INET6
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-qemu", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--ipv6-only", action="store_true", help="run the second, IPv6 lab receiver")
+    args = parser.parse_args()
     if (socket.gethostname() != "onevpn-lab" or
             "QEMU" not in Path("/sys/class/dmi/id/sys_vendor").read_text() or
             Path("/sys/class/net/enp0s2/address").read_text().strip() != "52:54:00:90:00:04"):
         raise SystemExit("disposable private lab only")
+
+    if args.ipv6_only:
+        with HTTP6((HOST6, PORT), Resp) as web, UDP6((HOST6, PORT), Datagram) as udp:
+            threading.Thread(target=web.serve_forever, daemon=True).start()
+            print("ready", flush=True)
+            udp.serve_forever()
+        return
 
     with (ThreadingHTTPServer((HOST, PORT), Resp) as web,
           socketserver.UDPServer((HOST, PORT), Datagram) as udp,

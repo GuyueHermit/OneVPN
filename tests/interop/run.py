@@ -17,13 +17,17 @@ REVISIONS = {
     "1.6.0": "b7cce22194b1294b4927ea4c87b1eb906375f170",
     "1.7.0": "d2d2630bacd89cd5efc12b38227b1c0992a163fe",
     "1.7.1": "d0642c3a9dee7cf4ba64713e65ef68a6e6cc6b54",
+    "1.8.1": "61c8a5464a4461a7bdb32c5c87df3de9300ab30c",
+    "1.8.2": "ebc9be880d99c25c87a9cf23e0d48b67b9e90265",
 }
-ANDROID_CODES = {"1.7.0": "1007000", "1.7.1": "1007001"}
+ANDROID_CODES = {"1.7.0": "1007000", "1.7.1": "1007001", "1.8.1": "1008001", "1.8.2": "1008002"}
 ROUTE4 = (4, "d57f3db13d685e5998c75d48ab2eb9a0cee66247610e2a759d46c5b0dcaeec50")
 BUNDLES = {
     "1.6.0": (3, "34c0f94d17e4fd54a030bc0ec8396e1612b6d2c77be9d42f9af708d6351685bd"),
     "1.7.0": ROUTE4,
     "1.7.1": ROUTE4,
+    "1.8.1": ROUTE4,
+    "1.8.2": ROUTE4,
 }
 ROUTE4_BR = "fe5f69eab5d728074cad5b8c2804a4f46dc8e4bf687339ac4cfa7a70852ad1b7"
 RESOURCE_SHA256 = {
@@ -65,7 +69,10 @@ def desktop(root, env, args):
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(pinned((args.resources or args.source) / name, expected), target)
-    shutil.copyfile(HERE / "OneVpnBridge.cs", root / "tests/OneVpnBridge.cs")
+    bridge = (HERE / "OneVpnBridge.cs").read_text(encoding="utf-8")
+    if args.oneclash_version == "1.8.2":
+        bridge = "#define ONEVPN_TUN_FAMILY\n" + bridge
+    (root / "tests/OneVpnBridge.cs").write_text(bridge, encoding="utf-8")
     project = root / "tests/OneClash.Tests.csproj"
     data = project.read_text(encoding="utf-8")
     if data.count("<OutputType>Exe</OutputType>") != 1 or "<StartupObject>" in data:
@@ -146,8 +153,8 @@ def main():
     cli.add_argument("--output", type=Path, required=True, help="new directory for anonymous JSON results")
     cli.add_argument("--nuget", type=Path, help="optional offline package feed")
     cli.add_argument("--jdk", type=Path, help="JDK 21 bin directory")
-    cli.add_argument("--bundled", type=Path, help="also test the matching 1.6.0 / 1.7.x Windows x64 executable")
-    cli.add_argument("--build-tools", type=Path, help="pinned Build Tools 36 Windows archive for Android 1.7.x")
+    cli.add_argument("--bundled", type=Path, help="also test the matching Windows x64 executable")
+    cli.add_argument("--build-tools", type=Path, help="pinned Build Tools 36 Windows archive for Android 1.7+")
     for name in ANDROID_SHA256:
         cli.add_argument("--" + name, type=Path, help=name + " JAR")
     cli.add_argument("--quick", action="store_true", help="functional smoke only, not a timing measurement")
@@ -155,7 +162,7 @@ def main():
     if args.platform == "android" and not all((args.jdk, args.json, args.yaml, args.sdk)):
         cli.error("Android bridge requires --jdk, --json, --yaml, --sdk")
     if args.platform == "android" and args.oneclash_version in ANDROID_CODES and not args.build_tools:
-        cli.error("OneClash 1.7.x Android requires --build-tools")
+        cli.error("OneClash 1.7+ Android requires --build-tools")
     args.output = args.output.resolve()
     args.output.mkdir()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", ONECLASH_VERSION=args.oneclash_version)
