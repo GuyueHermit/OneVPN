@@ -136,16 +136,24 @@ def distribution():
                     raise ValueError("release artifact mismatch")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+def parse_args(argv):
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("group", choices=("fast", "browser", "engine", "vm", "long", "bundle", "upstream"))
     ap.add_argument("--json", type=Path, help="write redacted gate summary")
     ap.add_argument("--disposable-qemu", action="store_true")
     ap.add_argument("--case", choices=VM_CASES)
-    args, rest = ap.parse_known_args()
-    if rest and (rest[0] != "--" or args.group not in ("vm", "long", "upstream")):
+    # argparse can consume the separator along with the group positional.
+    # Split first so the child always receives its own arguments unchanged.
+    boundary = argv.index("--") if "--" in argv else len(argv)
+    args, rest = ap.parse_known_args(argv[:boundary])
+    if rest or (boundary < len(argv) and args.group not in ("vm", "long", "upstream")):
         ap.error("pass test arguments after -- for vm, long or upstream")
-    args.operation = rest[1:]
+    args.operation = argv[boundary + 1:]
+    return args
+
+
+def main():
+    args = parse_args(sys.argv[1:])
     os.chdir(ROOT)
     os.environ.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     os.environ.pop("PYTHONOPTIMIZE", None)  # Integration scripts rely on assertions.

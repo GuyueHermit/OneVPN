@@ -88,6 +88,32 @@ class Packaging(unittest.TestCase):
         with patch.dict("os.environ", {"CONCORD": ""}):
             self.assertTrue(verify.missing("CONCORD"))
 
+    def test_upstream_forwards_options_immediately_after_group(self):
+        child = ["--rules", "--output", "live rules.json"]
+        for options in ([], ["--json", "report.json"]):
+            args = verify.parse_args(["upstream", *options, "--", *child])
+            self.assertEqual(args.json, Path("report.json") if options else None)
+            _, command, _, _ = next(verify.cases(args))
+            self.assertEqual(command, (*verify.PY, "tests/upstream.py", *child))
+
+    def test_vm_and_long_keep_child_options_separate(self):
+        args = verify.parse_args(["long", "--", "--disposable-qemu", "--seed", "275"])
+        self.assertFalse(args.disposable_qemu)
+        self.assertEqual(args.operation, ["--disposable-qemu", "--seed", "275"])
+        args = verify.parse_args(["vm", "--disposable-qemu", "--case", "changes", "--",
+                                  "stage", "policy", "hop-first"])
+        self.assertTrue(args.disposable_qemu)
+        self.assertEqual(args.case, "changes")
+        self.assertEqual(args.operation, ["stage", "policy", "hop-first"])
+
+    def test_gate_rejects_unseparated_and_unsupported_child_options(self):
+        for argv in (["upstream", "--rules"], ["fast", "--", "--rules"],
+                     ["long", "--dispos"], ["vm", "--case", "changes", "stage"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as result:
+                verify.parse_args(argv)
+            self.assertEqual(result.exception.code, 2)
+
     def test_upstream_metadata_one_request_per_repo_no_automatic_body_download(self):
         with patch.object(upstream, "inspect", return_value={"tag_name": "v1.3.6"}) as read, \
                 patch.object(downloads, "asset_info", return_value=("1.3.6", "0"*64, 100)), \
