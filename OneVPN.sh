@@ -3545,6 +3545,7 @@ ONEVPN_SERVICES_END
 cat > "$src/certs.py" <<'ONEVPN_CERTS_END'
 """ACME with Lego v5 or customer-managed certificate files."""
 from collections import deque
+import ipaddress
 import os
 import queue
 import ssl
@@ -3557,6 +3558,60 @@ from profiles import is_ip
 
 ACME_LIMIT = 240
 PROGRESS_INTERVAL = 10
+SHORTLIVED_RENEW_DAYS = 3
+REUSE_HOURS = 72
+REUSE_SECONDS = REUSE_HOURS * 3600
+
+
+def _certificate_host_matches(host, info):
+    """Use the decoded SAN/CN to check the managed certificate identity."""
+    names = info.get("subjectAltName", ())
+    if is_ip(host):
+        wanted = ipaddress.ip_address(host)
+        return any(kind in ("IP Address", "IP") and ipaddress.ip_address(value) == wanted
+                   for kind, value in names)
+    allowed = [value for kind, value in names if kind == "DNS"]
+    if not allowed:
+        allowed = [value for rdn in info.get("subject", ())
+                   for key, value in rdn if key == "commonName"]
+    host = host.rstrip(".").lower()
+    for name in allowed:
+        name = name.rstrip(".").lower()
+        if name == host or (name.startswith("*.") and host.count(".") == name.count(".")
+                            and host.endswith(name[1:])):
+            return True
+    return False
+
+
+def reuse_managed(settings, folder):
+    """Return the managed certificate pair when an install can safely keep it."""
+    host = settings["host"]
+    base = folder / "certificates"
+    crt, key = base / (host + ".crt"), base / (host + ".key")
+    try:
+        if crt.is_symlink() or key.is_symlink() or not crt.is_file() or not key.is_file():
+            return None
+        # Reuse the same pairing check used after every ACME run. Python's
+        # bundled OpenSSL stays available on Windows where the CLI is absent.
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(crt), str(key), password="")
+        certificate = crt.read_text(encoding="ascii")
+        private = key.read_text(encoding="ascii")
+        decode = getattr(getattr(ssl, "_ssl", None), "_test_decode_cert", None)
+        if decode is None:
+            return None
+        info = decode(str(crt))
+        now = time.time()
+        if ssl.cert_time_to_seconds(info["notBefore"]) > now:
+            return None
+        remaining = ssl.cert_time_to_seconds(info["notAfter"]) - now
+        if remaining <= REUSE_SECONDS or not _certificate_host_matches(host, info):
+            return None
+        # Keep the production issuer/purpose/hostname check authoritative.
+        import deployment
+        deployment.verify_chain(host, certificate)
+        return certificate, private
+    except (OSError, ValueError, KeyError, RuntimeError, ssl.SSLError, subprocess.SubprocessError):
+        return None
 
 
 def ovpn_due(identity, openssl="openssl"):
@@ -3584,7 +3639,7 @@ def acme_args(settings, binary, folder):
     else:
         cmd.extend(["--account-id", "onevpn"])
     if is_ip(host):
-        cmd.extend(["--profile", "shortlived"])
+        cmd.extend(["--profile", "shortlived", "--renew-days", str(SHORTLIVED_RENEW_DAYS)])
     return cmd
 
 
@@ -3692,12 +3747,17 @@ def acquire(settings, binary, folder):
         raise RuntimeError(error[-1600:] + "\n" + acme_error(error, port))
 
 
-def obtain(settings, binary, folder):
+def obtain(settings, binary, folder, *, reuse=False):
     if settings.get("cert"):
         print("正在加载自备 TLS 证书和私钥…", flush=True)
         crt = Path(settings["cert"])
         key = Path(settings["key"])
     else:
+        if reuse:
+            kept = reuse_managed(settings, folder)
+            if kept is not None:
+                print("现有证书仍有余量，升级直接复用，不提交新的证书申请。", flush=True)
+                return kept
         acquire(settings, binary, folder)
         base = folder / "certificates"
         crt, key = (base / (settings["host"] + ext) for ext in (".crt", ".key"))
@@ -9466,7 +9526,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.8.3"
+VERSION = "v2.8.4"
 MODULES = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")
@@ -11071,7 +11131,9 @@ def execute_command(args, resources):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
-            cert, key = certs.obtain(cfg, binaries / "lego", DATA / "acme")
+            # Upgrades keep a managed certificate with more than 72 hours left
+            # instead of contacting ACME; renew and the timer still check it.
+            cert, key = certs.obtain(cfg, binaries / "lego", DATA / "acme", reuse=op == "install")
             if op == "install":
                 print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if op == "rotate-all":

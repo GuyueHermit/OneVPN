@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import yaml
+import certfixture284 as cf
 from subscription_paths import RETIRED
 
 
@@ -1082,6 +1083,50 @@ class Tests(unittest.TestCase):
         for name in ("clash.yaml", "wg.conf", "client.ovpn"):
             self.assertEqual(files[name], self.files[name])
         self.assertNotIn(self.cred["token"], log.getvalue())
+
+    @patch.object(onevpn.exposure, "plan", lambda *a, **kw: {})
+    @patch.object(onevpn, "network_status", lambda: {"ipv4": True, "ipv6": True})
+    def test_install_requests_certificate_reuse(self):
+        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
+             patch.object(release, "install_bins"), patch.object(certs, "obtain",
+                                                                  return_value=("crt", "key")) as obtain, \
+             patch.object(onevpn, "activate"), patch.object(onevpn, "firewall"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            onevpn.execute(args)
+        self.assertIs(obtain.call_args.kwargs.get("reuse"), True)
+
+    @patch.object(onevpn.exposure, "plan", lambda *a, **kw: {})
+    @patch.object(onevpn, "network_status", lambda: {"ipv4": True, "ipv6": True})
+    def test_install_reuses_remaining_managed_certificate_without_acme(self):
+        cf.write_pair(onevpn.DATA / "acme", cf.HOST)
+        args = onevpn.parser().parse_args(["install", "--mode", "lite"])
+        output = io.StringIO()
+        with patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch("socket.getaddrinfo"), patch.object(services, "preflight"), \
+             patch.object(release, "install_bins"), \
+             patch.object(certs, "acquire", side_effect=AssertionError("ACME should not run")), \
+             patch.object(onevpn.deployment, "verify_chain") as chain, \
+             patch.object(onevpn, "activate") as activate, patch.object(onevpn, "firewall"), \
+             contextlib.redirect_stdout(output):
+            onevpn.execute(args)
+        chain.assert_called_once_with(cf.HOST, cf.CERT)
+        self.assertIn("现有证书仍有余量，升级直接复用，不提交新的证书申请", output.getvalue())
+        _, _, files = activate.call_args.args
+        web = json.loads(files["web.json"])
+        self.assertEqual(web["apps"]["tls"]["certificates"]["load_pem"][0]["certificate"], cf.CERT)
+        self.assertEqual(web["apps"]["tls"]["certificates"]["load_pem"][0]["key"], cf.KEY)
+
+    def test_renew_does_not_request_certificate_reuse(self):
+        args = onevpn.parser().parse_args(["renew"])
+        with contextlib.redirect_stdout(io.StringIO()), \
+             patch.object(onevpn, "read_state", return_value=(self.cfg, self.cred)), \
+             patch.object(certs, "obtain", return_value=("test-crt", "test-host-key")) as obtain, \
+             patch.object(certs, "ovpn_due", return_value=False), \
+             patch.object(onevpn, "activate"):
+            onevpn.execute(args)
+        self.assertIs(obtain.call_args.kwargs.get("reuse"), False)
 
     def test_openvpn_renew_only_changes_one_identity(self):
         args = onevpn.parser().parse_args(["renew"])

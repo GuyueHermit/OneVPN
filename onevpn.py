@@ -39,7 +39,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.8.3"
+VERSION = "v2.8.4"
 MODULES = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")
@@ -1644,7 +1644,9 @@ def execute_command(args, resources):
             old_pem = live_pem()
             cert, key = old_pem["certificate"], old_pem["key"]
         else:
-            cert, key = certs.obtain(cfg, binaries / "lego", DATA / "acme")
+            # Upgrades keep a managed certificate with more than 72 hours left
+            # instead of contacting ACME; renew and the timer still check it.
+            cert, key = certs.obtain(cfg, binaries / "lego", DATA / "acme", reuse=op == "install")
             if op == "install":
                 print("TLS 证书和私钥已就绪，正在生成并校验节点配置…", flush=True)
         if op == "rotate-all":

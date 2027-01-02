@@ -6,7 +6,7 @@
 
 | 我要做什么 | 从哪里开始 |
 | --- | --- |
-| 升级、恢复或退回旧版 | [v2.8.3 升级和回退](v2.8.3.md) · [恢复中断的更新](../TESTING.md#恢复中断的更新) |
+| 升级、恢复或退回旧版 | [v2.8.4 升级和回退](v2.8.4.md) · [恢复中断的更新](../TESTING.md#恢复中断的更新) |
 | 检查连接、管理安装包缓存 | [只读诊断](#只读诊断) · [安装包缓存](#安装包缓存) |
 | 选择节点、端口和防火墙规则 | [安装模式](#安装模式) · [协议和端口](#协议和端口) · [入站规则与端口跳跃](#需要开放的端口) |
 | 使用或停用 NaiveProxy、回退版本 | [NaiveProxy](#naiveproxy) |
@@ -20,13 +20,13 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.8.3 发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.8.3) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.8.4 发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.8.4) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 5 个协议时，才选 `2` 或在安装 v2.8.3 后执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 5 个协议时，才选 `2` 或在安装 v2.8.4 后执行 `sudo onevpn install --mode recommended`。升级时，剩余超过 72 小时的受管证书直接复用，不提交新的 ACME 申请；实际续期仍由每 6 小时检查和 `sudo onevpn renew` 负责。
 
 安装前可运行 `sudo bash OneVPN.sh --plan`。root 预览会先以只读方式核对归属、受管文件和门户资源，再列出端口交接、候选节点、可复用的程序和需要准备的归档；预检不写文件，也不触发修复。普通账户只显示受限的按全新安装预览，不执行上述需要 root 的检查，也不会读取不可读的数据目录。安装器还要核对进程、实际加载的配置和 systemd 服务定义。仅设置受支持的资源上限可继续。遇到改变执行命令、身份或凭据的附加定义，先核对管理员配置。同一端口需要在网页和代理之间交接时，程序会安排先释放再绑定，现有连接可能短暂中断。
 
@@ -49,7 +49,7 @@
 
 ## 添加 XHTTP
 
-推荐模式包含 XHTTP。普通升级仍保留已选协议。参考[升级步骤](v2.8.3.md#升级)添加节点，放行安装结果列出的 TCP 端口，再刷新原订阅。XHTTP 与 VLESS WS、REALITY 各用独立的身份和端口。Hysteria 2 保留已有密码与跳跃范围。
+推荐模式包含 XHTTP。普通升级仍保留已选协议。参考[升级步骤](v2.8.4.md#升级)添加节点，放行安装结果列出的 TCP 端口，再刷新原订阅。XHTTP 与 VLESS WS、REALITY 各用独立的身份和端口。Hysteria 2 保留已有密码与跳跃范围。
 
 ## 从 Trojan 切换到 AnyTLS
 
@@ -79,7 +79,7 @@
 
 新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 版本已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议。自定义列表按本次选择生效。
 
-| 想完成的操作 | 已安装 v2.8.3 后执行 |
+| 想完成的操作 | 已安装 v2.8.4 后执行 |
 | --- | --- |
 | 预览添加 Naive 的端口和容量 | `sudo onevpn install --plan --naive` |
 | 保留现有协议并添加 Naive | `sudo onevpn install --naive` |
@@ -88,7 +88,7 @@
 | 仅轮换主账号和所有设备的 Naive 密码，保留链接 | `sudo onevpn rotate-node naive` |
 | 移除 Naive 监听、密码和两个节点，地址不变 | `sudo onevpn install --no-naive` |
 
-第一次从其他版本升级到 v2.8.3 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
+第一次从其他版本升级到 v2.8.4 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
 安装后运行 `sudo onevpn url`，独立设备用 `sudo onevpn device url 设备名`。每个身份只有一条以 `clash.yaml` 结尾的订阅。启用 Naive 时，推荐模式的 6 个节点全部写入这份配置。使用过 Beta 专用地址的设备需要重新导入。
 
@@ -235,7 +235,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 - **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → XHTTP → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。首选恢复后，新连接可以切回。
 - **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 根据延迟选线，容差 15 毫秒。测速结果不代表下载带宽。
 - **故障切换。** 自动组不含 DIRECT。所选节点故障后，新连接可以改走其他可用节点，现有连接可能需要重连。同一台服务器的所有协议共用上游网络，整机宕机或本地断网时仍可能中断。
-- **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
+- **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。系统仍每 6 小时检查一次，无需每周重装。已有证书续期时，lego 5.10.3 会先查询 ACME Renewal Information（ARI）；ARI 建议当前续期时，即使证书还有超过 3 天也会续期。ARI 没有建议或不可用时，IP 短周期证书使用 `--renew-days 3` 的本地兜底阈值，在到期前 72 小时进入续期；域名证书继续使用 lego 的动态策略。升级时，受管证书剩余超过 72 小时会直接复用，不提交新的 ACME 申请；剩余不超过 72 小时、缺失、损坏、主机不匹配或链校验失败时才回退原签发路径。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
 
 ### 自动测速设置
 
@@ -375,11 +375,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.3/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.4/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.3/OneVPN.sh -o OneVPN.sh
-echo '614de108c2ca652ce5808447773480baef2bc40cd41fe7c2c25051d9c93de6e3  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.4/OneVPN.sh -o OneVPN.sh
+echo '6e2b1cf253cbcc241fd7a8af2c90bf1df70b647a4826d366786cfe9f4ac1ae71  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -581,7 +581,7 @@ sudo onevpn doctor --client /path/to/client.json --json
 - **链接或订阅内容泄露时，运行 `sudo onevpn rotate-all`。** 主账号和每台独立设备各有自己的访问令牌。仅更换链接不能撤销已下载的账号、密码和密钥。
 - 启用对应协议后，原生 WireGuard 文件为 `/var/lib/onevpn/current/wg.conf`，OpenVPN 文件为 `/var/lib/onevpn/current/client.ovpn`。请通过受保护的通道传给自己的设备。同一 WireGuard 或 OpenVPN 身份不要同时在多台设备或多个应用中使用。原生 OpenVPN 配置以 2.6 客户端为目标，仅 IPv4 出口模式下请求阻止 IPv6。
 - 所有敏感文件位于 `/var/lib/onevpn`，仅 root 可读。请加密备份整个目录，包含 `current` 符号链接及其目标。不要公开 `state.json`、订阅、终端截图或原始日志。
-- **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
+- **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。已有证书时，lego 先看 CA 的 ARI 续期建议；ARI 无建议或不可用时，IP 短周期证书按到期前 72 小时（`--renew-days 3`）的本地阈值，域名证书仍按动态寿命策略。升级只复用剩余超过 72 小时的受管证书，不提交新的 ACME 申请；`renew` 和定时器不使用该复用判断，仍照常执行续期检查。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
 - **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网验证端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。
 - **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
 - Caddy 与代理服务以不同的 systemd 动态用户运行，通过只读凭据读取配置。更新先用候选程序校验。切换失败会联合恢复程序、管理命令、服务定义、配置、凭据与本次 UDP 调整，再检查旧服务。本版创建的 UFW 与跳跃规则一并回滚。系统依赖包、外部签发证书和云安全组单独管理。
@@ -593,6 +593,8 @@ sudo onevpn doctor --client /path/to/client.json --json
 **多久没检查算逾期？** 从最近一次检查或首次安装记录起算，超过 6 小时 30 分钟会提示逾期，超过 12 小时 30 分钟会让 `check` 失败。已含 15 分钟随机延迟和 15 分钟补跑余量。刚开机且没有已知失败时另留 15 分钟补跑。安装时间和最近检查时间都缺失时，会提示无法确认，请重新检查。系统时间回拨、定时器停用、已知续期失败和触发频率限制会单独提示。
 
 **还能连接，但自检提示续期异常怎么办？** `sudo onevpn status` 显示当前证书剩余时间、最近检查、最近成功和连续失败次数。成功包括证书仍有效且无需更新的检查。首次执行前暂无历史记录。一次性续期服务正常结束后可处于 inactive 状态。续期失败时，自检会返回非零，剩余 48 小时内提示预警，24 小时内提示严重。自备证书请先确认外部工具已经更新正确的文件。
+
+**升级时为什么没有重新申请证书？** v2.8.4 起，升级会先核对受管证书；剩余超过 72 小时且证书、私钥、主机和信任链校验通过时直接复用，避免在 ARI 建议窗口前多下订单。`sudo onevpn renew` 和每 6 小时的定时检查仍会按 ARI 与本地阈值续期；剩余不超过 72 小时、证书缺失或校验失败时，安装也会回退原签发路径。受管证书和自备证书都不需要因为本版升级而手工删除。
 
 ```bash
 sudo journalctl -u onevpn-renew.service -n 60 --no-pager
@@ -606,7 +608,7 @@ sudo onevpn check
 
 **首次安装等了几十秒，是否需要重新运行？** 先看当前进度。脚本会分阶段显示连接、地址验证、等待签发、下载和校验结果，等待期间每 10 秒报告一次。证书和私钥加载成功后才会启动节点和自检。获取签发机构目录时遇到临时网络故障，会在下单前自动重试一次。单次 HTTP 请求限时 30 秒，签发轮询窗口 120 秒，整个证书操作最多等待约 4 分钟。出现错误时按提示排查，避免反复申请。
 
-**遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方与首页一致的当前安装入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。需要固定版本时，请先下载并核对本版安装包，再执行 `sudo bash OneVPN.sh`。
+**遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方与首页一致的当前安装入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。需要固定版本时，请先下载并核对本版安装包，再执行 `sudo bash OneVPN.sh`。v2.8.4 的本地阈值和升级复用不会通过新 ACME 账户、更改主机或系统时钟绕过限流；收到 `Retry-After` 仍应等待。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
