@@ -14,6 +14,7 @@ import experiment as ex
 import experiment_report as audit
 import focused_report as focused
 import focused_trials
+from workers271 import RECOMMENDED_WORKERS
 import test_experiment_report270 as baseline
 
 
@@ -21,10 +22,16 @@ def digest(name):
     return hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
 
 
-def environment(seed, **fields):
+def environment(seed, *, historical=False, **fields):
     fixture = baseline.Analysis()
     fixture.setUp()
     env = dict(fixture.environment, seed=seed, worker_sha256=digest("experiment_lab.py"), **fields)
+    if historical:
+        env.update(version="v2.7.1", worker_sha256=RECOMMENDED_WORKERS["tests/experiment_lab.py"],
+                   groups=ex.settings(anytls271=True))
+        env["profile_digest"] = ex.digest(env["groups"])
+        for name in ("hysteria", "xray"):
+            env["binaries"].pop(name)
     env["config"] = ex.digest({k: v for k, v in env.items() if k not in ("event", "config")})
     env["readiness_sha256"] = digest("smoke.py")
     return env
@@ -80,6 +87,9 @@ class Focused(unittest.TestCase):
                 env = dict(environment(seed, study=spec), readiness_sha256=stamp)
                 if stamp == pinned:
                     for row in (app, env):
+                        row["version"] = "v2.7.1"
+                        for name in ("hysteria", "xray"):
+                            row["binaries"].pop(name)
                         row["groups"] = ex.settings(previous=True)
                         row["profile_digest"] = ex.digest(row["groups"])
                         row["worker_sha256"] = evidence.WORKERS["tests/experiment_lab.py"]
@@ -102,7 +112,8 @@ class Focused(unittest.TestCase):
                             list(focused.compact(path, "probe", "MIHOMO", True, release=release))
 
     def test_recommended_trials_cannot_be_relabelled(self):
-        app = dict(environment(274), engine="MIHOMO", repeats=3, application_sha256=digest("application_vm.py"))
+        app = dict(environment(274, historical=True), engine="MIHOMO", repeats=3, application_sha256=digest("application_vm.py"))
+        app["readiness_sha256"] = RECOMMENDED_WORKERS["tests/smoke.py"]
         apps.environment(app, "MIHOMO", 3, release=True, recommended=True)
         with self.assertRaisesRegex(ValueError, "unexpected application environment"):
             apps.environment(app, "MIHOMO", 3, release=True)
@@ -111,7 +122,8 @@ class Focused(unittest.TestCase):
                              "MIHOMO", 3, release=True, recommended=True)
         kind = "recommended-fallback"
         spec, seed, case = next(focused_trials.cases(kind, "MIHOMO"))
-        env = environment(seed, study=spec)
+        env = environment(seed, study=spec, historical=True)
+        env["readiness_sha256"] = RECOMMENDED_WORKERS["tests/smoke.py"]
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)/"partial.jsonl"
             start = dict(case, config=env["config"], version=env["version"], event="start", attempt=1)

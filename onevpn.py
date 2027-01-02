@@ -39,12 +39,13 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.7.1"
-MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
+VERSION = "v2.8.0"
+MODULES = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
-CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
+CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss",
+                                    *(n for n in p.PROTOCOLS if n != "xhttp"), "xhttp")))
 POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client",
                "client_ipv6")
 
@@ -67,7 +68,7 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
-                        help="新装推荐 4 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
+                        help="新装推荐 5 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 14 个。升级保留当前协议")
     naive = deploy.add_mutually_exclusive_group()
     naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、FlClash 0.9.7+ 或 Mihomo 1.19.36+）")
     naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用监听和密码，链接不变")
@@ -464,6 +465,7 @@ def check_params(args, old):
     for legacy in ("web_h3", "naive", "naive_port"):
         cfg.pop(legacy, None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
+    cfg["ports"].setdefault("xhttp", p.PORTS["xhttp"])
     selected = select_nodes(args, old)
     custom = args.mode == "custom" or args.only not in (None, "all")
     if selected.count("naive") > 1 or (custom and args.no_naive and "naive" in selected):
@@ -925,9 +927,21 @@ def install_files(binaries):
     _, files = portal.plan(DATA / "managed.json", LIVE / "web.json", CLI.is_file())
     portal.ROOT.mkdir(mode=0o755, exist_ok=True)
     portal.ROOT.chmod(0o755)
-    for name in release.PACKAGES:
+    manifest = DATA / "managed.json"
+    owned = json.loads(manifest.read_bytes()).get("_programs", {}) if manifest.exists() else {}
+    for name in (*release.PACKAGES, *release.OPTIONAL):
         for suffix in ("", ".sha256"):
-            files.append((BIN / (name + suffix), binaries / (name + suffix), None))
+            target, source = BIN / (name + suffix), binaries / (name + suffix)
+            if name in release.OPTIONAL:
+                if not source.exists() and str(target) not in owned:
+                    continue
+                if target.is_symlink() or target.exists() and deployment.fingerprint(target) != owned.get(str(target)):
+                    raise RuntimeError(f"无法确认 {target} 归属或文件已被修改。")
+                if not source.exists():
+                    if target.exists():
+                        files.append((target, None, None))
+                    continue
+            files.append((target, source, None))
     for name in MODULES:
         code = (SOURCE / name).read_text(encoding="utf-8")
         compile(code, name, "exec")
@@ -1011,7 +1025,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         log = deployment.prepare(candidate, install_files(binaries) if install else [], udp,
                                  web_only=web_only, content_only=not install)
         changed = {Path(item["target"]) for item in log.get("files", ())}
-        reuse_core = reuse_core and not changed.intersection({BIN / "sing-box", UNITS / CORE})
+        reuse_core = reuse_core and not changed.intersection({
+            BIN / "sing-box", BIN / "xray", BIN / "hysteria", APP / "core.py", UNITS / CORE})
         reuse_web = reuse_web and not changed.intersection({BIN / "caddy", UNITS / WEB, APP / "downloads.py",
                                                             UNITS / svc.DOWNLOAD_SOCKET, UNITS / svc.DOWNLOAD_SERVICE})
         deployment.publish(log)
@@ -1385,7 +1400,9 @@ def install_plan(args, previous, limited=False, credentials=None):
     if args.plan:
         certificate_inputs(cfg, limited)
         if not limited:
-            release.preview(args.cache, BIN)
+            release.preview(args.cache, BIN, cfg["nodes"])
+    if "xhttp" in cfg["nodes"]:
+        print("VLESS XHTTP 使用独立的 TCP 端口。升级后请刷新原 clash.yaml 订阅。")
     if cfg.get("naive"):
         print("主订阅将包含 NaiveProxy 的 Naive HTTPS 和 Naive QUIC。Windows 和 Android 推荐 OneClash。"
               "FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
@@ -1525,7 +1542,7 @@ def execute_command(args, resources):
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
         binaries = Path(resources.enter_context(staging()))
-        release.install_bins(binaries, args.cache, reuse=BIN)
+        release.install_bins(binaries, args.cache, reuse=BIN, nodes=cfg["nodes"])
         temporary = exposure.challenge_rules(svc.ports_for(cfg), network_docs)
         if temporary:
             resources.enter_context(deployment.challenge(temporary))

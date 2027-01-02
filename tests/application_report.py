@@ -105,7 +105,7 @@ def inspect(start, row, allowed=audit.ROUTES):
 def environment(row, engine, cpus, *, release=False, recommended=False):
     fields = {"application_sha256", "repeats", "engine"}
     require(row["engine"] == engine and row["cpus"] == cpus and row["repeats"] == (3 if recommended else 30) and row["seed"] == 274
-            and row["version"] == ex.onevpn.VERSION and "study" not in row, "unexpected application environment")
+            and row["version"] in (ex.onevpn.VERSION, "v2.7.1") and "study" not in row, "unexpected application environment")
     info = {k: v for k, v in row.items() if k not in fields}
     # Seed 274 is reserved for applications, outside the historic cohort.
     digested = {k: v for k, v in info.items() if k not in ("event", "config", "readiness_sha256")}

@@ -27,10 +27,11 @@ NODES = {
     "https": (14443, "tcp", "HTTPS CONNECT"),
     "wg": (51820, "udp", "WireGuard"),
     "ovpn": (1194, "udp", "OpenVPN"),
+    "xhttp": (15443, "tcp", "VLESS XHTTP"),
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("reality", "hy2")
-RECOMMENDED = ("reality", "anytls", "hy2")
+RECOMMENDED = ("reality", "anytls", "hy2", "xhttp")
 # Keep the stable protocol table and state readable by v2.5.6 on downgrade.
 # One listener exposes two transports in the same subscription.
 PROTOCOLS = {**{k: v[2] for k, v in NODES.items()}, "naive": "NaiveProxy"}
@@ -38,7 +39,7 @@ DEFAULT_PROTOCOLS = (*RECOMMENDED, "naive")
 NAIVE_NAMES = {"naive-https": "Naive HTTPS", "naive-quic": "Naive QUIC"}
 # Prefer both Naive transports when present. The fallback order is independent
 # of the manual selector and URL-test order. Exclusions still apply per export.
-STABLE_ORDER = ("naive-https", "naive-quic", "reality", "trojan", "anytls", "hy2",
+STABLE_ORDER = ("naive-https", "naive-quic", "reality", "trojan", "anytls", "xhttp", "hy2",
                 "tuic", "snell", "ss", "vless", "vmess", "wg", "ovpn", "https")
 CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
               "cloudflare": "https://cp.cloudflare.com/generate_204"}
@@ -263,7 +264,7 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
     """Only create identities when first selected. Reuse saved keys across mode changes."""
     cred = existing if existing is not None else {"token": secrets.token_urlsafe(32), "uuid": {}, "pw": {}}
     for name in nodes:
-        if name in ("reality", "tuic", "vless", "vmess") and name not in cred["uuid"]:
+        if name in ("reality", "tuic", "vless", "vmess", "xhttp") and name not in cred["uuid"]:
             cred["uuid"][name] = str(uuid.uuid4())
         if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https", "naive") and name not in cred["pw"]:
             cred["pw"][name] = secrets.token_urlsafe(24)
@@ -333,6 +334,14 @@ def server_and_clients(settings, cred, cert, key):
             client.update(type="vless", uuid=ids[name], flow=FLOW, network="tcp", tls=True,
                           servername=host, **{"client-fingerprint": "chrome", "packet-encoding": "xudp",
                           "reality-opts": {"public-key": r["public"], "short-id": cred["short_id"]}})
+        elif name == "xhttp":
+            path = "/xhttp"
+            server.update(type="vless", users=[{"uuid": ids[name]}],
+                          tls={**tls, "alpn": ["h2", "http/1.1"]},
+                          transport={"type": "xhttp", "path": path})
+            client.update(type="vless", uuid=ids[name], tls=True, servername=host, network="xhttp",
+                          alpn=["h2"], **{"xhttp-opts": {"path": path, "mode": "auto"},
+                                          "packet-encoding": "xudp", "skip-cert-verify": False})
         elif name in ("hy2", "tuic"):
             kind = "hysteria2" if name == "hy2" else "tuic"
             user = {"password": pw[name]}

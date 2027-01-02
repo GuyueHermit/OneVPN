@@ -6,7 +6,7 @@
 
 | 我要做什么 | 从哪里开始 |
 | --- | --- |
-| 升级、恢复或退回旧版 | [v2.7.1 升级和回退](v2.7.1/release.md) · [恢复中断的更新](../TESTING.md#恢复中断的更新) |
+| 升级、恢复或退回旧版 | [v2.8.0 升级和回退](v2.8.0.md) · [恢复中断的更新](../TESTING.md#恢复中断的更新) |
 | 检查连接、管理安装包缓存 | [只读诊断](#只读诊断) · [安装包缓存](#安装包缓存) |
 | 选择节点、端口和防火墙规则 | [安装模式](#安装模式) · [协议和端口](#协议和端口) · [入站规则与端口跳跃](#需要开放的端口) |
 | 使用或停用 NaiveProxy、回退版本 | [NaiveProxy](#naiveproxy) |
@@ -20,13 +20,13 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.7.1 发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.7.1) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.8.0 发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.8.0) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 4 个协议时，才选 `2` 或在安装 v2.7.1 后执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 5 个协议时，才选 `2` 或在安装 v2.8.0 后执行 `sudo onevpn install --mode recommended`。
 
 安装前可运行 `sudo bash OneVPN.sh --plan`。预览会列出端口交接、候选节点、可复用的程序和需要准备的归档。非管理员无法核实的项目会标明。安装器还要核对进程、实际加载的配置和 systemd 服务定义。仅设置受支持的资源上限可继续。遇到改变执行命令、身份或凭据的附加定义，先核对管理员配置。同一端口需要在网页和代理之间交接时，程序会安排先释放再绑定，现有连接可能短暂中断。
 
@@ -37,15 +37,19 @@
 | 输入 | 模式 | 启用的节点 |
 | --- | --- | --- |
 | `1` | 精简（2 个） | VLESS REALITY Vision、Hysteria 2 |
-| `2` | 推荐（新装默认，4 个协议） | VLESS REALITY Vision、AnyTLS、Hysteria 2、NaiveProxy（HTTPS 和 QUIC） |
+| `2` | 推荐（新装默认，5 个协议） | VLESS REALITY Vision、AnyTLS、Hysteria 2、VLESS XHTTP、NaiveProxy（HTTPS 和 QUIC） |
 | `3` | 自定义 | 按提示输入编号，用空格或逗号隔开。例如 `1,2` 只启用 Hysteria 2 和 VLESS REALITY Vision |
 | `4` | 保留当前协议（升级默认） | 沿用上次选择的节点，包括旧版精简模式的协议组合 |
 
-精简模式提供一个 TCP 节点和一个 UDP 节点。Trojan TLS、TUIC v5、Snell v6 和 Shadowsocks 2022 都可以在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 13 个协议、14 个节点，使用 `--mode full` 或 `--only all`。加上 `--no-naive` 则只启用原来的 12 个协议。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
+精简模式提供一个 TCP 节点和一个 UDP 节点。Trojan TLS、TUIC v5、Snell v6 和 Shadowsocks 2022 都可以在自定义模式中选择。例如，`--only reality,hy2,snell,ss` 可安装旧版精简模式的 4 个节点。要启用全部 14 个协议、15 个节点，使用 `--mode full` 或 `--only all`。加上 `--no-naive` 则只启用其余 13 个协议。Snell v6 和 Shadowsocks 2022 导入后可以独立于公网证书工作，HTTPS 订阅仍需要有效证书。
 
 **直接切换到精简模式**，执行 `sudo onevpn install --mode lite`，然后刷新设备上的订阅。
 
 切换模式会重建节点、原生配置和订阅，重启服务并检查停用的端口。安装器会列出不再使用的端口，方便核对云安全组和主机防火墙。请确认没有其他服务需要相应规则后再移除，注意 TCP 和 UDP 分别核对。已有身份保存在仅 root 可读的状态文件中，重新启用时可以复用。首次安装只生成所选协议的密钥。需要撤销旧凭据时使用 `sudo onevpn rotate-all`，并重新导入新链接。
+
+## 添加 XHTTP
+
+推荐模式包含 XHTTP。普通升级仍保留已选协议。参考[升级步骤](v2.8.0.md#升级)添加节点，放行安装结果列出的 TCP 端口，再刷新原订阅。XHTTP 与 VLESS WS、REALITY 各用独立的身份和端口。Hysteria 2 保留已有密码与跳跃范围。
 
 ## 从 Trojan 切换到 AnyTLS
 
@@ -75,7 +79,7 @@
 
 新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 版本已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议。自定义列表按本次选择生效。
 
-| 想完成的操作 | 已安装 v2.7.1 后执行 |
+| 想完成的操作 | 已安装 v2.8.0 后执行 |
 | --- | --- |
 | 预览添加 Naive 的端口和容量 | `sudo onevpn install --plan --naive` |
 | 保留现有协议并添加 Naive | `sudo onevpn install --naive` |
@@ -84,9 +88,9 @@
 | 仅轮换主账号和所有设备的 Naive 密码，保留链接 | `sudo onevpn rotate-node naive` |
 | 移除 Naive 监听、密码和两个节点，地址不变 | `sudo onevpn install --no-naive` |
 
-第一次从其他版本升级到 v2.7.1 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
+第一次从其他版本升级到 v2.8.0 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
-安装后运行 `sudo onevpn url`，独立设备用 `sudo onevpn device url 设备名`。每个身份只有一条以 `clash.yaml` 结尾的订阅。启用 Naive 时，推荐模式的 5 个节点全部写入这份配置。使用过 Beta 专用地址的设备需要重新导入。
+安装后运行 `sudo onevpn url`，独立设备用 `sudo onevpn device url 设备名`。每个身份只有一条以 `clash.yaml` 结尾的订阅。启用 Naive 时，推荐模式的 6 个节点全部写入这份配置。使用过 Beta 专用地址的设备需要重新导入。
 
 [FlClash 0.9.7](https://github.com/concord-net/FlClash/releases/tag/v0.9.7) 使用的 [Concord](https://github.com/concord-net/concord/blob/main/docs/compatibility.md) 读取 `quic`，而 [Mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 读取 `protocol`。同一节点同时声明两者，避免因客户端自定义 User-Agent 而用错传输。Concord 可能提示忽略 `protocol`，实际使用的传输由 `quic` 决定。若提示未知节点类型或整份订阅导入失败，请先更新内核。
 
@@ -228,7 +232,7 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 ## 自动优选与续期
 
-- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。首选恢复后，新连接可以切回。
+- **稳定优先（默认）。** [Fallback](https://wiki.metacubex.one/config/proxy-groups/fallback/) 按组内顺序选择第一个可用节点。推荐模式依次使用 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → XHTTP → Hysteria 2**。Naive HTTPS 使用 TCP，Naive QUIC 使用同一端口的 UDP。两条线路都不可用时再尝试其余协议。未启用或未参与健康检查的协议会跳过。首选恢复后，新连接可以切回。
 - **自动优选（延迟优先）。** [URL Test](https://wiki.metacubex.one/config/proxy-groups/url-test/) 根据延迟选线，容差 15 毫秒。测速结果不代表下载带宽。
 - **故障切换。** 自动组不含 DIRECT。所选节点故障后，新连接可以改走其他可用节点，现有连接可能需要重连。同一台服务器的所有协议共用上游网络，整机宕机或本地断网时仍可能中断。
 - **证书续期。** 一个公网 IP 的单张证书有效期为 [160 小时](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)。服务会提前检查和续期，无需每周重装。请保持安装时选定的验证端口畅通。自备证书仍由你原先的签发工具负责续期。
@@ -239,10 +243,10 @@ OneVPN 仅为本机目的地址创建独立的 `inet onevpn_hy2` 转发表。核
 
 | 安装参数 | 自动组使用的节点 |
 | --- | --- |
-| `--health-check default` | 只使用订阅中已启用的推荐协议。精简模式有 2 个候选，推荐和完整模式的主订阅各有 5 个 |
+| `--health-check default` | 只使用订阅中已启用的推荐协议。精简模式有 2 个候选，推荐和完整模式的主订阅各有 6 个 |
 | `--health-check reality,naive` | 检测 REALITY 和两个 Naive 节点，只包含已启用的协议 |
 | `--health-check off` | 不生成自动测速组，只能手选 |
-| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的主订阅有 13 个候选 |
+| `--health-check all` | 沿用旧版范围。有支持 UDP 的节点时，纯 TCP 的 HTTPS CONNECT 只供手选。完整模式的主订阅有 14 个候选 |
 | `--health-check hy2,tuic` | 只使用指定的已启用节点。可替换为[协议表](#协议和端口)中的其他节点标识，用英文逗号分隔 |
 
 主订阅和独立设备订阅各自筛选候选节点。HTTPS CONNECT 只有在它是该配置的唯一节点时才可参加自动测速。如果没有符合条件的节点，就只生成手选组。例如只安装了 Snell v6 和 Shadowsocks 2022 时，默认只可手选。停用最后一个符合自定义策略的节点后，原偏好仍保留。安装预览列出受影响的主账号和独立设备，恢复对应协议后可再次使用。要重新跟随推荐范围，可选 `--health-check default`。
@@ -304,7 +308,7 @@ OneClash 的网页分段下载只使用当前站点。Windows Chrome 和 Edge �
 
 小火箭的「首页 → Subscribe」主要用于添加服务器。仅添加服务器不会启用 OneVPN 分流，需同时选用相应的配置。旧配置提示 `cn.mrs` 无法连接或显示 0/4 时，先更新远程配置，再点「编译配置」。若仍指向 GitHub，请用通用链接重新导入。核对「规则集 URL」达到 4/4，关闭广告过滤时为 3/3。若设备曾设置强制全局代理或直连，请切回「配置」路由。远程配置刷新由小火箭的配置更新设置管理。[社区手册](https://github.com/LOWERTOP/Shadowrocket/wiki#配置文件)介绍了含节点的 Clash YAML 导入方式。
 
-同一身份在不同客户端收到的 YAML 内容完全一致。主账号在精简、推荐、完整模式下默认包含 **2、5、14 个节点**。已启用的 Naive、OpenVPN 和其他节点都原样保留。独立设备只包含支持独立身份的节点。客户端实际支持的协议、分流、广告过滤、DNS 和自动测速能力可能不同。
+同一身份在不同客户端收到的 YAML 内容完全一致。主账号在精简、推荐、完整模式下默认包含 **2、6、15 个节点**。已启用的 Naive、OpenVPN 和其他节点都原样保留。独立设备只包含支持独立身份的节点。客户端实际支持的协议、分流、广告过滤、DNS 和自动测速能力可能不同。
 
 链接等同于个人访问凭据，请保密，避免发往在线订阅转换网站。原版 Clash 无法使用全部协议。Mihomo v1.19.35 会拒绝含 Naive 的配置，建议使用 OneClash、FlClash 0.9.7 或支持 Naive 的 Mihomo v1.19.36 及以上版本。若提示未知类型，请优先核对订阅和内核版本。
 
@@ -336,7 +340,8 @@ sudo onevpn cache quota 1024         # 恢复默认预算
 | 节点 | 命令名称 | 新装端口 | 说明 |
 | --- | --- | --- | --- |
 | VLESS REALITY Vision | `reality` | TCP 随机 | XTLS Vision、XUDP |
-| Hysteria 2 | `hy2` | UDP 随机 | QUIC、TLS |
+| Hysteria 2 | `hy2` | UDP 随机 | 官方 Hysteria 2，QUIC、TLS |
+| VLESS XHTTP | `xhttp` | TCP 随机 | Xray-core，TLS、HTTP/2、XUDP |
 | TUIC v5 | `tuic` | UDP 随机 | QUIC，关闭 0-RTT |
 | Trojan TLS | `trojan` | TCP 随机 | 独立随机密码 |
 | Shadowsocks 2022 | `ss` | TCP/UDP 随机 | BLAKE3 AES-256-GCM |
@@ -350,7 +355,7 @@ sudo onevpn cache quota 1024         # 恢复默认预算
 | NaiveProxy | `naive` | TCP/UDP 同号随机 | HTTPS、QUIC，随主订阅导入 |
 | 订阅服务 | `web` | 优先 TCP 443 | HTTPS 订阅、客户端安装包下载与测速 |
 
-这是面向 Mihomo 的个人节点组合。VLESS 提供两种传输配置。WireGuard 和 OpenVPN 使用用户态协议栈，适合一般 TCP/UDP 上网，未配置站点互联、内网访问或完整的三层路由。项目不安装 IPsec/IKEv2、L2TP、PPTP 等服务，可为自己的设备单独发放订阅。
+这是面向 Mihomo 的个人节点组合。VLESS 提供 REALITY Vision、WebSocket 和 XHTTP 三种配置。WireGuard 和 OpenVPN 使用用户态协议栈，适合一般 TCP/UDP 上网，未配置站点互联、内网访问或完整的三层路由。项目不安装 IPsec/IKEv2、L2TP、PPTP 等服务，可为自己的设备单独发放订阅。
 
 ## 独立设备订阅
 
@@ -362,7 +367,7 @@ sudo onevpn device list
 sudo onevpn device url phone
 ```
 
-- 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、AnyTLS、HY2 和 NaiveProxy。可选的 Trojan、TUIC、VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。添加设备时需至少保留一个支持独立身份的常规协议。
+- 设备订阅复用现有端口，每台设备有独立令牌和认证信息。推荐模式提供 REALITY、AnyTLS、HY2、XHTTP 和 NaiveProxy。可选的 Trojan、TUIC、VMess、VLESS WS、HTTPS CONNECT 和 WireGuard 也支持独立身份。WireGuard 为每台设备分配独立密钥和隧道地址。添加设备时需至少保留一个支持独立身份的常规协议。
 - 为避免共享主订阅的密钥，额外设备订阅不包含 Snell、SS 2022 或 OpenVPN。主订阅继续包含所有已选择的节点。最多 32 台额外设备，实际数量还受[单服务凭据容量](https://manpages.ubuntu.com/manpages/noble/man5/systemd.exec.5.html)限制。`sudo onevpn device list` 显示设备数、订阅与服务配置大小、可用余量。两项服务分别按最终写入的 UTF-8 字节数校验，计入凭据名称并各预留 8 KiB。超出预算时保留当前运行配置。
 - `device list` 还会估算剩余台数。切换模式前可运行 `sudo onevpn install --plan --mode full` 预览。估算使用当前证书或示例长度，针对新增协议使用固定长度的模拟字段，不生成密钥。实际结果会随证书、端口、设备名和例外列表变化。多设备可复用相同分流和 DNS 配置，链接与节点认证信息仍按设备隔离。
 - `sudo onevpn device rotate phone` 更新指定设备的链接和密钥，`sudo onevpn device remove phone` 撤销该设备。之前用过主链接的设备仍可能持有主凭据。
@@ -370,11 +375,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.0/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh -o OneVPN.sh
-echo '6b3704eb590ad99956f6f8d6b73d4bb79b1aa6fd975a9bc27ac83c2c142ece0a  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.0/OneVPN.sh -o OneVPN.sh
+echo '6f51bfb7c4331b2fd0dab8dba91a2b827f42655d1978d1f0079e429983144b8a  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -404,7 +409,7 @@ sudo bash OneVPN.sh --host vpn.example.com \
 
 ### 重新部署或换端口
 
-重复运行安装脚本会沿用上次的主机、证书模式、可用端口和凭据。**升级直接回车保留当前协议**。无交互终端或使用 `--accept-tos`、`--cert`、`--port`、`--acme`、`--plan` 跳过协议菜单时，未指定 `--mode` 或 `--only` 则新装默认推荐模式，升级保留当前协议。`--naive` 和 `--no-naive` 可以单独开关 NaiveProxy。指定 `--mode full` 或旧参数 `--only all` 可选择全部 13 个协议。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
+重复运行安装脚本会沿用上次的主机、证书模式、可用端口和凭据。**升级直接回车保留当前协议**。无交互终端或使用 `--accept-tos`、`--cert`、`--port`、`--acme`、`--plan` 跳过协议菜单时，未指定 `--mode` 或 `--only` 则新装默认推荐模式，升级保留当前协议。`--naive` 和 `--no-naive` 可以单独开关 NaiveProxy。指定 `--mode full` 或旧参数 `--only all` 可选择全部 14 个协议。保留以前的端口覆盖值，若要恢复默认端口需用 `--port` 显式指定。更换域名或 IP 后请重新导入新链接与 OpenVPN 配置。切换到自动签发时使用 `--acme --accept-tos`。
 
 ```bash
 sudo onevpn install --mode full --port reality=9444
@@ -414,11 +419,13 @@ sudo onevpn url
 
 ### 服务器无法直接下载软件包
 
-在可以联网的电脑上从下列官方发布页下载对应架构的三个 Linux 压缩包，保持原文件名，上传到服务器同一个目录。将文件名中的 `amd64` 按需换为 `arm64`。
+在可以联网的电脑上下载对应架构的 Linux 文件，保持原文件名，上传到同一个目录。Hysteria 和 Xray 仅在启用对应协议时才需要。arm64 主机将文件名中的 amd64 改成 arm64，Xray 请选择 Xray-linux-arm64-v8a.zip。
 
 | 上游版本 | x86_64 文件名 |
 | --- | --- |
-| [sing-box 1.14.10](https://github.com/SagerNet/sing-box/releases/tag/v1.14.10) | `sing-box-1.14.10-linux-amd64.tar.gz` |
+| [sing-box 1.14.13](https://github.com/SagerNet/sing-box/releases/tag/v1.14.13) | `sing-box-1.14.13-linux-amd64.tar.gz` |
+| [Hysteria 2.14.2](https://github.com/HyNetworks/hysteria/releases/tag/app%2Fv2.14.2) | `hysteria-linux-amd64` |
+| [Xray-core 26.12.31](https://github.com/XTLS/Xray-core/releases/tag/v26.12.31) | `Xray-linux-64.zip` |
 | [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9) | `caddy_2.11.9_linux_amd64.tar.gz` |
 | [lego 5.10.3](https://github.com/go-acme/lego/releases/tag/v5.10.3) | `lego_v5.10.3_linux_amd64.tar.gz` |
 
@@ -577,7 +584,7 @@ sudo onevpn doctor --client /path/to/client.json --json
 - **自动续期**由 `onevpn-renew.timer` 执行，每 6 小时检查一次，另加最多 15 分钟的随机延迟。lego 根据证书有效期和 CA 建议的窗口决定续期时间。失败后每 30 分钟重试，3 小时内最多启动 3 次，此后等下一轮。关机期间错过的定时检查会在开机后补跑。续期成功后订阅地址和节点凭据不变，应用证书时服务会短暂重启。自备证书由原签发工具续期，本项目只负责读取并应用变化。
 - **长期运行**需要稳定的 IP 或正确的域名解析、可用的公网验证端口、出站网络、准确的系统时间以及正常工作的 systemd 定时器。若验证一直失败直到旧证书过期，HTTPS 订阅和使用该证书的节点会受影响。修复网络或端口后可用 `sudo onevpn renew` 立即检查，再用 `sudo onevpn check` 验证。服务器安全更新与内核升级仍需安排。
 - **独立的 OpenVPN 身份**每 5 年在到期前最后 24 小时自动重新生成，只有 OpenVPN 节点会变化。请开启 Mihomo 客户端的订阅自动更新。独立使用原生 OpenVPN 时，届时要重新导入 `client.ovpn`。普通 HTTPS 证书续期无需重新导入。
-- Caddy 与 sing-box 以不同的 systemd 动态用户运行，通过只读凭据读取配置。更新先用候选程序校验。切换失败会联合恢复程序、管理命令、服务定义、配置、凭据与本次 UDP 调整，再检查旧服务。本版创建的 UFW 与跳跃规则一并回滚。系统依赖包、外部签发证书和云安全组单独管理。
+- Caddy 与代理服务以不同的 systemd 动态用户运行，通过只读凭据读取配置。更新先用候选程序校验。切换失败会联合恢复程序、管理命令、服务定义、配置、凭据与本次 UDP 调整，再检查旧服务。本版创建的 UFW 与跳跃规则一并回滚。系统依赖包、外部签发证书和云安全组单独管理。
 - 存在待确认的内核试启动时，先确认或回退内核再升级。遇到“联合回滚失败”时请保留 `/var/lib/onevpn/.transaction`，按[恢复说明](../TESTING.md#恢复中断的更新)处理。
 - 订阅默认仅本机监听混合端口 7890。自动测速默认使用 `https://www.gstatic.com/generate_204`，可按[自动测速设置](#自动测速设置)切换。服务端收到域名时使用 Cloudflare DoH，失败时可转到 Google DoH，并拒绝访问私有地址、部分保留地址以及目的端口 25。Mihomo 的 WireGuard、OpenVPN 节点在隧道内使用 1.1.1.1 和 8.8.8.8 解析远端域名。单独导入的原生 `wg.conf`、`client.ovpn` 沿用 1.1.1.1 和 9.9.9.9，不包含 Mihomo 分流规则。
 
@@ -619,4 +626,4 @@ sudo journalctl -u onevpn-core -u onevpn-web -u onevpn-renew -n 80 --no-pager
 sudo systemctl list-timers onevpn-renew.timer
 ```
 
-更多验证方法见 [测试说明](../TESTING.md)。协议配置可参阅 [Mihomo 节点文档](https://wiki.metacubex.one/config/proxies/)、[sing-box 入站文档](https://github.com/SagerNet/sing-box/tree/v1.14.10/docs/configuration/inbound) 和 [隧道端点文档](https://github.com/SagerNet/sing-box/tree/v1.14.10/docs/configuration/endpoint)。
+更多验证方法见 [测试说明](../TESTING.md)。协议配置可参阅 [Mihomo 节点文档](https://wiki.metacubex.one/config/proxies/)、[sing-box 入站文档](https://github.com/SagerNet/sing-box/tree/v1.14.13/docs/configuration/inbound) 和 [隧道端点文档](https://github.com/SagerNet/sing-box/tree/v1.14.13/docs/configuration/endpoint)。

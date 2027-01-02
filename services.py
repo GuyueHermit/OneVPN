@@ -13,6 +13,7 @@ import ssl
 import subprocess
 import time
 from pathlib import Path
+import core
 import firewall
 import kernel
 import portal
@@ -38,11 +39,13 @@ CREDENTIALS = "$" + "{CREDENTIALS_DIRECTORY}"
 def service(which):
     web = which == WEB
     config = "web.json" if web else "server.json"
-    cmd = "caddy run --config" if web else "sing-box run -c"
+    cmd = (f"{BIN}/caddy run --config {CREDENTIALS}/web.json" if web else
+           f"/usr/bin/python3 -IB {APP}/core.py run {CREDENTIALS}/server.json {BIN}")
+    kill = "" if web else "\nKillMode=mixed"
     name = which.removesuffix(".service")
     return f"""{MARKER}
 [Unit]
-Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
+Description=OneVPN {"subscription (Caddy)" if web else "VPN transports"}
 ConditionPathExists=!{DATA}/removal.json
 ConditionPathExists=|!{DATA}/.transaction/pending.json
 ConditionPathExists=|!{DATA}/.transaction/revoking
@@ -57,7 +60,7 @@ RuntimeDirectoryMode=0700
 WorkingDirectory=/run/{name}
 Environment=HOME=/run/{name}
 LoadCredential={config}:{LIVE}/{config}
-ExecStart={BIN}/{cmd} {CREDENTIALS}/{config}
+ExecStart={cmd}{kill}
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20
@@ -207,6 +210,7 @@ def active(unit):
 
 
 PROC = Path("/proc")
+PYTHON = Path("/usr/bin/python3")
 RUNTIME_ISSUES = {"unit": "服务定义被改动或尚未重新加载", "binary": "运行程序与磁盘版本不同",
                   "credential": "运行中加载的凭据与目标配置不同", "disk": "磁盘配置与候选配置不同",
                   "inactive": "服务未运行", "changed": "核对期间进程发生变化",
@@ -244,9 +248,27 @@ def resource_limits(name):
         return False
 
 
+def children(proc):
+    # All engine processes are spawned from the supervisor's main thread.
+    return [PROC / pid for pid in (proc / "task" / proc.name / "children").read_text().split()]
+
+
+def matches_programs(proc, unit, binaries, expected):
+    if unit == WEB:
+        return (proc / "exe").samefile(binaries / "caddy")
+    command = (proc / "cmdline").read_bytes().split(b"\0")
+    if not (proc / "exe").samefile(PYTHON) or command[1:4] != [
+            b"-IB", os.fsencode(APP / "core.py"), b"run"]:
+        return False
+    engines = children(proc)
+    required = core.programs(json.loads(expected))
+    return len(engines) == len(required) and all(
+        any((child / "exe").samefile(binaries / name) for child in engines) for name in required)
+
+
 def runtime_state(unit, candidate=None, binaries=None):
     """Use stable systemd snapshots on both sides of the process credential read."""
-    program, document = ("caddy", "web.json") if unit == WEB else ("sing-box", "server.json")
+    document = "web.json" if unit == WEB else "server.json"
     candidate, binaries = candidate or LIVE, binaries or BIN
 
     def snapshot():
@@ -272,7 +294,7 @@ def runtime_state(unit, candidate=None, binaries=None):
                 proc = PROC / pid
                 loaded = proc / "root/run/credentials" / unit / document
                 expected = (candidate / document).read_bytes()
-                if not (proc / "exe").samefile(binaries / program):
+                if not matches_programs(proc, unit, binaries, expected):
                     result = ("stale", "binary")
                 elif expected != (LIVE / document).read_bytes():
                     result = ("stale", "disk")
@@ -334,7 +356,9 @@ def service_sockets(unit):
     if not pid.isdigit() or pid == "0":
         return set()
     inodes = set()
-    for fd in Path("/proc", pid, "fd").glob("*"):
+    main = PROC / pid
+    processes = [main, *children(main)] if unit == CORE else [main]
+    for fd in (item for proc in processes for item in (proc / "fd").glob("*")):
         try:
             link = os.readlink(fd)
         except FileNotFoundError:
@@ -713,14 +737,17 @@ def validate(directory, binaries=BIN, *, readonly=False):
     env = {**os.environ, "HOME": home}
     if readonly:
         env.update(XDG_DATA_HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
-    for cmd in ([binaries / "sing-box", "check", "-c", directory / "server.json"],
-                [binaries / "caddy", "validate", "--config", directory / "web.json"]):
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
-                              env=env, cwd=directory)
-        if proc.returncode:
-            if readonly:
-                raise RuntimeError(f"{cmd[0].name} 配置未通过。")
-            (DATA / "check-error.log").write_bytes(proc.stdout)
-            raise RuntimeError(f"{cmd[0].name} 配置未通过，详见 {DATA}/check-error.log，日志可能含密钥。")
+    try:
+        core.run(json.loads((directory / "server.json").read_bytes()), binaries, check=True, env=env)
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("代理配置未通过。") from error
+    cmd = [binaries / "caddy", "validate", "--config", directory / "web.json"]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                          env=env, cwd=directory)
+    if proc.returncode:
+        if readonly:
+            raise RuntimeError("Caddy 配置未通过。")
+        (DATA / "check-error.log").write_bytes(proc.stdout)
+        raise RuntimeError(f"Caddy 配置未通过，详见 {DATA}/check-error.log，日志可能含密钥。")
     if not readonly:
         (DATA / "check-error.log").unlink(missing_ok=True)

@@ -6,7 +6,7 @@ import sys
 def bundle():
     root = Path(__file__).resolve().parent
     script = (root / "bootstrap.sh").read_text(encoding="utf-8")
-    files = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
+    files = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
              "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
              "doctor.py", "onevpn.py")
     lines = ['src=$(mktemp -d /tmp/onevpn.XXXXXXXX)',

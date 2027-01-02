@@ -16,7 +16,7 @@ import experiment_report as ar
 class Analysis(unittest.TestCase):
     def setUp(self):
         self.group = ex.settings()
-        self.environment = dict(arch="x86_64", binaries={k: "a"*64 for k in (*ex.ENGINES, "SB", "CADDY")},
+        self.environment = dict(arch="x86_64", binaries={k: "a"*64 for k in (*ex.ENGINES, "SB", "CADDY", "hysteria", "xray")},
                                 cpus=3, design=ex.DESIGN, formal_trials=ex.TOTAL, groups=self.group,
                                 kernel="6.1.0-59-cloud-amd64", limits=ex.LIMITS, profile_digest=ex.digest(self.group),
                                 python="3.11.2", seed=270, version=ex.onevpn.VERSION, worker_sha256="e"*64)

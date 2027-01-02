@@ -90,6 +90,7 @@ class Recording(unittest.TestCase):
 
     def test_independent_flags_and_old_reader(self):
         old = {k: v for k, v in self.data.environment.items() if k not in ("config", "event")}
+        old["binaries"] = {k: v for k, v in old["binaries"].items() if k not in ("hysteria", "xray")}
         previous = ex.settings(previous=True)
         old.update(version="v2.7.0", design=3, groups=previous, profile_digest=ex.digest(previous))
         old.update(config=ex.digest(old), event="environment")

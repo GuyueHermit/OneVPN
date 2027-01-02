@@ -70,13 +70,12 @@ def main():
         cli.error("binary fixture requires Linux amd64 or arm64")
     cache = root / "cache"
     cache.mkdir(exist_ok=True)
-    for name in (("caddy",) if args.browser_only else ("sing-box", "caddy")):
-        repo, version, pattern, hashes = release.PACKAGES[name]
-        url = f"https://github.com/{repo}/releases/download/v{version}/" + pattern.format(v=version, arch=arch)
-        archive = fetch(cache, url, hashes[arch], args.offline)
+    for name in (("caddy",) if args.browser_only else ("sing-box", "caddy", "hysteria", "xray")):
+        _, url, pin = release.asset(name, arch)
+        archive = fetch(cache, url, pin, args.offline)
         with tempfile.TemporaryDirectory(dir=root) as td:
             tmp = Path(td) / name
-            release.extract(archive, hashes[arch], name, tmp)
+            release.extract(archive, pin, name, tmp)
             os.replace(tmp, root / name)
     if args.browser_only:
         print("CADDY=" + str(root / "caddy"))

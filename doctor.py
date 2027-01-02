@@ -111,7 +111,8 @@ def programs(app):
     managed = json.loads((svc.DATA / "managed.json").read_bytes())
     entries = managed["_programs"]
     files = [svc.APP / name for name in app.MODULES]
-    files.extend(svc.BIN / (name + ext) for name in release.PACKAGES for ext in ("", ".sha256"))
+    nodes = json.loads((svc.LIVE / "state.json").read_bytes())["settings"]["nodes"]
+    files.extend(svc.BIN / (name + ext) for name in release.packages(nodes) for ext in ("", ".sha256"))
     files.extend(portal.ROOT / name for name in portal.ASSETS)
     for path in files:
         if path.parent.is_symlink() or not path.is_file() or deployment.fingerprint(path) != entries[str(path)]:
@@ -280,7 +281,7 @@ def checks(report, app, cfg, cred):
     trusted = files == rendered == "pass"
     def validate():
         svc.validate(svc.LIVE, readonly=True)
-        return "pass", "sing-box 和 Caddy 均接受当前配置"
+        return "pass", "已启用的代理内核和 Caddy 均接受当前配置"
     if trusted:
         test(1, "validate", "配置解析", validate, "服务可能无法重启")
     else:

@@ -69,7 +69,7 @@ def remaining(log):
 
 def program(path):
     return ((path.parent == APP and (path.suffix == ".py" or path.name == "download-quota"))
-            or (path.parent == APP / "bin" and re.fullmatch(r"(caddy|sing-box|lego)(\.sha256)?", path.name))
+            or (path.parent == APP / "bin" and re.fullmatch(r"(caddy|sing-box|lego|hysteria|xray)(\.sha256)?", path.name))
             or (path.parent == APP / "assets" and re.fullmatch(r"[0-9a-f]{64}\.(css|js|png|webp|svg|avif)", path.name)))
 
 

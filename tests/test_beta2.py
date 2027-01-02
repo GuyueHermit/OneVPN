@@ -48,11 +48,11 @@ class Naive(unittest.TestCase):
     def test_interactive_fresh_install_and_upgrade(self):
         args = app.parser().parse_args(["install"])
         default = self.setup()
-        self.assertEqual(p.protocols(default), ["reality", "anytls", "hy2", "naive"])
+        self.assertEqual(p.protocols(default), ["reality", "anytls", "hy2", "xhttp", "naive"])
         self.assertEqual(default, self.setup("--mode", "recommended"))
         # Only the actual ACME install saves the optional email address.
         self.assertEqual(default, dict(self.setup("--plan"), email=""))
-        self.assertEqual(app.mode_summary(p.protocols(default)), "推荐模式（4 个协议，5 个节点）")
+        self.assertEqual(app.mode_summary(p.protocols(default)), "推荐模式（5 个协议，6 个节点）")
         regular = self.setup("--no-naive")
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""):
             for previous, expected in ((None, default), (default, default), (regular, regular)):
@@ -68,7 +68,7 @@ class Naive(unittest.TestCase):
         full = self.setup("--mode", "full")
         self.assertEqual(full, self.setup("--only", "all"))
         self.assertCountEqual(p.protocols(full), p.PROTOCOLS)
-        self.assertEqual(len(p.protocols(full)), 13)
+        self.assertEqual(len(p.protocols(full)), 14)
         self.assertNotIn("naive_port", self.setup("--only", "all", "--no-naive"))
         self.assertEqual(p.protocols(self.setup("--mode", "lite")), list(p.LITE))
         self.assertEqual(p.protocols(self.setup("--mode", "lite", "--naive")), [*p.LITE, "naive"])
@@ -148,7 +148,7 @@ class Naive(unittest.TestCase):
                 self.assertEqual(set(docs), set(old))
                 main, before = yaml.safe_load(docs["clash.yaml"]), yaml.safe_load(old["clash.yaml"])
                 self.assertEqual(main["proxies"][:-2], before["proxies"])
-                self.assertEqual(len(main["proxies"]), 5)
+                self.assertEqual(len(main["proxies"]), 6)
                 for prop in set(main) - {"proxies", "proxy-groups"}:
                     self.assertEqual(main[prop], before[prop])
                 for group in main.get("proxy-groups", [])[1:]:
@@ -158,9 +158,9 @@ class Naive(unittest.TestCase):
                 self.assertNotIn(cred["pw"]["naive"], old["clash.yaml"])
 
     def test_candidates_follow_each_export_and_policy(self):
-        default = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "AnyTLS", "Hysteria 2"]
+        default = ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision", "AnyTLS", "VLESS XHTTP", "Hysteria 2"]
         for policy, names in (("default", default), ("all", default), ("naive", ["Naive HTTPS", "Naive QUIC"]),
-                              ("naive,reality", default[:3]), ("reality,hy2", [default[2], default[4]]), ("off", [])):
+                              ("naive,reality", default[:3]), ("reality,hy2", [default[2], default[5]]), ("off", [])):
             with self.subTest(policy=policy):
                 cfg = self.setup("--health-check", policy)
                 files = p.render(cfg, self.identity(cfg), "crt", "key")
@@ -200,7 +200,7 @@ class Naive(unittest.TestCase):
         old = self.setup("--only", "reality,trojan,hy2,naive", "--egress", "ipv4", "--client-ipv6", "dual")
         self.assertEqual(self.setup(old=old), old)
         current = self.setup("--mode", "recommended", old=old)
-        self.assertEqual(p.protocols(current), ["reality", "anytls", "hy2", "naive"])
+        self.assertEqual(p.protocols(current), ["reality", "anytls", "hy2", "xhttp", "naive"])
         self.assertEqual((current["client_ipv6"], current["egress"]), ("dual", "ipv4"))
         self.assertEqual(old["naive_port"], current["naive_port"])
         for key in ("web", "reality", "hy2"):
@@ -223,7 +223,7 @@ class Naive(unittest.TestCase):
                          ["naive-quic", "reality", "anytls", "hy2"])
         cfg = self.setup("--mode", "full", "--health-check", "all")
         groups = yaml.safe_load(p.render(cfg, self.identity(cfg), "crt", "key")["clash.yaml"])["proxy-groups"]
-        self.assertEqual(len(groups[1]["proxies"]), 13)
+        self.assertEqual(len(groups[1]["proxies"]), 14)
         self.assertEqual(groups[1]["proxies"][:2], ["Naive HTTPS", "Naive QUIC"])
         self.assertCountEqual(groups[1]["proxies"], groups[2]["proxies"])
 

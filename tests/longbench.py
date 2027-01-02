@@ -126,7 +126,9 @@ def experiment(job, baseline, row):
             row["options"] = configure(tmp, src, job)
             for file in [*tmp.iterdir(), tmp]:
                 os.chown(file, 65534, 65534)
-            sb = bench.launch(stack, pair[1]+DROP+[SB, "run", "-c", "server.json"], tmp)
+            cmd = ([SB, "run", "-c", "server.json"] if group == "V" else
+                   [sys.executable, "-IB", src / "core.py", "run", "server.json", SB.parent])
+            sb = bench.launch(stack, pair[1]+DROP+cmd, tmp)
             mi = bench.launch(stack, pair[0]+DROP+[MI, "-d", tmp, "-f", "client.yaml"], tmp)
             pids.update(sb=sb.pid, mi=mi.pid)
         if job["mode"] == "udp":

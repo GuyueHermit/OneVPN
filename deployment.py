@@ -263,10 +263,15 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False, revoke
         d = scratch[target.parent]
         new, backup = d / target.name, d / (target.name + ".original")
         if source is None:
-            if target.parent != Path("/opt/onevpn/assets") or not re.fullmatch(r"[0-9a-f]{64}\.(css|js|webp|png)", target.name):
-                raise ValueError("只允许移除已确认归属的旧门户资源。")
-            if before and before[0] != target.stem:
-                raise ValueError("门户资源内容被修改，已停止。")
+            if target.parent == Path("/opt/onevpn/bin") and re.fullmatch(r"(hysteria|xray)(\.sha256)?", target.name):
+                owned = json.loads((DATA / "managed.json").read_bytes())["_programs"]
+                if not before or owned.get(str(target)) != before:
+                    raise ValueError("可选内核文件不在安装清单内或已被修改。")
+            elif target.parent == Path("/opt/onevpn/assets") and re.fullmatch(r"[0-9a-f]{64}\.(css|js|webp|png)", target.name):
+                if before and before[0] != target.stem:
+                    raise ValueError("门户资源内容被修改，已停止。")
+            else:
+                raise ValueError("只允许移除已确认归属的旧门户资源和可选内核。")
         elif isinstance(source, Path):
             os.link(source, new)
             sync(new)

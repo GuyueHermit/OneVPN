@@ -42,6 +42,7 @@ def cases(args):
         for client in ("MIHOMO", "CONCORD"):
             flags = ["--concord"] if client == "CONCORD" else []
             for name, extra in (("smoke", ["--ip", "--recommended", "--naive", "--split-naive"]),
+                                ("device", ["--recommended", "--naive", "--device"]),
                                 ("selection", []), ("failover", ["--quick"]),
                                 ("routing", ["--snapshot", os.environ.get("RULES", "")]),
                                 ("rule_mirror", ["--snapshot", os.environ.get("RULES", "")]),
@@ -51,7 +52,8 @@ def cases(args):
                     requires += ("RULES",)
                 if name in ("cold_rules", "rule_mirror"):
                     requires += ("loopback",)
-                yield f"{name}.{client}", (*PY, f"tests/{name}.py", *flags, *extra), 420, requires
+                script = "smoke" if name == "device" else name
+                yield f"{name}.{client}", (*PY, f"tests/{script}.py", *flags, *extra), 420, requires
         yield "dns_failover", (*PY, "tests/dns_failover.py"), 300, ("yaml", "openssl", "SB", "MIHOMO", "loopback")
     elif args.group in ("vm", "long"):
         authorized = args.disposable_qemu or "--disposable-qemu" in args.operation

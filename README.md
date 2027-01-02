@@ -1,6 +1,6 @@
 # OneVPN · 一键搭建个人代理
 
-[**v2.7.1**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.7.1) · [更新与回退说明](docs/v2.7.1/release.md) · [进阶设置](docs/advanced.md) · [验收记录](docs/v2.7.1/acceptance.md)
+[**v2.8.0**](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.8.0) · [更新与回退说明](docs/v2.8.0.md) · [进阶设置](docs/advanced.md) · [验收记录](docs/v2.8.0.md#验证范围)
 
 在自己的云服务器（VPS）上安装 OneVPN，就能获得一条私密订阅链接。用浏览器打开它，选择客户端并一键导入。也可以直接粘贴到已有的客户端。默认配置包含分流、广告过滤和自动选线。
 
@@ -8,7 +8,7 @@
 
 **从旧版升级？** 每个账号和设备只保留一条以 `clash.yaml` 结尾的通用订阅。请在每台设备上刷新订阅并应用新配置，让新的 UDP 分流规则生效。仍用其他旧地址的设备请[重新导入](#升级现有服务器)。
 
-**v2.7.1** 换上手绘订阅页，改进了设备停用、故障恢复和安装包下载。连接出问题时，先在服务器运行 `sudo onevpn doctor`。默认只检查本机，不联网、不修复，也不会打印订阅链接。
+**v2.8.0** 在推荐线路中加入 VLESS XHTTP，Hysteria 2 改用官方服务端。旧用户可继续使用原订阅地址。连接出问题时，先在服务器运行 `sudo onevpn doctor`。默认只检查本机，不联网、不修复，也不会打印订阅链接。
 
 **已经拿到链接？** 直接跳到[第三步，下载客户端或导入订阅](#第三步-在电脑或手机上导入订阅)。
 
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 | 屏幕上的提示 | 它有什么用 | 第一次怎么选 |
 | --- | --- | --- |
-| 选择安装模式 | 决定有几条连接方式可供切换，客户端里叫「节点」 | **直接回车**用推荐的 4 个协议、5 个节点。输入 `1` 只装 2 个，输入 `3` 自己挑 |
+| 选择安装模式 | 决定有几条连接方式可供切换，客户端里叫「节点」 | **直接回车**用推荐的 5 个协议、6 个节点。输入 `1` 只装 2 个，输入 `3` 自己挑 |
 | 检测到公网 IP，或请输入服务器公网 IPv4 或域名 | 告诉电脑和手机去哪里连接 | 和服务器详情页一致就**直接回车**。不同或没检测到，就填刚才记下的公网 IPv4 |
 | 同意条款并开始安装？ | 申请保护订阅链接的 HTTPS 证书，之后自动续期 | 阅读 [Let’s Encrypt 条款](https://letsencrypt.org/repository/)，同意后输入 `y` 并回车 |
 | 选择代理访问网站时使用的出口 | 决定服务器用 IPv4 还是 IPv6 访问网站 | **直接回车**保留默认设置。即使只检测到一种网络，问是否禁用另一种时也可以回车 |
@@ -40,9 +40,9 @@ curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh 
 
 **首次开启防火墙时，请保留原来的窗口。** 看到「UFW 已临时开启」后，用同一账号另开一个 SSH 连接，在 5 分钟内执行 `sudo onevpn firewall confirm`。如果连不上，等它自动撤销，或在原窗口运行 `sudo onevpn firewall rollback`。云安全组仍需单独放行。[检查与回退方法](docs/advanced.md#ufw-放行与撤销)
 
-精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 AnyTLS 和 NaiveProxy。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 Trojan TLS、TUIC v5、Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
+精简模式只装 VLESS REALITY Vision 和 Hysteria 2。推荐模式再加上 AnyTLS、VLESS XHTTP 和 NaiveProxy。XHTTP 单独使用一个随机 TCP 端口。Naive HTTPS 和 Naive QUIC 共用一个随机端口号，云安全组需要同时放行这个端口的 TCP 和 UDP。需要 Trojan TLS、TUIC v5、Shadowsocks 2022 或 Snell v6 时，可选[自定义或完整模式](docs/advanced.md#安装模式)。
 
-看到「**已启用 5 个节点，本机检查通过**」后，复制从 `https://` 开始到 `/clash.yaml` 结束的完整一行，包括可能出现的端口号。每台设备只需管理一条链接。推荐模式直接包含 Naive HTTPS 和 Naive QUIC 两个节点。
+看到「**已启用 6 个节点，本机检查通过**」后，复制从 `https://` 开始到 `/clash.yaml` 结束的完整一行，包括可能出现的端口号。每台设备只需管理一条链接。推荐模式直接包含 Naive HTTPS 和 Naive QUIC 两个节点。
 
 > **这条链接相当于密码。** 拿到它的人可以使用你的服务器。请勿分享链接或包含它的截图。如果不小心泄露了，请按[更换链接和密码的说明](docs/advanced.md#运维与安全)处理。
 
@@ -101,7 +101,7 @@ Karing 主要导入节点，分流由应用管理。Mihomo 内核版本和客户
 - 在**安卓**客户端选中刚导入的配置，点击连接。首次连接时按系统提示允许建立 VPN 连接。OneClash 在连接期间会自动在后台工作。
 - 在 **iPhone 或 iPad** 上打开 **Shadowrocket**，确认「配置」里选中了 OneVPN，把「全局路由」设为「配置」，回到首页打开连接开关。首次使用时按系统提示允许添加 VPN 配置。
 
-默认的「稳定优先」按 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → Hysteria 2** 尝试可用节点。如果订阅没有启用某个协议，或该协议未参加健康检查，就会自动跳过。「自动优选」仍按延迟选线。想固定节点，直接在 OneVPN 组手选即可，OneClash 的测速按钮不会替你改选。切换会影响新连接，正在进行的下载可能需要重试。
+默认的「稳定优先」按 **Naive HTTPS → Naive QUIC → REALITY → AnyTLS → XHTTP → Hysteria 2** 尝试可用节点。如果订阅没有启用某个协议，或该协议未参加健康检查，就会自动跳过。「自动优选」仍按延迟选线。想固定节点，直接在 OneVPN 组手选即可，OneClash 的测速按钮不会替你改选。切换会影响新连接，正在进行的下载可能需要重试。
 
 现在打开一个平时需要代理的网站试试。使用默认规则时，客户端会拦截部分广告。中国大陆网站和局域网通常直连，其他网站通过你的服务器访问。
 
@@ -169,9 +169,9 @@ OneClash 安卓版在连接中更新时会先暂存新配置。看到「有新�
 
 选中只支持 TCP 的 HTTPS CONNECT 时，需要代理的 UDP 会被拒绝，避免意外直连。游戏或通话需要走代理时，请改选支持 UDP 的节点，例如 Hysteria 2。
 
-旧用户的 IPv6 设置继续沿用原行为。升级前建议先看[预览、备份和故障恢复步骤](docs/v2.7.1/release.md)，尤其是已经启用 UFW 或使用自备证书的服务器。
+旧用户的 IPv6 设置继续沿用原行为。升级前建议先看[预览、备份和故障恢复步骤](docs/v2.8.0.md)，尤其是已经启用 UFW 或使用自备证书的服务器。
 
-v2.7.1 的推荐组合用 AnyTLS 替换了 Trojan。**升级时直接回车会保留当前协议**。选择 `2` 会切换到新组合，并停用列表外的节点。新节点使用实际分配的 TCP 端口，记得放行云安全组并刷新所有设备的订阅。多设备可[先添加 AnyTLS，测试通过后再停用 Trojan](docs/advanced.md#从-trojan-切换到-anytls)。
+v2.8.0 的推荐组合新增 VLESS XHTTP。**升级时直接回车会保留当前协议**。选择 `2` 会切换到新组合，并停用列表外的节点。新节点使用实际分配的 TCP 端口，记得放行云安全组并刷新所有设备的订阅。自定义组合请先[核对当前清单](docs/v2.8.0.md#升级)，避免停用其他线路。
 
 **只想在现有协议上添加 NaiveProxy**，可以执行下面的命令。请在云安全组放行新端口的 TCP 和 UDP，随后刷新各设备的通用订阅。
 

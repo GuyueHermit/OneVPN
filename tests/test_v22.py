@@ -22,12 +22,12 @@ class Defaults(unittest.TestCase):
     def test_recommended_and_manual(self):
         cfg = config()
         self.assertEqual(cfg, config("--mode", "recommended"))
-        self.assertEqual(cfg["nodes"], ["reality", "anytls", "hy2"])
+        self.assertEqual(cfg["nodes"], ["reality", "anytls", "hy2", "xhttp"])
         self.assertNotIn("hy2_hop", cfg)
         with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(onevpn.select_nodes(onevpn.parser().parse_args(["install"]), None), p.protocols(cfg))
-        self.assertEqual(len(config("--mode", "full")["nodes"]), 12)
+        self.assertEqual(len(config("--mode", "full")["nodes"]), 13)
         self.assertEqual(config("--mode", "lite")["nodes"], ["reality", "hy2"])
         with self.assertRaises(ValueError):
             config("--mode", "recommended", "--only", "hy2")
@@ -43,7 +43,7 @@ class Defaults(unittest.TestCase):
         self.assertEqual(mode["proxies"][:2], [stable["name"], speed["name"]])
         self.assertEqual([stable["type"], speed["type"]], ["fallback", "url-test"])
         self.assertEqual(stable["proxies"], sorted(stable["proxies"], key=lambda n:
-                         next(i for i, k in enumerate(p.RECOMMENDED) if n.endswith(p.NODES[k][2]))))
+                         next(i for i, k in enumerate(p.STABLE_ORDER) if k in p.NODES and n.endswith(p.NODES[k][2]))))
         self.assertNotIn("DIRECT", stable["proxies"] + speed["proxies"])
         self.assertIn("DIRECT", mode["proxies"])
         hy = next(n for n in doc["proxies"] if n["type"] == "hysteria2")

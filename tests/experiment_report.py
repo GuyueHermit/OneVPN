@@ -38,6 +38,10 @@ def previous(row):
     return row["version"] == "v2.7.0" or row["worker_sha256"] == WORKERS["tests/experiment_lab.py"]
 
 
+def groups_for(row):
+    return ex.settings(previous=previous(row), anytls271=row["version"] == "v2.7.1" and not previous(row))
+
+
 def inspect_env(row, cohort):
     require(row.get("event") == "environment" and ("study" in row) == (cohort == "study"),
             "mixed or unidentified study")
@@ -50,16 +54,18 @@ def inspect_env(row, cohort):
     info = {k: row[k] for k in fields}
     require(set(row) <= fields | {"event", "config", "readiness_sha256"}
             and row["config"] == ex.digest(info), "unrecognized environment")
-    require(row["groups"] == ex.settings(previous=previous(row)) and row["limits"] == ex.LIMITS
+    require(row["groups"] == groups_for(row) and row["limits"] == ex.LIMITS
             and row["profile_digest"] == ex.digest(row["groups"])
-            and (row["version"], row["design"]) in {(ex.onevpn.VERSION, ex.DESIGN), ("v2.7.0", 3)}
+            and (row["version"], row["design"]) in {
+                (ex.onevpn.VERSION, ex.DESIGN), ("v2.7.1", ex.DESIGN), ("v2.7.0", 3)}
             and row["formal_trials"] == ex.TOTAL and type(row["seed"]) is int
             and (0 <= row["seed"] < 2**31 if row["design"] == ex.DESIGN and cohort == "study"
                  else row["seed"] == {"repeat": 271, "applications": 274}.get(cohort, 270)),
             "different design, strategy or seed")
     require(row["arch"] == "x86_64" and re.fullmatch(r"[0-9.-]+cloud-amd64", row["kernel"])
             and re.fullmatch(r"3\.\d+\.\d+", row["python"]) and type(row["cpus"]) is int
-            and set(row["binaries"]) == {*ex.ENGINES, "SB", "CADDY"}
+            and set(row["binaries"]) == ({*ex.ENGINES, "SB", "CADDY"} |
+                ({"hysteria", "xray"} if row["version"] == ex.onevpn.VERSION else set()))
             and all(HASH.fullmatch(v) for v in [row["worker_sha256"], row.get("readiness_sha256", "0"*64),
                                                 *row["binaries"].values()]), "unexpected build information")
 
@@ -189,7 +195,8 @@ def observations(path, cohort):
             pending = row
         else:
             require(pending is not None, "result without start")
-            inspect_result(row, pending, PREVIOUS if previous(env) else ROUTES)
+            inspect_result(row, pending, PREVIOUS if previous(env) else (
+                ROUTES - {"xhttp"} if env["version"] == "v2.7.1" else ROUTES))
             yield env, row
             pending = None
     require(env and pending is None, "unfinished input")

@@ -135,7 +135,7 @@ def main(root, stack, render=None, *, bundled=False):
 
     def up(name):
         assert name not in processes
-        processes[name] = start(smoke.SB, "run", "-c", name + ".json")
+        processes[name] = start(*smoke.engine(name + ".json"))
 
     def down(name):
         proc = processes.pop(name)
@@ -243,6 +243,8 @@ def main(root, stack, render=None, *, bundled=False):
     down("reality")
     observe("anytls")
     down("anytls")
+    observe("xhttp")
+    down("xhttp")
     observe("hy2")
     up("reality")
     observe("reality")

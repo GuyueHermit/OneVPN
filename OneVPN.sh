@@ -78,7 +78,7 @@ if ! /usr/bin/python3 -EsB -c 'import sys; assert sys.version_info >= (3, 9)' 2>
 fi
 src=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=$(mktemp -d /tmp/onevpn.XXXXXXXX)
-trap 'rm -f -- "$src/portal.py" "$src/profiles.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/firewall.py" "$src/downloads.py" "$src/renewal.py" "$src/removal.py" "$src/doctor.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
+trap 'rm -f -- "$src/portal.py" "$src/profiles.py" "$src/core.py" "$src/release.py" "$src/services.py" "$src/certs.py" "$src/bbr.py" "$src/kernel.py" "$src/deployment.py" "$src/performance.py" "$src/exposure.py" "$src/firewall.py" "$src/downloads.py" "$src/renewal.py" "$src/removal.py" "$src/doctor.py" "$src/onevpn.py"; rmdir -- "$src"' EXIT
 cat > "$src/portal.py" <<'ONEVPN_PORTAL_END'
 """Private, self-contained client picker. Merely opening it makes no third-party request."""
 import base64
@@ -1551,10 +1551,11 @@ NODES = {
     "https": (14443, "tcp", "HTTPS CONNECT"),
     "wg": (51820, "udp", "WireGuard"),
     "ovpn": (1194, "udp", "OpenVPN"),
+    "xhttp": (15443, "tcp", "VLESS XHTTP"),
 }
 PORTS = {"web": 443, **{k: v[0] for k, v in NODES.items()}}
 LITE = ("reality", "hy2")
-RECOMMENDED = ("reality", "anytls", "hy2")
+RECOMMENDED = ("reality", "anytls", "hy2", "xhttp")
 # Keep the stable protocol table and state readable by v2.5.6 on downgrade.
 # One listener exposes two transports in the same subscription.
 PROTOCOLS = {**{k: v[2] for k, v in NODES.items()}, "naive": "NaiveProxy"}
@@ -1562,7 +1563,7 @@ DEFAULT_PROTOCOLS = (*RECOMMENDED, "naive")
 NAIVE_NAMES = {"naive-https": "Naive HTTPS", "naive-quic": "Naive QUIC"}
 # Prefer both Naive transports when present. The fallback order is independent
 # of the manual selector and URL-test order. Exclusions still apply per export.
-STABLE_ORDER = ("naive-https", "naive-quic", "reality", "trojan", "anytls", "hy2",
+STABLE_ORDER = ("naive-https", "naive-quic", "reality", "trojan", "anytls", "xhttp", "hy2",
                 "tuic", "snell", "ss", "vless", "vmess", "wg", "ovpn", "https")
 CHECK_URLS = {"google": "https://www.gstatic.com/generate_204",
               "cloudflare": "https://cp.cloudflare.com/generate_204"}
@@ -1787,7 +1788,7 @@ def credentials(host, binary, openssl="openssl", *, nodes=NODES, existing=None):
     """Only create identities when first selected. Reuse saved keys across mode changes."""
     cred = existing if existing is not None else {"token": secrets.token_urlsafe(32), "uuid": {}, "pw": {}}
     for name in nodes:
-        if name in ("reality", "tuic", "vless", "vmess") and name not in cred["uuid"]:
+        if name in ("reality", "tuic", "vless", "vmess", "xhttp") and name not in cred["uuid"]:
             cred["uuid"][name] = str(uuid.uuid4())
         if name in ("hy2", "tuic", "trojan", "anytls", "snell", "https", "naive") and name not in cred["pw"]:
             cred["pw"][name] = secrets.token_urlsafe(24)
@@ -1857,6 +1858,14 @@ def server_and_clients(settings, cred, cert, key):
             client.update(type="vless", uuid=ids[name], flow=FLOW, network="tcp", tls=True,
                           servername=host, **{"client-fingerprint": "chrome", "packet-encoding": "xudp",
                           "reality-opts": {"public-key": r["public"], "short-id": cred["short_id"]}})
+        elif name == "xhttp":
+            path = "/xhttp"
+            server.update(type="vless", users=[{"uuid": ids[name]}],
+                          tls={**tls, "alpn": ["h2", "http/1.1"]},
+                          transport={"type": "xhttp", "path": path})
+            client.update(type="vless", uuid=ids[name], tls=True, servername=host, network="xhttp",
+                          alpn=["h2"], **{"xhttp-opts": {"path": path, "mode": "auto"},
+                                          "packet-encoding": "xudp", "skip-cert-verify": False})
         elif name in ("hy2", "tuic"):
             kind = "hysteria2" if name == "hy2" else "tuic"
             user = {"password": pw[name]}
@@ -2385,6 +2394,225 @@ def estimate(settings, credentials, pem):
         room = min(room, max(0, count))
     return current, room
 ONEVPN_PROFILES_END
+cat > "$src/core.py" <<'ONEVPN_CORE_END'
+"""Translate one systemd credential into private configs for a single service group."""
+import contextlib
+import hmac
+import http.server
+import json
+import os
+from pathlib import Path
+import secrets
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+LOCAL = "127.0.0.1"
+NATIVE = {"hy2": "hysteria", "xhttp": "xray"}
+
+
+def programs(config):
+    return {"sing-box"} | {NATIVE[i["tag"]] for i in config["inbounds"] if i["tag"] in NATIVE}
+
+
+def gateway(config):
+    # The native transports must pass both TCP and UDP through the same resolver,
+    # address-family rules and private destination filters as every other inbound.
+    reserved = {i["listen_port"] for i in config["inbounds"] + config.get("endpoints", [])}
+    for _ in range(32):
+        with socket.socket() as sock:
+            sock.bind((LOCAL, 0))
+            port = sock.getsockname()[1]
+            if port not in reserved:
+                return {"listen": LOCAL, "listen_port": port, "type": "socks", "tag": "policy",
+                        "users": [{"username": "onevpn", "password": secrets.token_urlsafe(32)}]}
+    raise RuntimeError("无法分配本地策略端口。")
+
+
+def xray_config(node, bridge):
+    tls = node["tls"]
+    auth = bridge["users"][0]
+    peer = {"address": LOCAL, "port": bridge["listen_port"],
+            "user": auth["username"], "pass": auth["password"]}
+    inbound = {
+        "listen": node["listen"], "port": node["listen_port"], "protocol": "vless",
+        "settings": {"decryption": "none", "clients": [{"id": u["uuid"]} for u in node["users"]]},
+        "streamSettings": {
+            "network": "xhttp", "xhttpSettings": {"path": node["transport"]["path"], "mode": "auto"},
+            "security": "tls", "tlsSettings": {"alpn": tls["alpn"], "certificates": [
+                {"certificate": tls["certificate"], "key": tls["key"]}]},
+        },
+    }
+    return {"log": {"loglevel": "warning"}, "inbounds": [inbound],
+            "outbounds": [{"protocol": "socks", "settings": peer}]}
+
+
+def auth_server(users):
+    # Hysteria userpass would change previously issued opaque passwords to user:pass.
+    # Its local HTTP hook accepts those passwords unchanged, including device tokens.
+    keys = [u["password"].encode() for u in users]
+    if not keys or not all(keys) or len(set(keys)) != len(keys):
+        raise ValueError("HY2 设备凭据无效。")
+    path = "/" + secrets.token_hex(32)
+
+    class Auth(http.server.BaseHTTPRequestHandler):
+        timeout = 2
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.path != path or not 0 < size <= 8192:
+                    self.send_error(403)
+                    return
+                value = json.loads(self.rfile.read(size))["auth"].encode()
+            except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+                self.send_error(400)
+                return
+            match = next((str(i) for i, key in enumerate(keys) if hmac.compare_digest(key, value)), "")
+            data = json.dumps({"ok": bool(match), "id": match}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = http.server.HTTPServer((LOCAL, 0), Auth, bind_and_activate=False)
+    server.allow_reuse_address = False
+    try:
+        server.server_bind()
+        server.server_activate()
+    except BaseException:
+        server.server_close()
+        raise
+    return server, f"http://{LOCAL}:{server.server_port}{path}"
+
+
+def hysteria_config(node, bridge, root, stack, check):
+    addr = node["listen"]
+    listen = (f"[{addr}]" if ":" in addr else addr) + ":" + str(node["listen_port"])
+    tls = {}
+    for field, key in (("cert", "certificate"), ("key", "key")):
+        file = root / (field + ".pem")
+        file.write_text("\n".join(node["tls"][key]) + "\n")
+        tls[field] = str(file)
+    users = node["users"]
+    if len(users) == 1 and users[0]["password"]:
+        auth = {"type": "password", "password": users[0]["password"]}
+    else:
+        server, url = auth_server(users)
+        stack.enter_context(server)
+        if not check:
+            threading.Thread(target=server.serve_forever, args=(.1,), daemon=True).start()
+            stack.callback(server.shutdown)
+        auth = {"type": "http", "http": {"url": url}}
+    peer = {"addr": f"{LOCAL}:{bridge['listen_port']}", **bridge["users"][0]}
+    return {"listen": LOCAL + ":0" if check else listen, "tls": tls, "auth": auth,
+            "outbounds": [{"name": "policy", "type": "socks5", "socks5": peer}]}
+
+
+def configs(model, root, stack, check=False):
+    native = {n["tag"]: n for n in model["inbounds"] if n["tag"] in NATIVE}
+    if not native:
+        return {"sing-box": model}
+    bridge = gateway(model)
+    local = [n for n in model["inbounds"] if n["tag"] not in native]
+    result = {"sing-box": dict(model, inbounds=[*local, bridge])}
+    if "xhttp" in native:
+        result["xray"] = xray_config(native["xhttp"], bridge)
+    if "hy2" in native:
+        result["hysteria"] = hysteria_config(native["hy2"], bridge, root, stack, check)
+    return result
+
+
+def stop(children):
+    for child in reversed(children):
+        if child.poll() is None:
+            child.terminate()
+    deadline = time.monotonic() + 6
+    for child in children:
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def check_hysteria(cmd, env):
+    # There is no config-only command. Bind a disposable loopback UDP socket.
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                deadline = time.monotonic() + 8
+                output = b""
+                while selector.select(max(0, deadline - time.monotonic())):
+                    chunk = os.read(child.stdout.fileno(), 4096)
+                    if not chunk or time.monotonic() > deadline:
+                        break
+                    output = output[-128:] + chunk
+                    if b"server up and running" in output:
+                        return
+            raise RuntimeError("Hysteria 2 配置未通过。")
+        finally:
+            stop([child])
+
+
+def run(model, binaries, *, check=False, env=None):
+    with contextlib.ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="onevpn-core-")))
+        plans = configs(model, root, stack, check)
+        children = []
+        stack.callback(stop, children)
+        for name, plan in plans.items():
+            file = root / (name + ".json")
+            file.write_text(json.dumps(plan))
+            if name == "sing-box":
+                args = ["check" if check else "run", "-c", file]
+            elif name == "xray":
+                args = ["run", *(["-test"] if check else []), "-config", file]
+            else:
+                args = ["server", "--disable-update-check", "-l", "info" if check else "warn", "-c", file]
+            cmd = [binaries / name, *args]
+            if not check:
+                children.append(subprocess.Popen(cmd, env=env))
+            elif name == "hysteria":
+                check_hysteria(cmd, env)
+            elif subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30).returncode:
+                raise RuntimeError(f"{name} 配置未通过。")
+        if not check:
+            # An incomplete set of transports must never appear healthy to systemd.
+            while all(child.poll() is None for child in children):
+                time.sleep(.2)
+            raise RuntimeError("代理内核异常退出。")
+
+
+def main():
+    os.umask(0o077)
+    action, filename, directory = sys.argv[1:]
+    if action not in ("run", "check"):
+        raise ValueError("invalid action")
+
+    def shutdown(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    run(json.loads(Path(filename).read_bytes()), Path(directory), check=action == "check")
+
+
+if __name__ == "__main__":
+    main()
+ONEVPN_CORE_END
 cat > "$src/release.py" <<'ONEVPN_RELEASE_END'
 """Pinned upstream archives. Verify before reading or executing any member."""
 import hashlib
@@ -2394,15 +2622,17 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
 # SHA-256 as published in GitHub Releases, indexed by the architecture of the server.
 PACKAGES = {
     "sing-box": (
-        "SagerNet/sing-box", "1.14.10", "sing-box-{v}-linux-{arch}.tar.gz",
-        {"amd64": "735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef",
-         "arm64": "93eb704158172adbc85b44670a3dc547db43efd4613a99400e84fdc079de7578"}),
+        "SagerNet/sing-box", "1.14.13", "sing-box-{v}-linux-{arch}.tar.gz",
+        {"amd64": "330664c1c5e10594ca2800a92365459afff3edaf1fae23d8231704f9c136bdb6",
+         "arm64": "7575d2f2cbf7b94a69d3d2d14e7c999eb1f26ead5b8fed0679e3170a0fe70b6b"}),
     "caddy": (
         "caddyserver/caddy", "2.11.9", "caddy_{v}_linux_{arch}.tar.gz",
         {"amd64": "5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb",
@@ -2413,6 +2643,32 @@ PACKAGES = {
          "arm64": "0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999"}),
 }
 
+OPTIONAL = {
+    "hysteria": (
+        "HyNetworks/hysteria", "2.14.2", "hysteria-linux-{arch}",
+        {"amd64": "32c9acba1ac1f4b86b1d9b89934a0748064226cab228f06e351db62561f4d359",
+         "arm64": "32b3427eb3b809318d289e311fe19dc30c8864e7427451d4c8add4b10144d2a3"}),
+    "xray": (
+        "XTLS/Xray-core", "26.12.31", "Xray-linux-{xarch}.zip",
+        {"amd64": "0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd",
+         "arm64": "4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03"}),
+}
+
+
+def packages(nodes):
+    result = PACKAGES.copy()
+    for node, name in (("hy2", "hysteria"), ("xhttp", "xray")):
+        if node in nodes:
+            result[name] = OPTIONAL[name]
+    return result
+
+
+def asset(name, arch):
+    repo, version, pattern, sums = (OPTIONAL if name in OPTIONAL else PACKAGES)[name]
+    filename = pattern.format(v=version, arch=arch, xarch={"amd64": "64", "arm64": "arm64-v8a"}[arch])
+    tag = ("app/" if name == "hysteria" else "") + "v" + version
+    return filename, f"https://github.com/{repo}/releases/download/{tag}/{filename}", sums[arch]
+
 
 def digest(path):
     result = hashlib.sha256()
@@ -2422,15 +2678,33 @@ def digest(path):
     return result.hexdigest()
 
 
+@contextmanager
+def member(archive, name):
+    # The caller has already verified the digest of the complete upstream artifact.
+    if name == "hysteria":
+        with archive.open("rb") as src:
+            yield src, archive.stat().st_size
+    elif name == "xray":
+        with zipfile.ZipFile(archive) as package:
+            matches = [m for m in package.infolist() if m.filename == name]
+            if len(matches) != 1:
+                raise ValueError("Xray 发布包结构不符。")
+            with package.open(matches[0]) as src:
+                yield src, matches[0].file_size
+    else:
+        with tarfile.open(archive, "r:gz") as tar:
+            matches = [x for x in tar if x.isfile() and Path(x.name).name == name]
+            if len(matches) != 1:
+                raise RuntimeError(f"{name} 发布包结构不符。")
+            with tar.extractfile(matches[0]) as src:
+                yield src, matches[0].size
+
+
 def extract(archive, expected, name, dest):
     if digest(archive) != expected:
         raise RuntimeError(f"{name} 的 SHA-256 不匹配，已拒绝安装。")
-    with tarfile.open(archive, "r:gz") as tar:
-        matches = [x for x in tar if x.isfile() and Path(x.name).name == name]
-        if len(matches) != 1:
-            raise RuntimeError(f"{name} 发布包结构不符。")
-        with tar.extractfile(matches[0]) as src, dest.open("xb") as dst:
-            shutil.copyfileobj(src, dst)
+    with member(archive, name) as (src, _), dest.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
     dest.chmod(0o755)
 
 
@@ -2447,17 +2721,17 @@ def reusable(previous, recorded, pin):
             and recorded.read_text() == pin + " " + digest(previous))
 
 
-def preview(cache, reuse):
+def preview(cache, reuse, nodes=()):
     """Hash only archives that installation would actually use. Never unpack or download."""
     arch = architecture()
     print("依赖架构  " + arch)
     missing = []
     size = 0
-    for name, (_, version, pattern, sums) in PACKAGES.items():
-        if reusable(reuse / name, reuse / (name + ".sha256"), sums[arch]):
+    for name in packages(nodes):
+        filename, _, pin = asset(name, arch)
+        if reusable(reuse / name, reuse / (name + ".sha256"), pin):
             print("复用已核验程序  " + name)
             continue
-        filename = pattern.format(v=version, arch=arch)
         if not cache:
             print("安装时下载并核验  " + filename)
             continue
@@ -2465,13 +2739,10 @@ def preview(cache, reuse):
         if not archive.is_file() or not os.access(archive, os.R_OK):
             missing.append(filename)
             continue
-        if digest(archive) != sums[arch]:
+        if digest(archive) != pin:
             raise ValueError(filename + " 的 SHA-256 不匹配。")
-        with tarfile.open(archive, "r:gz") as tar:
-            members = [m for m in tar if m.isfile() and Path(m.name).name == name]
-            if len(members) != 1:
-                raise ValueError(filename + " 发布包结构不符。")
-            size += members[0].size
+        with member(archive, name) as (_, length):
+            size += length
         print("已核验离线包  " + filename)
     if missing:
         raise ValueError("离线目录缺少可读安装包 " + "、".join(missing))
@@ -2481,17 +2752,17 @@ def preview(cache, reuse):
         print("未下载的归档大小和解压空间将在安装时确定。")
 
 
-def install_bins(folder, cache=None, reuse=None):
+def install_bins(folder, cache=None, reuse=None, nodes=()):
     arch = architecture()
     folder.mkdir(exist_ok=True)
     folder.chmod(0o755)
-    for name, (repo, version, pattern, sums) in PACKAGES.items():
-        filename = pattern.format(v=version, arch=arch)
+    for name, (_, version, _, _) in packages(nodes).items():
+        filename, url, pin = asset(name, arch)
         dest = folder / name
         stamp = folder / (name + ".sha256")
         previous = (reuse or folder) / name
         recorded = previous.with_name(stamp.name)
-        if reusable(previous, recorded, sums[arch]):
+        if reusable(previous, recorded, pin):
             if previous != dest:
                 os.link(previous, dest)
                 os.link(recorded, stamp)
@@ -2502,14 +2773,13 @@ def install_bins(folder, cache=None, reuse=None):
                 archive = Path(cache).resolve() / filename
             else:
                 archive = Path(tmp) / filename
-                url = f"https://github.com/{repo}/releases/download/v{version}/{filename}"
                 subprocess.run(["curl", "-q", "--proto", "=https", "--proto-redir", "=https", "-fsSL",
                                 "--connect-timeout", "15", "--max-time", "240", "--retry", "3",
                                 "--output", str(archive), url], check=True)
             binary = Path(tmp) / name
-            extract(archive, sums[arch], name, binary)
+            extract(archive, pin, name, binary)
             os.replace(binary, dest)
-            stamp.write_text(sums[arch] + " " + digest(dest))
+            stamp.write_text(pin + " " + digest(dest))
 ONEVPN_RELEASE_END
 cat > "$src/services.py" <<'ONEVPN_SERVICES_END'
 """Linux service lifecycle, socket ownership and local HTTPS verification."""
@@ -2527,6 +2797,7 @@ import ssl
 import subprocess
 import time
 from pathlib import Path
+import core
 import firewall
 import kernel
 import portal
@@ -2552,11 +2823,13 @@ CREDENTIALS = "$" + "{CREDENTIALS_DIRECTORY}"
 def service(which):
     web = which == WEB
     config = "web.json" if web else "server.json"
-    cmd = "caddy run --config" if web else "sing-box run -c"
+    cmd = (f"{BIN}/caddy run --config {CREDENTIALS}/web.json" if web else
+           f"/usr/bin/python3 -IB {APP}/core.py run {CREDENTIALS}/server.json {BIN}")
+    kill = "" if web else "\nKillMode=mixed"
     name = which.removesuffix(".service")
     return f"""{MARKER}
 [Unit]
-Description=OneVPN {"subscription (Caddy)" if web else "VPN (sing-box)"}
+Description=OneVPN {"subscription (Caddy)" if web else "VPN transports"}
 ConditionPathExists=!{DATA}/removal.json
 ConditionPathExists=|!{DATA}/.transaction/pending.json
 ConditionPathExists=|!{DATA}/.transaction/revoking
@@ -2571,7 +2844,7 @@ RuntimeDirectoryMode=0700
 WorkingDirectory=/run/{name}
 Environment=HOME=/run/{name}
 LoadCredential={config}:{LIVE}/{config}
-ExecStart={BIN}/{cmd} {CREDENTIALS}/{config}
+ExecStart={cmd}{kill}
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20
@@ -2721,6 +2994,7 @@ def active(unit):
 
 
 PROC = Path("/proc")
+PYTHON = Path("/usr/bin/python3")
 RUNTIME_ISSUES = {"unit": "服务定义被改动或尚未重新加载", "binary": "运行程序与磁盘版本不同",
                   "credential": "运行中加载的凭据与目标配置不同", "disk": "磁盘配置与候选配置不同",
                   "inactive": "服务未运行", "changed": "核对期间进程发生变化",
@@ -2758,9 +3032,27 @@ def resource_limits(name):
         return False
 
 
+def children(proc):
+    # All engine processes are spawned from the supervisor's main thread.
+    return [PROC / pid for pid in (proc / "task" / proc.name / "children").read_text().split()]
+
+
+def matches_programs(proc, unit, binaries, expected):
+    if unit == WEB:
+        return (proc / "exe").samefile(binaries / "caddy")
+    command = (proc / "cmdline").read_bytes().split(b"\0")
+    if not (proc / "exe").samefile(PYTHON) or command[1:4] != [
+            b"-IB", os.fsencode(APP / "core.py"), b"run"]:
+        return False
+    engines = children(proc)
+    required = core.programs(json.loads(expected))
+    return len(engines) == len(required) and all(
+        any((child / "exe").samefile(binaries / name) for child in engines) for name in required)
+
+
 def runtime_state(unit, candidate=None, binaries=None):
     """Use stable systemd snapshots on both sides of the process credential read."""
-    program, document = ("caddy", "web.json") if unit == WEB else ("sing-box", "server.json")
+    document = "web.json" if unit == WEB else "server.json"
     candidate, binaries = candidate or LIVE, binaries or BIN
 
     def snapshot():
@@ -2786,7 +3078,7 @@ def runtime_state(unit, candidate=None, binaries=None):
                 proc = PROC / pid
                 loaded = proc / "root/run/credentials" / unit / document
                 expected = (candidate / document).read_bytes()
-                if not (proc / "exe").samefile(binaries / program):
+                if not matches_programs(proc, unit, binaries, expected):
                     result = ("stale", "binary")
                 elif expected != (LIVE / document).read_bytes():
                     result = ("stale", "disk")
@@ -2848,7 +3140,9 @@ def service_sockets(unit):
     if not pid.isdigit() or pid == "0":
         return set()
     inodes = set()
-    for fd in Path("/proc", pid, "fd").glob("*"):
+    main = PROC / pid
+    processes = [main, *children(main)] if unit == CORE else [main]
+    for fd in (item for proc in processes for item in (proc / "fd").glob("*")):
         try:
             link = os.readlink(fd)
         except FileNotFoundError:
@@ -3227,15 +3521,18 @@ def validate(directory, binaries=BIN, *, readonly=False):
     env = {**os.environ, "HOME": home}
     if readonly:
         env.update(XDG_DATA_HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
-    for cmd in ([binaries / "sing-box", "check", "-c", directory / "server.json"],
-                [binaries / "caddy", "validate", "--config", directory / "web.json"]):
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
-                              env=env, cwd=directory)
-        if proc.returncode:
-            if readonly:
-                raise RuntimeError(f"{cmd[0].name} 配置未通过。")
-            (DATA / "check-error.log").write_bytes(proc.stdout)
-            raise RuntimeError(f"{cmd[0].name} 配置未通过，详见 {DATA}/check-error.log，日志可能含密钥。")
+    try:
+        core.run(json.loads((directory / "server.json").read_bytes()), binaries, check=True, env=env)
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("代理配置未通过。") from error
+    cmd = [binaries / "caddy", "validate", "--config", directory / "web.json"]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                          env=env, cwd=directory)
+    if proc.returncode:
+        if readonly:
+            raise RuntimeError("Caddy 配置未通过。")
+        (DATA / "check-error.log").write_bytes(proc.stdout)
+        raise RuntimeError(f"Caddy 配置未通过，详见 {DATA}/check-error.log，日志可能含密钥。")
     if not readonly:
         (DATA / "check-error.log").unlink(missing_ok=True)
 ONEVPN_SERVICES_END
@@ -4443,10 +4740,15 @@ def prepare(candidate, files, udp, *, web_only=False, content_only=False, revoke
         d = scratch[target.parent]
         new, backup = d / target.name, d / (target.name + ".original")
         if source is None:
-            if target.parent != Path("/opt/onevpn/assets") or not re.fullmatch(r"[0-9a-f]{64}\.(css|js|webp|png)", target.name):
-                raise ValueError("只允许移除已确认归属的旧门户资源。")
-            if before and before[0] != target.stem:
-                raise ValueError("门户资源内容被修改，已停止。")
+            if target.parent == Path("/opt/onevpn/bin") and re.fullmatch(r"(hysteria|xray)(\.sha256)?", target.name):
+                owned = json.loads((DATA / "managed.json").read_bytes())["_programs"]
+                if not before or owned.get(str(target)) != before:
+                    raise ValueError("可选内核文件不在安装清单内或已被修改。")
+            elif target.parent == Path("/opt/onevpn/assets") and re.fullmatch(r"[0-9a-f]{64}\.(css|js|webp|png)", target.name):
+                if before and before[0] != target.stem:
+                    raise ValueError("门户资源内容被修改，已停止。")
+            else:
+                raise ValueError("只允许移除已确认归属的旧门户资源和可选内核。")
         elif isinstance(source, Path):
             os.link(source, new)
             sync(new)
@@ -8290,7 +8592,7 @@ def remaining(log):
 
 def program(path):
     return ((path.parent == APP and (path.suffix == ".py" or path.name == "download-quota"))
-            or (path.parent == APP / "bin" and re.fullmatch(r"(caddy|sing-box|lego)(\.sha256)?", path.name))
+            or (path.parent == APP / "bin" and re.fullmatch(r"(caddy|sing-box|lego|hysteria|xray)(\.sha256)?", path.name))
             or (path.parent == APP / "assets" and re.fullmatch(r"[0-9a-f]{64}\.(css|js|png|webp|svg|avif)", path.name)))
 
 
@@ -8688,7 +8990,8 @@ def programs(app):
     managed = json.loads((svc.DATA / "managed.json").read_bytes())
     entries = managed["_programs"]
     files = [svc.APP / name for name in app.MODULES]
-    files.extend(svc.BIN / (name + ext) for name in release.PACKAGES for ext in ("", ".sha256"))
+    nodes = json.loads((svc.LIVE / "state.json").read_bytes())["settings"]["nodes"]
+    files.extend(svc.BIN / (name + ext) for name in release.packages(nodes) for ext in ("", ".sha256"))
     files.extend(portal.ROOT / name for name in portal.ASSETS)
     for path in files:
         if path.parent.is_symlink() or not path.is_file() or deployment.fingerprint(path) != entries[str(path)]:
@@ -8857,7 +9160,7 @@ def checks(report, app, cfg, cred):
     trusted = files == rendered == "pass"
     def validate():
         svc.validate(svc.LIVE, readonly=True)
-        return "pass", "sing-box 和 Caddy 均接受当前配置"
+        return "pass", "已启用的代理内核和 Caddy 均接受当前配置"
     if trusted:
         test(1, "validate", "配置解析", validate, "服务可能无法重启")
     else:
@@ -9148,12 +9451,13 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.7.1"
-MODULES = ("portal.py", "profiles.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
+VERSION = "v2.8.0"
+MODULES = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")
 # Keep existing custom menu numbers independent of the lite preset.
-CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss", *p.PROTOCOLS)))
+CUSTOM_ORDER = tuple(dict.fromkeys(("hy2", "reality", "trojan", "ss",
+                                    *(n for n in p.PROTOCOLS if n != "xhttp"), "xhttp")))
 POLICY_KEYS = ("health_check", "ads", "allow_domain", "remove_domain", "clear_allowlist", "probe", "hy2_client",
                "client_ipv6")
 
@@ -9176,7 +9480,7 @@ def parser():
     deploy.add_argument("--key", help="自备 PEM 私钥的绝对路径")
     deploy.add_argument("--acme", action="store_true", help="从自备证书切换到自动签发")
     deploy.add_argument("--mode", choices=("recommended", "lite", "full", "custom"),
-                        help="新装推荐 4 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 13 个。升级保留当前协议")
+                        help="新装推荐 5 个协议（含 NaiveProxy），lite 精简 2 个，full 全部 14 个。升级保留当前协议")
     naive = deploy.add_mutually_exclusive_group()
     naive.add_argument("--naive", action="store_true", help="为现有协议增加 Naive HTTPS 和 QUIC（OneClash、FlClash 0.9.7+ 或 Mihomo 1.19.36+）")
     naive.add_argument("--no-naive", action="store_true", help="停用 NaiveProxy，删除专用监听和密码，链接不变")
@@ -9573,6 +9877,7 @@ def check_params(args, old):
     for legacy in ("web_h3", "naive", "naive_port"):
         cfg.pop(legacy, None)
     cfg["egress"] = args.egress or cfg.get("egress", "dual")
+    cfg["ports"].setdefault("xhttp", p.PORTS["xhttp"])
     selected = select_nodes(args, old)
     custom = args.mode == "custom" or args.only not in (None, "all")
     if selected.count("naive") > 1 or (custom and args.no_naive and "naive" in selected):
@@ -10034,9 +10339,21 @@ def install_files(binaries):
     _, files = portal.plan(DATA / "managed.json", LIVE / "web.json", CLI.is_file())
     portal.ROOT.mkdir(mode=0o755, exist_ok=True)
     portal.ROOT.chmod(0o755)
-    for name in release.PACKAGES:
+    manifest = DATA / "managed.json"
+    owned = json.loads(manifest.read_bytes()).get("_programs", {}) if manifest.exists() else {}
+    for name in (*release.PACKAGES, *release.OPTIONAL):
         for suffix in ("", ".sha256"):
-            files.append((BIN / (name + suffix), binaries / (name + suffix), None))
+            target, source = BIN / (name + suffix), binaries / (name + suffix)
+            if name in release.OPTIONAL:
+                if not source.exists() and str(target) not in owned:
+                    continue
+                if target.is_symlink() or target.exists() and deployment.fingerprint(target) != owned.get(str(target)):
+                    raise RuntimeError(f"无法确认 {target} 归属或文件已被修改。")
+                if not source.exists():
+                    if target.exists():
+                        files.append((target, None, None))
+                    continue
+            files.append((target, source, None))
     for name in MODULES:
         code = (SOURCE / name).read_text(encoding="utf-8")
         compile(code, name, "exec")
@@ -10120,7 +10437,8 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
         log = deployment.prepare(candidate, install_files(binaries) if install else [], udp,
                                  web_only=web_only, content_only=not install)
         changed = {Path(item["target"]) for item in log.get("files", ())}
-        reuse_core = reuse_core and not changed.intersection({BIN / "sing-box", UNITS / CORE})
+        reuse_core = reuse_core and not changed.intersection({
+            BIN / "sing-box", BIN / "xray", BIN / "hysteria", APP / "core.py", UNITS / CORE})
         reuse_web = reuse_web and not changed.intersection({BIN / "caddy", UNITS / WEB, APP / "downloads.py",
                                                             UNITS / svc.DOWNLOAD_SOCKET, UNITS / svc.DOWNLOAD_SERVICE})
         deployment.publish(log)
@@ -10494,7 +10812,9 @@ def install_plan(args, previous, limited=False, credentials=None):
     if args.plan:
         certificate_inputs(cfg, limited)
         if not limited:
-            release.preview(args.cache, BIN)
+            release.preview(args.cache, BIN, cfg["nodes"])
+    if "xhttp" in cfg["nodes"]:
+        print("VLESS XHTTP 使用独立的 TCP 端口。升级后请刷新原 clash.yaml 订阅。")
     if cfg.get("naive"):
         print("主订阅将包含 NaiveProxy 的 Naive HTTPS 和 Naive QUIC。Windows 和 Android 推荐 OneClash。"
               "FlClash 0.9.7+ 和 Mihomo 1.19.36+ 可用，旧内核可能拒绝整份配置。")
@@ -10634,7 +10954,7 @@ def execute_command(args, resources):
         performance.recover(protected)
         udp = changes(args, previous, cfg, protected)
         binaries = Path(resources.enter_context(staging()))
-        release.install_bins(binaries, args.cache, reuse=BIN)
+        release.install_bins(binaries, args.cache, reuse=BIN, nodes=cfg["nodes"])
         temporary = exposure.challenge_rules(svc.ports_for(cfg), network_docs)
         if temporary:
             resources.enter_context(deployment.challenge(temporary))

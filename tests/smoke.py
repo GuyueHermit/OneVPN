@@ -1,4 +1,4 @@
-"""End-to-end tests using the actual three engines and an ephemeral HTTPS origin.
+"""End-to-end tests using the actual server and client engines and an ephemeral HTTPS origin.
 
 Usage: SB=... CADDY=... MIHOMO=... python3 tests/smoke.py [--ip] [--recommended] [--naive]
 These tests never install a certificate in the operating system or change system proxy settings.
@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import secrets
+import shutil
 import socket
 import socketserver
 import ssl
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import core
 import profiles as p
 import portal
 from subscription_paths import RETIRED
@@ -134,6 +136,11 @@ def test_certificates(root, host):
             "-set_serial", "5", "-days", "1", "-extfile", "leaf.ext", "-out", "cert.pem")
 
 
+def engine(file, action="run"):
+    folder = Path(shutil.which(SB) or SB).resolve().parent
+    return [sys.executable, "-IB", core.__file__, action, file, str(folder)]
+
+
 def main(root):
     env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root), APPDATA=str(root))
     os.chdir(root)
@@ -144,6 +151,9 @@ def main(root):
     if "--naive" in sys.argv:
         settings.update(naive=True, naive_port=pick(used, "tcp udp"))
     credentials = p.credentials(HOST, SB, OPENSSL, nodes=p.protocols(settings))
+    if "--device" in sys.argv:
+        credentials["devices"] = {"phone": p.new_device(3)}
+        p.credentials(HOST, SB, OPENSSL, nodes=p.protocols(settings), existing=credentials)
     test_certificates(root, HOST)
     cert, key = Path("cert.pem").read_text(), Path("key.pem").read_text()
     files = p.render(settings, credentials, cert, key)
@@ -167,7 +177,7 @@ def main(root):
 
         for f, v in files.items():
             Path(f).write_text(v, encoding="utf-8")
-        run(SB, "check", "-c", "server.json")
+        run(*engine("server.json", "check"))
         run(C, "validate", "--config", "web.json")
         file = "clash.yaml"
         assert not set(files).intersection(RETIRED)
@@ -349,10 +359,19 @@ def main(root):
         if settings.get("naive"):
             assert "Mihomo 1.19.36+" in desktop
         mobile = "--shadowrocket" in sys.argv
-        clients = yaml.safe_load(get(primary, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
+        selected = primary
+        if "--device" in sys.argv:
+            phone = credentials["devices"]["phone"]
+            selected = "/s/" + phone["token"] + "/clash.yaml"
+            assert phone["pw"]["hy2"] not in files["clash.yaml"]
+            assert phone["uuid"]["xhttp"] not in files["clash.yaml"]
+        clients = yaml.safe_load(get(selected, 200, "Shadowrocket" if mobile else "Mihomo"))["proxies"]
+        if "--device" in sys.argv:
+            assert next(n for n in clients if n["type"] == "hysteria2")["password"] == phone["pw"]["hy2"]
+            assert next(n for n in clients if n.get("network") == "xhttp")["uuid"] == phone["uuid"]["xhttp"]
         print("HTTPS subscription and 404 checks passed.", flush=True)
 
-        start(SB, "run", "-c", "local.json")
+        start(*engine("local.json"))
         wait_ready(ports["reality"], processes)
         if "--split-naive" in sys.argv:
             # The opposite transports must be free, otherwise the QUIC test

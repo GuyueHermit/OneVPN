@@ -23,9 +23,9 @@ onevpn_options() {
 }
 
 onevpn_start() {
-    local wanted='6b3704eb590ad99956f6f8d6b73d4bb79b1aa6fd975a9bc27ac83c2c142ece0a'
-    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.7.1/OneVPN.sh'
-    local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.7.1/OneVPN.sh'
+    local wanted='6f51bfb7c4331b2fd0dab8dba91a2b827f42655d1978d1f0079e429983144b8a'
+    local url='https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.0/OneVPN.sh'
+    local mirror='https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.8.0/OneVPN.sh'
     local file='' script_dir='' preview=0
     local -a run=(bash)
     onevpn_options "$@" || return $?

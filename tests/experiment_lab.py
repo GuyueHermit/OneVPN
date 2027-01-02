@@ -294,7 +294,7 @@ class Lab:
                 checks = [dict(delivery, port=[443], override_port=health.server_port)] if tls else []
                 conf["route"] = dict(server["route"], rules=[delivery, *checks, *server["route"]["rules"]])
             (root / (name + ".json")).write_text(json.dumps(conf), encoding="utf-8")
-            start(smoke.SB, "run", "-c", name + ".json")
+            start(*smoke.engine(name + ".json"))
         smoke.wait_ready(ports["reality"], self.clients)
         STAGE = "client"
         concord = item["engine"] == "CONCORD"

@@ -89,10 +89,12 @@ LIMITS = {"failure_increase_pp": 1, "false_switch_increase_per_trial": 0.05,
 TOTAL = len(RTT) * len(LOSS) * len(JITTER) * len(FAULTS) * len(INTERVALS) * N * 4
 
 
-def settings(*, previous=False):
+def settings(*, previous=False, anytls271=False):
     # Pre-AnyTLS measurements used the old default. Recreate its exact order
     # without changing the live default or accepting mixed route identities.
     nodes = ("reality", "trojan", "hy2") if previous else p.RECOMMENDED
+    if anytls271:
+        nodes = ("reality", "anytls", "hy2")
     keys = [*nodes, *p.NAIVE_NAMES]
     names = [p.NAIVE_NAMES[k] if k in p.NAIVE_NAMES else p.NODES[k][2] for k in keys]
     checks = ",".join((*nodes, "naive")) if previous else "default"
@@ -232,6 +234,9 @@ def environment(seed, study=None):
         if not path:
             raise ValueError("missing " + name)
         binary[name] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    for name in ("hysteria", "xray"):
+        path = Path(shutil.which(os.environ["SB"])).resolve().with_name(name)
+        binary[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     info = dict(design=DESIGN, version=onevpn.VERSION, profile_digest=digest(groups), groups=groups,
                 binaries=binary, seed=seed, limits=LIMITS, kernel=platform.release(), arch=platform.machine(),
                 worker_sha256=hashlib.sha256((ROOT / "tests/experiment_lab.py").read_bytes()).hexdigest(),

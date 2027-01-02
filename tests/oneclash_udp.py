@@ -174,7 +174,7 @@ def run(root, stack, platform, output, serve, bridge, read, route):
         for net, port, dest in (("udp", target, relay), ("tcp", health, health))]
     server["route"]["rules"].append({"action": "reject"})
     (root/"server.json").write_text(json.dumps(server), encoding="utf-8")
-    stack.enter_context(launch(root, [smoke.SB, "run", "-c", "server.json"], ports["https"]))
+    stack.enter_context(launch(root, smoke.engine("server.json"), ports["https"]))
     for path, updated in files:
         expected = yaml.safe_load(path.read_bytes())
         for family, mode in itertools.product(("ipv4", "ipv6", "dual"), ("tun", "local")):

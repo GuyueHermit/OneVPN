@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from dns_failover import DoH, IP, M, SB, TEST4, p, pick, test_certificates, wait_ready
-from smoke import C, OPENSSL
+from smoke import C, OPENSSL, engine
 
 NAME = "health.onevpn.example"
 DEVICES, ROUNDS = 3, 10
@@ -114,7 +114,7 @@ def run(root, stack):
                                    "action": "route", "outbound": "direct", "override_address": IP},
                                   {"action": "reject"}])
     (root / "local.json").write_text(json.dumps(cfg))
-    start(root, [SB, "run", "-c", "local.json"], ports["reality"])
+    start(root, engine("local.json"), ports["reality"])
     profile = yaml.safe_load(files["clash.yaml"])
     assert not profile["ipv6"] and not profile["dns"]["ipv6"]
     nodes = profile["proxies"]

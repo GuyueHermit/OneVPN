@@ -32,7 +32,7 @@ class Design(unittest.TestCase):
         groups = ex.settings()
         fallback, speed = groups["fallback"], groups["url-test"]
         self.assertEqual(fallback["proxies"], ["Naive HTTPS", "Naive QUIC", "VLESS REALITY Vision",
-                                               "AnyTLS", "Hysteria 2"])
+                                               "AnyTLS", "VLESS XHTTP", "Hysteria 2"])
         self.assertCountEqual(fallback["proxies"], speed["proxies"])
         self.assertEqual((fallback["interval"], speed["interval"], speed["tolerance"]), (30, 60, 15))
         for g in groups.values():

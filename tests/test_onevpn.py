@@ -580,7 +580,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(yaml.safe_load(files["clash.yaml"])["proxies"]), 1)
 
     def test_unique_ports_per_transport(self):
-        self.assertEqual(len(services.ports_for(self.cfg)), 15)
+        self.assertEqual(len(services.ports_for(self.cfg)), 16)
         for item in ("web=80", "wg=0", "ss=65536", "bogus=101"):
             with self.assertRaises(ValueError):
                 config("--mode", "full", "--port", item)
@@ -667,7 +667,7 @@ class Tests(unittest.TestCase):
             self.assertNotIn("13443/tcp", log.getvalue())
             self.assertIn("10443/tcp", log.getvalue())
             self.assertNotIn("9443/tcp", log.getvalue())
-        self.assertIn("推荐模式（4 个协议，5 个节点）", log.getvalue())
+        self.assertIn("推荐模式（5 个协议，6 个节点）", log.getvalue())
         self.assertIn("NaiveProxy", log.getvalue())
         self.assertNotIn("1194/udp", log.getvalue())
         install.assert_not_called()
@@ -704,7 +704,7 @@ class Tests(unittest.TestCase):
     def test_shadowrocket_uses_primary_profile_including_openvpn(self):
         self.assertNotIn("shadowrocket.yaml", self.files)
         doc = yaml.safe_load(self.files["clash.yaml"])
-        self.assertEqual(len(doc["proxies"]), 12)
+        self.assertEqual(len(doc["proxies"]), 13)
         self.assertIn("openvpn", {item["type"] for item in doc["proxies"]})
         self.assertEqual(doc["rule-providers"][profiles.CN_SITE]["format"], "mrs")
         web = json.loads(self.files["web.json"])
@@ -762,20 +762,20 @@ class Tests(unittest.TestCase):
 
     def test_credentials(self):
         self.assertEqual(len(base64.b64decode(self.cred["ss"])), 32)
-        self.assertEqual(len(set(self.cred["uuid"].values())), 4)
+        self.assertEqual(len(set(self.cred["uuid"].values())), 5)
         self.assertGreaterEqual(len(self.cred["token"]), 42)
         self.assertEqual(len(bytes.fromhex(self.cred["short_id"])), 8)
 
     def test_artifacts(self):
         cfg = yaml.safe_load(self.files["clash.yaml"])
-        self.assertEqual(len(cfg["proxies"]), 12)
+        self.assertEqual(len(cfg["proxies"]), 13)
         self.assertEqual(set(self.files), {"server.json", "web.json", "clash.yaml", "wg.conf", "client.ovpn"})
         self.assertFalse(cfg["allow-lan"])
         names = {node["name"] for node in cfg["proxies"]}
         self.assertTrue(names <= set(cfg["proxy-groups"][0]["proxies"]))
         self.assertEqual(cfg["rules"][-2:], ["MATCH,OneVPN", "MATCH,REJECT"])
         self.assertFalse(any(n.get("skip-cert-verify") for n in cfg["proxies"]))
-        self.assertEqual(sum(n["udp"] for n in cfg["proxies"]), 11)
+        self.assertEqual(sum(n["udp"] for n in cfg["proxies"]), 12)
         self.assertEqual(self.files, profiles.render(self.cfg, self.cred, "test-crt", "test-host-key"))
 
     def test_default_auto_selection_and_tcp_only(self):
@@ -929,7 +929,7 @@ class Tests(unittest.TestCase):
             settings = onevpn.check_params(args, None)
         self.assertEqual(ask.call_count, 3)
         self.assertEqual(settings["host"], "1.1.1.1")
-        self.assertEqual(settings["nodes"], ["reality", "anytls", "hy2"])
+        self.assertEqual(settings["nodes"], ["reality", "anytls", "hy2", "xhttp"])
         self.assertNotIn("保留当前协议", out.getvalue())
         self.assertNotIn("--email", certs.acme_args(settings, "lego", "tmp"))
         self.assertIn("--account-id", certs.acme_args(settings, "lego", "tmp"))

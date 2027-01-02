@@ -178,12 +178,21 @@ class Management(Local):
         self.set(svc, "PROC", self.root / "proc")
         unit = svc.CORE
         (self.root / unit).write_text(svc.service(unit), encoding="utf-8")
-        (self.root / "sing-box").touch()
+        self.set(svc, "PYTHON", self.root / "python3")
+        svc.PYTHON.touch()
+        for i, name in enumerate(("sing-box", "hysteria"), 20):
+            (self.root / name).touch()
+            child = svc.PROC / str(i)
+            child.mkdir(parents=True)
+            (child / "exe").hardlink_to(self.root / name)
         for pid in ("10", "11"):
             proc = svc.PROC / pid
             loaded = proc / "root/run/credentials" / unit / "server.json"
             loaded.parent.mkdir(parents=True)
-            (proc / "exe").hardlink_to(self.root / "sing-box")
+            (proc / "exe").hardlink_to(svc.PYTHON)
+            (proc / "cmdline").write_bytes(f"python3\0-IB\0{svc.APP}/core.py\0run\0".encode())
+            (proc / "task" / pid).mkdir(parents=True)
+            (proc / "task" / pid / "children").write_text("20 21 ")
             loaded.write_bytes((self.live / "server.json").read_bytes())
         info = f"MainPID=11\nActiveState=active\nFragmentPath={self.root / unit}\nNeedDaemonReload=no\nDropInPaths=\n"
         output = self.mock(subprocess, "check_output", return_value=info)
