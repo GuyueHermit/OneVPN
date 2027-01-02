@@ -38,6 +38,7 @@ class Transports(unittest.TestCase):
             bridge, = sb["inbounds"]
             self.assertEqual((bridge["type"], bridge["listen"]), ("socks", "127.0.0.1"))
             self.assertNotIn(bridge["listen_port"], profiles.PORTS.values())
+            self.assertEqual(plans["hysteria"]["listen"], ":" + str(self.cfg["ports"]["hy2"]))
             hy, = plans["hysteria"]["outbounds"]
             xr, = plans["xray"]["outbounds"]
             self.assertEqual((hy["type"], xr["protocol"]), ("socks5", "socks"))

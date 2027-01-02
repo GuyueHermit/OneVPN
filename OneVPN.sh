@@ -2498,7 +2498,10 @@ def auth_server(users):
 
 def hysteria_config(node, bridge, root, stack, check):
     addr = node["listen"]
-    listen = (f"[{addr}]" if ":" in addr else addr) + ":" + str(node["listen_port"])
+    # Hysteria's correctnet selects udp6 for [::] and dual-stack udp for
+    # an empty host. Keep explicit addresses scoped to the requested interface.
+    host = "" if addr == "::" else f"[{addr}]" if ":" in addr else addr
+    listen = f"{host}:{node['listen_port']}"
     tls = {}
     for field, key in (("cert", "certificate"), ("key", "key")):
         file = root / (field + ".pem")
@@ -9451,7 +9454,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.8.0"
+VERSION = "v2.8.1"
 MODULES = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")

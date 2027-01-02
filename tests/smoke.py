@@ -226,7 +226,13 @@ def main(root):
         server = json.loads(files["server.json"])
         server["route"]["rules"].insert(0, {"ip_cidr": [TARGET + "/32"], "port": [origin.server_port],
                                             "action": "route", "outbound": "direct", "override_address": IP})
+        wildcard = "--wildcard" in sys.argv
+        if wildcard and {name for _, name in socket.if_nameindex()} != {"lo"}:
+            raise RuntimeError("Wildcard smoke checks require an isolated loopback namespace")
         for entry in server["inbounds"] + server["endpoints"]:
+            if wildcard and entry["tag"] == "hy2":
+                assert entry["listen"] == "::"
+                continue
             if "listen" in entry:
                 entry["listen"] = IP
         if "--split-naive" in sys.argv:
@@ -436,6 +442,18 @@ def main(root):
             results = dict(pool.map(probe, entries))
         for name, result in results.items():
             print(name, result, flush=True)
+        if wildcard:
+            # The IPv4 proxy request above and the IPv6 bind check below protect
+            # both families. A single UDP inode is not proof of dual-stack service.
+            import errno
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+                try:
+                    sock.bind(("::1", ports["hy2"]))
+                except OSError as error:
+                    if error.errno != errno.EADDRINUSE:
+                        raise
+                else:
+                    raise AssertionError("HY2 is missing its IPv6 listener")
         if set(results.values()) != {"OK"}:
             raise RuntimeError("One or more proxy tests failed")
 

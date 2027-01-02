@@ -41,7 +41,7 @@ def cases(args):
     elif args.group == "engine":
         for client in ("MIHOMO", "CONCORD"):
             flags = ["--concord"] if client == "CONCORD" else []
-            for name, extra in (("smoke", ["--ip", "--recommended", "--naive", "--split-naive"]),
+            for name, extra in (("smoke", ["--ip", "--recommended", "--naive", "--split-naive", "--wildcard"]),
                                 ("device", ["--recommended", "--naive", "--device"]),
                                 ("selection", []), ("failover", ["--quick"]),
                                 ("routing", ["--snapshot", os.environ.get("RULES", "")]),
@@ -50,7 +50,7 @@ def cases(args):
                 requires = ("yaml", "openssl", "SB", "CADDY", client)
                 if name in ("routing", "cold_rules", "rule_mirror"):
                     requires += ("RULES",)
-                if name in ("cold_rules", "rule_mirror"):
+                if name in ("smoke", "cold_rules", "rule_mirror"):
                     requires += ("loopback",)
                 script = "smoke" if name == "device" else name
                 yield f"{name}.{client}", (*PY, f"tests/{script}.py", *flags, *extra), 420, requires

@@ -1,8 +1,8 @@
 # OneVPN 测试说明
 
-## v2.8.0 验证入口
+## v2.8.1 验证入口
 
-[本版升级与实测范围](docs/v2.8.0.md)。运行 engine 时，hysteria 和 xray 与 sing-box 放在同一目录，使用下方依赖准备命令会自动下载、校验并解包。两套内核分别用主订阅和独立设备订阅测试推荐线路的 TCP、UDP、证书校验、分流和故障切换。
+[本版升级与实测范围](docs/v2.8.1.md)。运行 engine 时，hysteria 和 xray 与 sing-box 放在同一目录，使用下方依赖准备命令会自动下载、校验并解包。两套内核分别用主订阅和独立设备订阅测试推荐线路的 TCP、UDP、证书校验、分流和故障切换。
 
 ### v2.7.1 历史记录
 
@@ -62,7 +62,7 @@ python tests/verify.py browser --json "$out/browser.json"
 python tests/verify.py engine --json "$out/engine.json"
 ```
 
-Mihomo 和 Concord 分别加载真实订阅，执行 `smoke`、`smoke --device`、`selection`、`failover --quick`、`routing --snapshot`、`rule_mirror` 和 `cold_rules --snapshot`。另以 Mihomo 执行 `dns_failover`，共 15 项。`--quick` 只验证行为，不能用来报告默认探测周期下的恢复耗时。
+Mihomo 和 Concord 分别加载真实订阅，执行 `smoke --wildcard`、`smoke --device`、`selection`、`failover --quick`、`routing --snapshot`、`rule_mirror` 和 `cold_rules --snapshot`。另以 Mihomo 执行 `dns_failover`，共 15 项。`--quick` 只验证行为，不能用来报告默认探测周期下的恢复耗时。
 
 每个身份只有 `clash.yaml`。在同一隔离环境中，可用 `python tests/smoke.py --shadowrocket --ip --recommended --naive` 检查 Shadowrocket 请求头收到的订阅。脚本逐字节核对通用 YAML，再交给实际代理内核。浏览器检查唤起链接、复制和无脚本交互。以上均不能代替 iPhone 或 iPad 真机导入。9 个退役地址见[反向测试清单](tests/subscription_paths.py)。升级测试要求主账号及独立设备请求这些地址均为 404。
 

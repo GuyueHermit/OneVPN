@@ -101,7 +101,10 @@ def auth_server(users):
 
 def hysteria_config(node, bridge, root, stack, check):
     addr = node["listen"]
-    listen = (f"[{addr}]" if ":" in addr else addr) + ":" + str(node["listen_port"])
+    # Hysteria's correctnet selects udp6 for [::] and dual-stack udp for
+    # an empty host. Keep explicit addresses scoped to the requested interface.
+    host = "" if addr == "::" else f"[{addr}]" if ":" in addr else addr
+    listen = f"{host}:{node['listen_port']}"
     tls = {}
     for field, key in (("cert", "certificate"), ("key", "key")):
         file = root / (field + ".pem")
