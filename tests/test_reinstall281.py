@@ -23,6 +23,44 @@ class Reinstall(unittest.TestCase):
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.out = self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
+    @staticmethod
+    def _tree(root):
+        if not root.exists():
+            return None
+        return sorted((str(path.relative_to(root)),
+                       path.read_bytes() if path.is_file() else None)
+                      for path in root.rglob("*"))
+
+    @contextlib.contextmanager
+    def _unreadable(self, directory):
+        """Reproduce the EACCES an ordinary account gets on a root-owned 0700 data directory."""
+        if os.name == "posix":
+            # The fixture belongs to this account, so clear its own bits to get
+            # the EACCES another user's 0700 data directory would produce.
+            mode = directory.stat().st_mode & 0o7777
+            os.chmod(directory, 0o000)
+            try:
+                yield
+            finally:
+                os.chmod(directory, mode)
+            return
+        # Windows ignores POSIX mode bits. Deny stats on the private temporary
+        # directory instead, so the real preflight still raises PermissionError.
+        real_stat, real_lstat = os.stat, os.lstat
+        def denied(call):
+            def wrapper(path, *args, **kwargs):
+                try:
+                    candidate = Path(os.fspath(path))
+                except TypeError:
+                    candidate = None
+                if candidate is not None and (candidate == directory or directory in candidate.parents):
+                    raise PermissionError(13, "Permission denied", str(candidate))
+                return call(path, *args, **kwargs)
+            return wrapper
+        with patch.object(os, "stat", denied(real_stat)), \
+             patch.object(os, "lstat", denied(real_lstat)):
+            yield
+
     def test_missing_previous_portal_asset_is_retired_not_blocking(self):
         assets = self.root / "assets"
         assets.mkdir(mode=0o755)
@@ -113,7 +151,63 @@ class Reinstall(unittest.TestCase):
             app.prepare_readonly(parsed, privileged=False)
         owned.assert_not_called()
         managed.assert_not_called()
-        preflight.assert_called_once_with(preview=True)
+        preflight.assert_not_called()
+
+    def test_unprivileged_plan_previews_without_reading_private_installation(self):
+        if os.name == "posix" and os.geteuid() == 0:
+            self.skipTest("needs an ordinary POSIX account to enforce a private data directory")
+        for installed in (False, True):
+            with self.subTest(installed=installed):
+                case = self.root / ("installed" if installed else "fresh")
+                data, app_dir = case / "data", case / "app"
+                assets, cli = case / "assets", case / "bin" / "onevpn"
+                if installed:
+                    data.mkdir(parents=True, mode=0o700)
+                    if os.name == "posix":
+                        os.chmod(data, 0o700)
+                    app_dir.mkdir()
+                    assets.mkdir(mode=0o755)
+                    if os.name == "posix":
+                        os.chmod(assets, 0o755)
+                    cli.parent.mkdir()
+                    cli.write_text("stub", encoding="utf-8")
+                    (app_dir / "onevpn.py").write_text("stub", encoding="utf-8")
+                    name = next(iter(portal.ASSETS))
+                    missing = assets / name
+                    (data / "managed.json").write_text(json.dumps({
+                        "_assets": [name],
+                        "_programs": {str(missing): [name.split(".")[0], 0o644]},
+                    }), encoding="utf-8")
+                before = self._tree(case)
+                real_is_dir = Path.is_dir
+                def systemd_only(path):
+                    return str(path).replace("\\", "/") == "/run/systemd/system" or real_is_dir(path)
+                output = io.StringIO()
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(sys, "platform", "linux"))
+                    if os.name != "posix":
+                        stack.enter_context(patch.object(os, "geteuid", return_value=1000, create=True))
+                    stack.enter_context(patch.object(Path, "is_dir", new=systemd_only))
+                    units = stack.enter_context(patch.object(app.removal, "inspect_units"))
+                    stack.enter_context(patch.object(app, "DATA", data))
+                    stack.enter_context(patch.object(app, "APP", app_dir))
+                    stack.enter_context(patch.object(app, "CLI", cli))
+                    stack.enter_context(patch.object(app.portal, "ROOT", assets))
+                    denied = self._unreadable(data) if installed else contextlib.nullcontext()
+                    with denied, contextlib.redirect_stdout(output):
+                        if installed:
+                            with self.assertRaises(PermissionError):
+                                (data / "managed.json").is_file()
+                        parsed = app.parser().parse_args(["install", "--plan"])
+                        app.prepare_readonly(parsed)
+                        app.execute(parsed)
+                units.assert_not_called()
+                self.assertFalse(hasattr(parsed, "asset_repairs"))
+                self.assertIn("权限受限，未读取已有安装。按全新安装预览", output.getvalue())
+                self.assertNotIn("将从同版资源补齐", output.getvalue())
+                if installed:
+                    self.assertFalse(missing.exists())
+                self.assertEqual(self._tree(case), before)
 
     def test_reinstall_resets_inherited_renewal_baseline(self):
         data = self.root / "renewal"
