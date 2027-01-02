@@ -1432,7 +1432,10 @@ def plan(manifest, web, installed, *, available=None):
             elif available and name in available:
                 data[name] = available[name]
             else:
-                raise RuntimeError("上一版门户静态资源缺失，请先恢复备份。")
+                # Only pages already open in an old tab need this generation.
+                # If it is already gone (for example after an uninstall or a
+                # partial cleanup), retire it instead of blocking the install.
+                continue
     for name, content in data.items():
         if not valid_name(name) or hashlib.sha256(content).hexdigest() != name.split(".")[0]:
             raise ValueError("门户资源摘要不符。")

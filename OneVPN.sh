@@ -1514,7 +1514,10 @@ def plan(manifest, web, installed, *, available=None):
             elif available and name in available:
                 data[name] = available[name]
             else:
-                raise RuntimeError("上一版门户静态资源缺失，请先恢复备份。")
+                # Only pages already open in an old tab need this generation.
+                # If it is already gone (for example after an uninstall or a
+                # partial cleanup), retire it instead of blocking the install.
+                continue
     for name, content in data.items():
         if not valid_name(name) or hashlib.sha256(content).hexdigest() != name.split(".")[0]:
             raise ValueError("门户资源摘要不符。")
@@ -8368,6 +8371,15 @@ def mark_start(data, cfg):
         print("未能记录首次续期时间，请核对数据目录并执行 sudo onevpn renew。", file=sys.stderr)
 
 
+def reset(data):
+    """Drop inherited check records before a reinstall establishes a new baseline."""
+    for name in ("renewal.json", "renewal-start.json"):
+        try:
+            (data / name).unlink()
+        except FileNotFoundError:
+            pass
+
+
 def freshness(data, cfg, record):
     stamp = record.get("last") or start_time(data, cfg)
     if not stamp:
@@ -9454,7 +9466,7 @@ import services as svc
 from services import APP, BIN, DATA, LIVE, CLI, UNITS, WEB, CORE, TIMER, RENEW, MARKER
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = "v2.8.1"
+VERSION = "v2.8.2"
 MODULES = ("portal.py", "profiles.py", "core.py", "release.py", "services.py", "certs.py", "bbr.py", "kernel.py",
            "deployment.py", "performance.py", "exposure.py", "firewall.py", "downloads.py", "renewal.py", "removal.py",
            "doctor.py", "onevpn.py")
@@ -10252,6 +10264,12 @@ def preflight_installation(*, preview=False):
     if not manifest.is_file():
         return
     known = json.loads(manifest.read_bytes())
+    # After uninstall/reinstall the old manifest records programs and
+    # resources that are intentionally gone. There is no installed
+    # generation to validate or repair; the new installer will replace the
+    # manifest. Keep symlink rejection above and still run the unit checks.
+    if not CLI.is_file() or not (APP / "onevpn.py").is_file() or not portal.ROOT.exists():
+        return
     entries = known.get("_programs", {})
     missing = []
     for name in known.get("_assets", ()):
@@ -10276,14 +10294,24 @@ def preflight_installation(*, preview=False):
         if content is None and SOURCE != APP:
             # A new bundle may have different assets. Only use the old renderer
             # after verifying its code and local import against its manifest.
+            reusable = True
             for module in ("portal.py", "downloads.py"):
                 code = APP / module
-                if code.is_symlink() or not code.is_file() or deployment.fingerprint(code) != entries.get(str(code)):
+                if not code.is_file():
+                    reusable = False
+                    break
+                if code.is_symlink() or deployment.fingerprint(code) != entries.get(str(code)):
                     raise RuntimeError("未找到可核验的同版门户资源，请恢复备份。")
-            content = subprocess.check_output([
-                sys.executable, "-IB", "-c", "import sys; sys.path.insert(0,sys.argv[1]); "
-                "import portal; sys.stdout.buffer.write(portal.ASSETS[sys.argv[2]])", str(APP), path.name],
-                stderr=subprocess.DEVNULL, timeout=10)
+            if reusable:
+                content = subprocess.check_output([
+                    sys.executable, "-IB", "-c", "import sys; sys.path.insert(0,sys.argv[1]); "
+                    "import portal; sys.stdout.buffer.write(portal.ASSETS[sys.argv[2]])", str(APP), path.name],
+                    stderr=subprocess.DEVNULL, timeout=10)
+        if content is None:
+            # This name belongs only to the previous generation, which is
+            # already gone or whose old renderer was removed. It is safe to
+            # retire; a currently shipped asset always has content above.
+            continue
         if content is None or hashlib.sha256(content).hexdigest() != path.stem:
             raise RuntimeError(f"没有与安装清单相符的资源 {path.name}，未切换配置。")
         repairs[path] = content
@@ -10405,6 +10433,7 @@ def ovpn_status(identity):
 
 def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable_bbr=False,
              binaries=BIN, udp=None, revoke=False):
+    reinstalling = install and (not CLI.is_file() or not (APP / "onevpn.py").is_file())
     candidate = Path(tempfile.mkdtemp(prefix="set-", dir=DATA))
     try:
         if not install:
@@ -10496,6 +10525,11 @@ def activate(cfg, cred, files, install=False, web_only=False, retired=(), enable
                            "在此之前不能确认旧身份已停用。")
     if install:
         if cfg.get("host"):
+            if reinstalling:
+                try:
+                    renewal.reset(DATA)
+                except OSError:
+                    print("未能重置旧续期记录，请核对数据目录并执行 sudo onevpn renew。", file=sys.stderr)
             renewal.mark_start(DATA, cfg)
         if enable_bbr:
             bbr.enable()
@@ -11103,6 +11137,19 @@ def execute_command(args, resources):
             kernel.offer(args.bbr, previous is None and interactive)
 
 
+def prepare_readonly(args, *, privileged=None):
+    """Repeat the read-only installation checks before a --plan preview."""
+    if (args.action != "install" or not sys.platform.startswith("linux")
+            or not Path("/run/systemd/system").is_dir()):
+        return
+    if privileged is None:
+        privileged = os.geteuid() == 0
+    if privileged:
+        check_owned()
+        managed_files()
+    args.asset_repairs = preflight_installation(preview=True)
+
+
 def readonly(args):
     return (args.action in ("diagnose", "status", "url", "ports", "check")
             or args.action == "egress" and args.family is None
@@ -11166,9 +11213,7 @@ def main():
         return
     if readonly(args):
         with query_snapshot(args):
-            if (args.action == "install" and sys.platform.startswith("linux") and not os.geteuid()
-                    and Path("/run/systemd/system").is_dir()):
-                args.asset_repairs = preflight_installation(preview=True)
+            prepare_readonly(args)
             return execute(args)
     if not sys.platform.startswith("linux") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("请在运行 systemd 的 Debian 或 Ubuntu 服务器上执行。")

@@ -60,6 +60,15 @@ def mark_start(data, cfg):
         print("未能记录首次续期时间，请核对数据目录并执行 sudo onevpn renew。", file=sys.stderr)
 
 
+def reset(data):
+    """Drop inherited check records before a reinstall establishes a new baseline."""
+    for name in ("renewal.json", "renewal-start.json"):
+        try:
+            (data / name).unlink()
+        except FileNotFoundError:
+            pass
+
+
 def freshness(data, cfg, record):
     stamp = record.get("last") or start_time(data, cfg)
     if not stamp:

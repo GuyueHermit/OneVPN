@@ -6,7 +6,7 @@
 
 | 我要做什么 | 从哪里开始 |
 | --- | --- |
-| 升级、恢复或退回旧版 | [v2.8.1 升级和回退](v2.8.1.md) · [恢复中断的更新](../TESTING.md#恢复中断的更新) |
+| 升级、恢复或退回旧版 | [v2.8.2 升级和回退](v2.8.2.md) · [恢复中断的更新](../TESTING.md#恢复中断的更新) |
 | 检查连接、管理安装包缓存 | [只读诊断](#只读诊断) · [安装包缓存](#安装包缓存) |
 | 选择节点、端口和防火墙规则 | [安装模式](#安装模式) · [协议和端口](#协议和端口) · [入站规则与端口跳跃](#需要开放的端口) |
 | 使用或停用 NaiveProxy、回退版本 | [NaiveProxy](#naiveproxy) |
@@ -20,13 +20,13 @@
 
 支持使用 systemd 的 x86_64 或 arm64 Linux 服务器，需要 root 或 sudo 权限。推荐 Ubuntu 22.04 及以上版本或 Debian 12。内核升级有更严格的条件，见下文。
 
-入口脚本优先从 [v2.8.1 发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.8.1) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
+入口脚本优先从 [v2.8.2 发布页](https://github.com/GuyueHermit/OneVPN/releases/tag/v2.8.2) 下载单文件安装程序。下载失败时会尝试对应标签中的同名文件。两种来源都必须通过同一个固定的 SHA-256 校验。安装时自动生成独立的随机密码和密钥。
 
 **Ubuntu 云主机。** 使用发行版自带的 Python 和软件包。依赖齐全时跳过 APT，新机器首次登录赶上后台更新时会短暂等待锁。若锁仍被占用，等后台任务结束后重新运行同一条命令，无需删除锁文件。遇到开机等待网络，可用 `sudo onevpn performance` 查看最近一次网络启动任务。不会改写 Netplan 或禁用系统地址族。详见[测试范围](../TESTING.md)。
 
 **默认保留当前内核。** 自检后优先使用系统已有的 BBR。仅在通过预检的交互新装中显示选择菜单，回车或输入 `2` 保留当前内核。输入 `1` 后还需分别确认另装内核及重启。请先阅读[内核和回退说明](#tcp-拥塞控制)，确保可访问服务商控制台。
 
-**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 5 个协议时，才选 `2` 或在安装 v2.8.1 后执行 `sudo onevpn install --mode recommended`。
+**升级**时在原服务器再运行一次[首页的安装命令](../README.md)。按回车会保留现有节点、凭据、出口和可用端口，包括旧版默认安装的 Snell v6 和 Shadowsocks 2022。只有打算改用新版推荐的 5 个协议时，才选 `2` 或在安装 v2.8.2 后执行 `sudo onevpn install --mode recommended`。
 
 安装前可运行 `sudo bash OneVPN.sh --plan`。预览会列出端口交接、候选节点、可复用的程序和需要准备的归档。非管理员无法核实的项目会标明。安装器还要核对进程、实际加载的配置和 systemd 服务定义。仅设置受支持的资源上限可继续。遇到改变执行命令、身份或凭据的附加定义，先核对管理员配置。同一端口需要在网页和代理之间交接时，程序会安排先释放再绑定，现有连接可能短暂中断。
 
@@ -49,7 +49,7 @@
 
 ## 添加 XHTTP
 
-推荐模式包含 XHTTP。普通升级仍保留已选协议。参考[升级步骤](v2.8.1.md#升级)添加节点，放行安装结果列出的 TCP 端口，再刷新原订阅。XHTTP 与 VLESS WS、REALITY 各用独立的身份和端口。Hysteria 2 保留已有密码与跳跃范围。
+推荐模式包含 XHTTP。普通升级仍保留已选协议。参考[升级步骤](v2.8.2.md#升级)添加节点，放行安装结果列出的 TCP 端口，再刷新原订阅。XHTTP 与 VLESS WS、REALITY 各用独立的身份和端口。Hysteria 2 保留已有密码与跳跃范围。
 
 ## 从 Trojan 切换到 AnyTLS
 
@@ -79,7 +79,7 @@
 
 新装推荐和完整模式默认开启。精简模式保留原来两个节点。升级默认按原配置运行，Beta 版本已开启的 Naive 继续使用原有身份和可用端口。自定义模式可选择第 13 项 `naive`，请同时保留至少一个常规协议。自定义列表按本次选择生效。
 
-| 想完成的操作 | 已安装 v2.8.1 后执行 |
+| 想完成的操作 | 已安装 v2.8.2 后执行 |
 | --- | --- |
 | 预览添加 Naive 的端口和容量 | `sudo onevpn install --plan --naive` |
 | 保留现有协议并添加 Naive | `sudo onevpn install --naive` |
@@ -88,7 +88,7 @@
 | 仅轮换主账号和所有设备的 Naive 密码，保留链接 | `sudo onevpn rotate-node naive` |
 | 移除 Naive 监听、密码和两个节点，地址不变 | `sudo onevpn install --no-naive` |
 
-第一次从其他版本升级到 v2.8.1 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
+第一次从其他版本升级到 v2.8.2 时，请先下载并[校验本版安装包](#可选的高级用法)，把上表的 `sudo onevpn install` 换成 `sudo bash OneVPN.sh`。请核对计划，按需加 `--ufw`，在云安全组同时放行实际分配的 TCP 和 UDP 端口号。HTTPS 走 TCP，QUIC 走 UDP，两者复用该账号的认证信息。每台独立设备有自己的用户名和密码。两种节点都通过 [UDP over TCP v2](https://wiki.metacubex.one/config/proxies/naive/) 转发 UDP 流量。
 
 安装后运行 `sudo onevpn url`，独立设备用 `sudo onevpn device url 设备名`。每个身份只有一条以 `clash.yaml` 结尾的订阅。启用 Naive 时，推荐模式的 6 个节点全部写入这份配置。使用过 Beta 专用地址的设备需要重新导入。
 
@@ -375,11 +375,11 @@ sudo onevpn device url phone
 
 ## 可选的高级用法
 
-下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.1/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
+下面各例使用 [OneVPN.sh](https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.2/OneVPN.sh) 单文件安装包。先下载并核对摘要，或者直接使用项目压缩包里的同名文件。
 
 ```bash
-curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.1/OneVPN.sh -o OneVPN.sh
-echo '96273686db97d1d439d3b9db399a1f3a0eb8a9f421d735967eba3a4dd91d1706  OneVPN.sh' | sha256sum -c -
+curl -fsSL --retry 3 https://github.com/GuyueHermit/OneVPN/releases/download/v2.8.2/OneVPN.sh -o OneVPN.sh
+echo '7404fdc13e4b70faddd6e1810474a6b30ee950e72e72a4e16f441589523b9757  OneVPN.sh' | sha256sum -c -
 ```
 
 可使用 `--mode recommended`、`--mode lite`、`--mode full` 或 `--only reality,hy2,ss` 跳过模式菜单。`--mode custom` 可直接进入编号选择。无交互终端或使用 `--plan` 时，请用 `--only` 指定自定义列表。
@@ -606,10 +606,10 @@ sudo onevpn check
 
 **首次安装等了几十秒，是否需要重新运行？** 先看当前进度。脚本会分阶段显示连接、地址验证、等待签发、下载和校验结果，等待期间每 10 秒报告一次。证书和私钥加载成功后才会启动节点和自检。获取签发机构目录时遇到临时网络故障，会在下单前自动重试一次。单次 HTTP 请求限时 30 秒，签发轮询窗口 120 秒，整个证书操作最多等待约 4 分钟。出现错误时按提示排查，避免反复申请。
 
-**遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方命令重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。
+**遇到 `404 Certificate not found` 怎么办？** 如果错误地址是 `/acme/cert/…/1`，说明异常发生在下载备用证书链时。v1.0.1 启用 [lego 的 404 重试选项](https://github.com/go-acme/lego/pull/3260)，优先重试同一个资源，无需关闭证书校验。先运行 `sudo onevpn check` 判断是否已安装成功。若没有安装成功，可用下方与首页一致的当前安装入口重试一次，避免短时间内连续申请。如果已出现限流，请按服务器提示的时间等待。需要固定版本时，请先下载并核对本版安装包，再执行 `sudo bash OneVPN.sh`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/v2.7.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GuyueHermit/OneVPN/main/install.sh | bash
 ```
 
 **能不用公网证书吗？** 这套完整安装使用受信任的证书提供 HTTPS 订阅和多个 TLS 节点。已有自备证书可直接指定 `--cert` 和 `--key`，无需自动向 Let's Encrypt 申请。WireGuard、Shadowsocks 2022 和 Snell 本身不需要公网证书，OpenVPN 使用独立的私有 CA。REALITY 本身使用密钥认证，本项目的握手目标仍是本机 HTTPS 服务。当前安装器即便只选部分协议，也会配置 HTTPS 订阅。完全省掉公网证书需要另行安排配置分发或客户端信任，不建议关闭证书校验。
